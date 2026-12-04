@@ -56,11 +56,12 @@ const usage = `usage: cyac <command> [args]
   stop <name>
   shell [--root] <name> [cmd...] (default: bash -l, as the image's login user)
   console <name>                attach to the console; Ctrl-] or Enter ~ . detaches
-  expose [--public <pname>]... <name> [<pname>=<port>...]
+  expose [--public <pname>[=<port>]]... <name> [<pname>=<port>...]
                                 serve each <pname>=<port> at https://<pname>.<name>.<root domain>,
                                 on top of the image's cyac.nullvoid.space/expose.<pname>=<port>
                                 labels; a host takes any token that covers it;
-                                --public: that port takes no token, anyone may use it
+                                --public <pname>[=<port>]: that port takes no token,
+                                anyone may use it
   unexpose <name>
   token ls [<box> [<pname>]]    tokens that open a box's hosts, or one of them
                                 (default: all), with their login links
@@ -267,7 +268,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 
 	case "expose":
 		var public []string
-		fs.Func("public", "a port, by name, that takes no token: anyone may use it (repeatable)", func(n string) error {
+		fs.Func("public", "a port that takes no token, anyone may use it: <pname>=<port>, or <pname> of a port given or the image's (repeatable)", func(n string) error {
 			public = append(public, n)
 			return nil
 		})
@@ -277,6 +278,12 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			os.Exit(2)
 		}
 		ports := map[string]int{}
+		for i, a := range public {
+			if name, _, ok := strings.Cut(a, "="); ok {
+				public[i] = name
+				pos = append(pos, a)
+			}
+		}
 		for _, a := range pos[1:] {
 			name, p, ok := strings.Cut(a, "=")
 			port, err := strconv.Atoi(p)
