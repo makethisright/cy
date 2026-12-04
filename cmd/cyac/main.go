@@ -521,13 +521,16 @@ func lock(dir string) error {
 
 var validDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
-// proxyServer has timeouts for slow or idle clients, but none on reading
-// or writing bodies, which would cut off uploads, streams and websockets.
+// proxyServer has timeouts for slow or idle clients. The proxy lifts the
+// read and write timeouts once a request has a valid token, so uploads,
+// long polls, streams and websockets take as long as they take.
 func proxyServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 	}

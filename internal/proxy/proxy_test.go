@@ -404,6 +404,39 @@ func TestUnavailablePage(t *testing.T) {
 	}
 }
 
+// A request with a token outlasts the server's read and write timeouts,
+// as a long poll does.
+func TestNoTimeoutWithToken(t *testing.T) {
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(w, "done")
+	}))
+	defer box.Close()
+	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
+		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+		},
+	}
+	front := httptest.NewUnstartedServer(s)
+	front.Config.ReadTimeout = 100 * time.Millisecond
+	front.Config.WriteTimeout = 100 * time.Millisecond
+	front.Start()
+	defer front.Close()
+
+	r, _ := http.NewRequest("GET", front.URL, nil)
+	r.Host = "pi.b.boxes.example.com"
+	r.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "done" {
+		t.Errorf("got %q, %v", body, err)
+	}
+}
+
 // A token opens what its scope covers, while it lives.
 func TestScopes(t *testing.T) {
 	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),

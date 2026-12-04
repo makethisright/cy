@@ -344,9 +344,9 @@ func (s *Server) cached(find func(), ok *bool) {
 }
 
 // boxTransport reaches boxes through connections the daemon opens. Boxes
-// are local, so connecting is quick or not happening; a box gets a
-// minute to start answering, and once it does, bodies (uploads, streams,
-// websockets) take as long as they take.
+// are local, so connecting is quick or not happening. Nothing else has a
+// limit: a box may hold a long poll open before it answers, and the
+// request ends when the client goes away.
 func (s *Server) boxTransport() *http.Transport {
 	s.once.Do(func() {
 		dial := s.dial
@@ -368,7 +368,6 @@ func (s *Server) boxTransport() *http.Transport {
 				}
 				return dial(ctx, host, uint16(p))
 			},
-			ResponseHeaderTimeout: time.Minute,
 			ExpectContinueTimeout: time.Second,
 			IdleConnTimeout:       90 * time.Second,
 			MaxIdleConnsPerHost:   16,
@@ -434,6 +433,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
+	// The server's read and write timeouts are for clients without a
+	// token.
+	rc := http.NewResponseController(w)
+	rc.SetReadDeadline(time.Time{})
+	rc.SetWriteDeadline(time.Time{})
 
 	rp := &httputil.ReverseProxy{
 		Transport: s.boxTransport(),
