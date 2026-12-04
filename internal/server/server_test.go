@@ -174,3 +174,28 @@ func TestSetState(t *testing.T) {
 		t.Errorf("error outlived a start: %+v", st)
 	}
 }
+
+// --public makes the ports it names public, until the next expose says
+// otherwise; it can only name ports the route has.
+func TestPublic(t *testing.T) {
+	s := testServer(t)
+	s.Leases = t.TempDir()
+	h := s.Handler()
+	ports := map[string]int{"web": 80, "pi": 8787}
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: []string{"nope"}}, nil); code == 200 {
+		t.Error("made a port public that isn't exposed")
+	}
+	var e api.Exposed
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: []string{"web"}}, &e); code != 200 ||
+		!e.Hosts["web.a.x.test"].Public || e.Hosts["pi.a.x.test"].Public {
+		t.Fatalf("public web: %d %+v", code, e)
+	}
+	var boxes []api.Box
+	if call(t, h, "GET", "/v1/boxes", nil, &boxes); len(boxes) == 0 || boxes[0].Route == nil || !slices.Equal(boxes[0].Route.Public, []string{"web.a.x.test"}) {
+		t.Errorf("ls: %+v", boxes)
+	}
+	e = api.Exposed{}
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports}, &e); code != 200 || e.Hosts["web.a.x.test"].Public {
+		t.Errorf("re-expose: %d %+v", code, e)
+	}
+}
