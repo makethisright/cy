@@ -159,6 +159,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		if rt, ok := routes[name]; ok {
 			v.Route = &api.Route{Hosts: proxy.Hosts(name, s.Domain, rt)}
+			for _, n := range slices.Sorted(maps.Keys(rt.Public)) {
+				v.Route.Public = append(v.Route.Public, proxy.Host(n, name, s.Domain))
+			}
 		}
 		out = append(out, v)
 	}
@@ -302,8 +305,8 @@ func (s *Server) expose(w http.ResponseWriter, r *http.Request) {
 	reply(w, s.exposed(name, route), err)
 }
 
-// addRoute exposes the image's default ports and req's on top, replacing
-// any earlier route.
+// addRoute exposes the image's default ports and req's on top, the ones
+// req.Public names without a token, replacing any earlier route.
 func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
@@ -331,22 +334,32 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			return nil, fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
 	}
+	var public map[string]bool
+	for _, n := range req.Public {
+		if _, ok := ports[n]; !ok {
+			return nil, fmt.Errorf("can't make %q public: no such port", n)
+		}
+		if public == nil {
+			public = map[string]bool{}
+		}
+		public[n] = true
+	}
 	// Ports it no longer has lose their tokens first, so a failure here
 	// leaves the old route to try again with.
 	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(ports))); err != nil {
 		return nil, err
 	}
-	route := &proxy.Route{Ports: ports}
+	route := &proxy.Route{Ports: ports, Public: public}
 	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
 		return nil, err
 	}
-	slog.Info("exposed route", "box", name, "ports", ports)
+	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)))
 	go s.SyncBoxInfo()
 	return route, s.RoutesChanged()
 }
 
 // exposed is what expose answers: every host, with how many live tokens
-// open it.
+// open it, and whether it takes none.
 func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	if r == nil {
 		return nil
@@ -354,7 +367,7 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	toks, _ := s.Tokens.List()
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for n, port := range r.Ports {
-		h := api.Host{Port: port}
+		h := api.Host{Port: port, Public: r.Public[n]}
 		for _, t := range toks {
 			if t.Live(time.Now()) && t.Covers(token.DefaultTenant, name, n) {
 				h.Tokens++
