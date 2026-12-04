@@ -1,0 +1,3 @@
+[Box]
+Image=docker.io/library/nginx
+Network=web

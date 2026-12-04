@@ -1,0 +1,4 @@
+[Gateway]
+Kind=direct
+Uplink=eth0
+DNS=192.168.1.1

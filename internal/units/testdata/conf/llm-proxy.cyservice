@@ -1,0 +1,6 @@
+[Service]
+Image=ghcr.io/example/llm-proxy
+Memory=256M
+Gateway=vpn
+Port=8080
+Secret=OPENAI_API_KEY:/run/keys/openai

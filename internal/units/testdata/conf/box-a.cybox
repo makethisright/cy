@@ -1,0 +1,6 @@
+[Box]
+Image=ghcr.io/boldsoftware/exeuntu
+CPU=2
+Memory=4G
+Network=dev
+Autostart=yes
