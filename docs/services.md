@@ -1,4 +1,4 @@
-# Services: secrets boxes never see
+# Services
 
 A cyservice is a confined container with an address in every network that
 attaches it (`<name>.cyac.internal`) and its own way out through a

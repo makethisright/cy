@@ -1,18 +1,18 @@
 # Objects and conf files
 
-**Everything is a file.** cyac's only state is one ini file per object in
+cyac's only state is one ini file per object in
 `/var/lib/cyac/conf`, named `<name>.<kind>`. There are four kinds:
 
 - **cybox**: a box, a VM (or runc container) with its own disk, on one
   network.
 - **cynetwork**: a bridge with a /24 in `10.42.0.0/16`. Boxes on the
   same network can reach each other; what else they reach is exactly what
-  the network attaches: at most one gateway, and up to seven services.
+  the network attaches: at most one gateway, and any number of services.
 - **cygateway**: a network namespace with one way out, either the host's
   own route (`Kind=direct`) or a WireGuard tunnel (`Kind=wireguard`).
 - **cyservice**: a confined container that boxes reach on their network
   and that leaves through its own gateway, for things like a proxy that
-  holds an API key the box never sees.
+  holds an API key the box can not read.
 
 ```ini
 # out.cygateway
@@ -60,10 +60,10 @@ The full set of keys:
 | cybox, cyservice | `[Box]`, `[Service]` | `Image=` (required until it has a disk; a change reseeds it), `Root=keep` or `replace` (reseed when `Image=` changes; default: what the image's `cyac.nullvoid.space/root` label says, else replace), `Exec=` (replaces the image's `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (default 1), `Memory=` (default 1G), `DiskSize=` (default 10G), `Runtime=` (box: default `cloud-hypervisor`; service: default `runsc`, or `runc`) |
 | cybox | `[Box]` | `Network=`, `Autostart=`, `Volume=/path` (repeatable; kept on the data disk, on top of the image's `VOLUME`s), `DataSize=` (default 10G, shared by all volumes) |
 | cyservice | `[Service]` | `Gateway=`, `Port=` (required), `Secret=NAME:/abs/path` (repeatable) |
-| cynetwork | `[Network]` | `Attach=gateway:<name>`, `Attach=service:<name>` (up to 7) |
+| cynetwork | `[Network]` | `Attach=gateway:<name>`, `Attach=service:<name>` (repeatable) |
 | cygateway | `[Gateway]` | `Kind=direct` or `wireguard`, `DNS=`, and `Uplink=<host interface>` (direct) or `Config=<wg-quick file>` (wireguard) |
 
-Nobody writes addresses into the files. Boxes and services find each
+Nobody writes addresses into the files. Boxes and services resolve each
 other by name in DNS, so every start hands each object in the conf a
 lease, by kind and name, on the numbers that pick its addresses and
 interface names: a network's /24, a gateway's uplink, a service's link

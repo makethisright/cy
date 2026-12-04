@@ -18,7 +18,7 @@ review by hand.
   PID 1 (`cyac-init`). runc and gVisor (`runsc`) are used only when a file
   sets `Runtime=`. A box never falls back to another runtime.
 - **Networks.** A box can reach only what its network attaches: at most one
-  gateway (direct or WireGuard) and up to seven services. Boxes resolve each
+  gateway (direct or WireGuard) and any number of services. Boxes resolve each
   other as `<name>.cyac.internal`.
 - **Services.** A cyservice is a confined container that boxes call. It
   reads secret files that boxes can not read.

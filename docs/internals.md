@@ -1,6 +1,8 @@
 # Internals
 
-**Daemon and CLI.** `cyac daemon` serves the API and the proxy's broker, and holds a
+## Daemon and CLI
+
+`cyac daemon` serves the API and the proxy's broker, and holds a
 lock on `$CYAC_DIR` (default `/var/lib/cyac`; one daemon per directory). It
 never touches the kernel or the conf files: boxes are whatever the files
 define, and they run in their own units, so they keep running when the
@@ -14,16 +16,20 @@ plan's commands, the seed's progress and the runtime's lifecycle
 (`journalctl -u cybox@<name>`); the daemon logs every API call
 (`journalctl -u cyac`).
 
-**States.** A box's or service's unit runs `cyac run start`, which
-supervises it: it tells the daemon of every change to its state, and
-answers on a socket in `/run/cyac-run` for a daemon that restarts and
-asks. A workload is `stopped`, `starting`, `running` or `stopping`, and
+## States
+
+A box's or service's unit runs `cyac run start`, which
+supervises it: it reports every state change to the daemon, and serves
+the current state on a socket in `/run/cyac-run`, so a restarted daemon
+can query it. A workload is `stopped`, `starting`, `running` or `stopping`, and
 while starting or stopping it says with what: `seeding`, `reseeding`,
 `resizing`, `filling volumes`, `booting`, `shutting down`, `cleaning up`.
 One that failed keeps the error until it next starts (or the daemon
 restarts). Only root's processes may report states.
 
-**cyac-init.** Every VM boots into a small initramfs written at each
+## cyac-init
+
+Every VM boots into a small initramfs written at each
 start, holding a static Go binary, `cyac-init`, and the box's config. As
 `/init` it mounts `/dev/vda`, mounts `/dev`, `/dev/pts`, `/proc`, `/sys`
 and a `/run` tmpfs into it (systemd and NixOS's stage 2 take these over),
@@ -33,7 +39,9 @@ box's init or command, or nothing. Nothing of cyac's lives on the disk, so
 it can't go stale or be deleted by the box. Under runc, cyac-init is
 bind-mounted in as PID 1 for command and pause mode only.
 
-**Getting in.** `cyac shell` runs a command on a pty in the box. Under runc
+## Shell
+
+`cyac shell` runs a command on a pty in the box. Under runc
 that is `runc exec`. In a VM the daemon reaches cyac-init's agent over
 Cloud Hypervisor's vsock device, which only the host can reach, so it needs
 no sshd, keys or guest network. The image can still run sshd for its own
@@ -42,7 +50,9 @@ users. If the image names a login user, with the label
 the command runs as that user through `runuser --pty -l`; `cyac shell
 --root` skips that. Either way the command gets your `TERM`.
 
-**Console.** A VM's serial console is always appended to
+## Console
+
+A VM's serial console is always appended to
 `$CYAC_DIR/logs/<name>.console.log`, which survives stops and keeps one old
 copy past 8 MiB (checked at start). `cyac console <name>` shows its tail,
 follows it, and sends what you type to the serial port, where a getty or a
@@ -53,7 +63,9 @@ console's last lines in its unit's error. Under runc the log only gets what
 PID 1 prints before it detaches from its stdio (systemd does so right
 away), so use `cyac shell` there.
 
-**Reboots and stops.** A guest reboot resets the VM in place; Cloud
+## Reboots and stops
+
+A guest reboot resets the VM in place; Cloud
 Hypervisor keeps running. A guest poweroff (ACPI) ends it, and so its unit.
 Stopping the unit (`cyac stop`, or the host shutting down) asks the agent
 to run `cyac-init poweroff`, which sends PID 1 `SIGRTMIN+4` (systemd powers
@@ -63,11 +75,13 @@ boot without `panic=`, so a panicked guest halts rather than rebooting in a
 loop; its console log says why. `Autostart=yes` boxes come back with
 `cyac.target` after a host reboot.
 
-**The socket has no authentication yet.** It is created mode 0600, so only
+## Socket access
+
+The socket has no authentication yet. It is created mode 0600, so only
 root can use it, unless the daemon runs with `--group <g>`: then it is 0660
 and owned by that group, like docker's. The NixOS module creates a `cyac`
 group for this; add users to it with `extraGroups = [ "cyac" ]`. Members
-can do anything the daemon can, so the group is as good as root. This will
+can do anything the daemon can, so the group is equivalent to root. This will
 change before the API is reachable from anywhere but the host.
 
 ## Code layout
@@ -81,10 +95,10 @@ and the first three are pure, so each is tested by comparing text:
 - `internal/render` turns one object into its plan of commands.
 - `internal/run` runs a plan, seeds and grows disks, and runs workloads.
 
-`driver.Runtime` in `internal/driver` is the seam between `run` and the
+`driver.Runtime` in `internal/driver` is the interface between `run` and the
 runtimes: `internal/runtime/cloudhypervisor` and `internal/runtime/runc`
 (which is also `runsc`). `internal/box` builds disks from images.
-`internal/dns` is `cyac dns`. `internal/proxy` is the front door.
+`internal/dns` is `cyac dns`. `internal/proxy` is the HTTPS reverse proxy.
 `internal/server` serves the API in `internal/api` on the socket, and
 `internal/client` calls it. `cmd/cyac` is the CLI, the daemon and the
 units' `cyac run` and `cyac dns`, and wires concrete runtimes together.

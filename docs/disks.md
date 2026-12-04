@@ -1,6 +1,8 @@
 # Disks, images and runtimes
 
-**A box is a disk, not a container.** On a box's first start, cyac
+## Seeding
+
+On a box's first start, cyac
 resolves its image to the image ID (the digest of that platform's config).
 The first time it sees an ID, it unpacks the image onto an ext4 filesystem
 on a sparse ZFS zvol (`$CYAC_ZFS/images/<id>`), with an empty machine-id,
@@ -18,10 +20,12 @@ image's defaults (command, `Env`, `WorkingDir`, `USER`, login user) next to
 the disk, so later starts don't need the registry. Every start also writes
 a systemd-networkd config for `eth0` with the box's address, gateway and
 DNS, and an `/etc/resolv.conf` that points at the network's resolver. From
-then on the disk *is* the box. apt installs, files in `/root`, and
+then on the box's state is its disk: apt installs, files in `/root`, and
 everything else survive stops, starts and host reboots.
 
-**Changing `Image=` reseeds the disk.** On the next start, a box whose
+## Reseeding
+
+On the next start, a box whose
 `Image=` names another image than its disk came from gets a new disk,
 cloned from the new image, with only its SSH host keys carried over; everything else on the old disk is gone from the box,
 except its volumes (below). The
@@ -36,7 +40,9 @@ never reseed, set `Root=keep` on the box, or label the image
 `cyac.nullvoid.space/root=keep`; `Root=replace` overrides the label, and
 `cyac reseed` overrides both. Services reseed the same way.
 
-**Volumes outlive reseeds.** A box's volumes are its image's `VOLUME`s
+## Volumes
+
+Volumes outlive reseeds. A box's volumes are its image's `VOLUME`s
 plus its `Volume=`s. They live on a second zvol, `$CYAC_ZFS/boxes/<name>.data`
 (an ext4 of `DataSize=`, made when the box first has a volume, and grown
 by the host while the box is stopped when `DataSize=` rises), as one
@@ -56,15 +62,19 @@ mounted where it was, so dropping a `VOLUME` line never loses data. To
 drop one, remove it from `kept_volumes` in `$CYAC_DIR/disks/<name>.json`
 and its directory from the data disk. A volume can be any absolute path
 but `/`; one over `/etc` hides the network config cyac writes there on
-every start, which is the box's own problem. Services have no volumes.
+every start, and cyac does not prevent that. Services have no volumes.
+
+## Resizing
 
 Raising `DiskSize=` grows the
 zvol on the next start (it never shrinks); a VM grows its own filesystem
 (exeuntu's `x-systemd.growfs`, or `resize2fs /dev/vda`), and under runc the
 host runs an online `resize2fs`.
 
-**What runs in it** is the image's `ENTRYPOINT`+`CMD`, or `Exec=`. cyac
-picks one of three modes:
+## Run modes
+
+A box runs the image's `ENTRYPOINT`+`CMD`, or `Exec=`. cyac
+uses one of three modes:
 
 - **init**: the command is named `init` or `systemd` (exeuntu's is
   `/usr/local/bin/init`, which starts systemd; a NixOS disk's `/sbin/init`
@@ -78,6 +88,8 @@ picks one of three modes:
   nothing, like Kubernetes' pause container, so the box stays up for
   `cyac shell`.
 
+## Runtimes
+
 The same disk boots under one of these runtimes. A box uses its
 `Runtime=`, else `CYAC_RUNTIME`, else `cloud-hypervisor`. A box never
 falls back to runc on its own: on a host without KVM it fails to start
@@ -89,7 +101,7 @@ until its file says `Runtime=runc`, or the whole machine opts in with
 | When | the default; needs `/dev/kvm`, `cloud-hypervisor` on PATH and `$CYAC_DIR/vmlinux` | only with `Runtime=runc` |
 | Root | disk as `/dev/vda`, mounted by cyac-init from an initramfs | zvol mounted on the host |
 | Link | a tap on the network's bridge | a veth into the box's own netns |
-| Isolation | a VM boundary | **none worth the name: trusted boxes only** |
+| Isolation | a VM boundary | none; use it for trusted boxes only |
 
 The runc runtime gives a box `CAP_SYS_ADMIN`, `CAP_NET_ADMIN` and a
 writable cgroup subtree, because systemd needs them. Treat it as "my own
