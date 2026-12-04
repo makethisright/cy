@@ -246,8 +246,9 @@ nothing. On top of those it exposes the image's default ports, from labels
 same name. The root domain is the required `--domain` of both the daemon
 and the proxy, and one
 wildcard record, `*.<root domain>`, covers every host. Running `expose`
-again replaces the box's ports. `cyac expose --public <name> <box>`
-(repeatable) makes that port public: it takes no token, and anyone who
+again replaces the box's ports. `cyac expose --public <name>[=<port>] <box>`
+(repeatable) makes that port public, one given there or on the command
+line, or the image's: it takes no token, and anyone who
 finds the host may use it, so the proxy leaves everything to the box but
 its own credentials, which it still strips. Like the ports, it lasts
 until the next `expose`, which makes the port private again unless it
@@ -432,7 +433,7 @@ cyac ls
 cyac shell web                      # a shell
 cyac console web                    # the console; Ctrl-] or Enter ~ . detaches
 cyac expose web app=8000           # https://app.web.… and the image's defaults
-cyac expose --public site web site=8788  # https://site.web.… takes no token
+cyac expose --public site=8788 web  # https://site.web.… takes no token
 cyac token create web --note laptop  # a token for every port of web; prints its login link
 cyac token ls web                   # the tokens that open web, with their links
 cyac token rm 3
