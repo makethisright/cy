@@ -1,30 +1,31 @@
 # cy
 
-The cyac runtime: a small single-host take on exe.dev. Boxes that act like
-little VMs, built from any OCI image, on networks you declare, behind an
-HTTPS proxy that is closed by default. It is meant to stay small enough to
-read in one sitting.
+The cyac runtime: a small single-host take on exe.dev. Boxes behave like
+small VMs, built from any OCI image, on networks you declare, behind an
+HTTPS proxy that is closed by default. The code should stay small enough to
+review by hand.
 
 ## How it works
 
-- **Everything is a file.** One ini file per object in `/var/lib/cyac/conf`
+- **Conf files.** One ini file per object in `/var/lib/cyac/conf`
   (`cybox`, `cynetwork`, `cygateway`, `cyservice`). A systemd generator turns
   them into units, and each unit runs `cyac run start|stop`.
-- **A box is a disk, not a container.** Its disk is a ZFS clone of the
-  image, unpacked once per image. Everything written to it survives stops and
-  reboots. Changing `Image=` reseeds the root; volumes stay on a separate
-  data disk.
-- **VM by default.** Boxes boot under Cloud Hypervisor with a tiny initramfs
-  PID 1 (`cyac-init`). runc and gVisor (`runsc`) run only when a file asks
-  for them. Nothing falls back silently.
-- **Closed networks.** A network reaches only what it attaches: at most one
-  gateway (direct or WireGuard) and up to seven services. Boxes find each
+- **Disks.** A box's disk is a ZFS clone of its image, which is unpacked
+  once per image. Everything written to the disk survives stops and reboots.
+  Changing `Image=` reseeds the root disk; volumes stay on a separate data
+  disk.
+- **Runtimes.** Boxes boot under Cloud Hypervisor with a small initramfs
+  PID 1 (`cyac-init`). runc and gVisor (`runsc`) are used only when a file
+  sets `Runtime=`. A box never falls back to another runtime.
+- **Networks.** A box can reach only what its network attaches: at most one
+  gateway (direct or WireGuard) and up to seven services. Boxes resolve each
   other as `<name>.cyac.internal`.
-- **Services hold secrets.** A cyservice is a confined container that boxes
-  call, with secrets the boxes never see.
-- **Proxy with tokens.** `cyac expose` publishes named ports at
-  `<port>.<box>.<root domain>` with on-demand ACME or a local CA. Every
-  request needs a token scoped to a port, a box or a tenant.
+- **Services.** A cyservice is a confined container that boxes call. It
+  reads secret files that boxes can not read.
+- **Proxy.** `cyac expose` publishes named ports at
+  `<port>.<box>.<root domain>`, with certificates from on-demand ACME or a
+  local CA. Every request must carry a token scoped to a port, a box or a
+  tenant.
 
 ```ini
 # out.cygateway
@@ -104,9 +105,9 @@ On NixOS, import the flake's module:
 }
 ```
 
-Elsewhere you need Linux with systemd, a ZFS pool, and KVM for VMs. See
-[docs/install.md](docs/install.md) for the full host requirements and module
-options.
+Other hosts need Linux with systemd, a ZFS pool, and KVM for VMs.
+[docs/install.md](docs/install.md) lists the full host requirements and
+module options.
 
 ## Docs
 
@@ -118,7 +119,8 @@ options.
   namespaces, resolvers.
 - [Proxy, tokens and box info](docs/proxy.md): expose, tokens, browser
   login, local CA, `/run/cyac/box.json`.
-- [Services](docs/services.md): secrets boxes never see, with `cyac-inject`.
+- [Services](docs/services.md): secret files boxes can not read, and
+  `cyac-inject`.
 - [Internals](docs/internals.md): daemon and CLI, states, cyac-init, shell,
   console, stops, code layout.
 - [Installing](docs/install.md): host requirements, Nix package and module.
