@@ -337,7 +337,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	var public map[string]bool
 	for _, n := range req.Public {
 		if _, ok := ports[n]; !ok {
-			return nil, fmt.Errorf("can't make %q public: no such port", n)
+			return nil, fmt.Errorf("can't make %q public: it is neither given nor the image's; expose it as %s=<port>", n, n)
 		}
 		if public == nil {
 			public = map[string]bool{}
