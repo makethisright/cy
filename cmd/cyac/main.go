@@ -330,6 +330,15 @@ func daemon(socket string, args []string) error {
 	group := fs.String("group", "", "let this group use the API socket, like the docker group (root only if empty)")
 	proxyGroup := fs.String("proxy-group", "", "let this group, the proxy's, use the broker socket (root only if empty)")
 	broker := fs.String("broker", proxy.DefaultBroker, "the broker socket")
+	creds := map[string]string{}
+	fs.Func("credential", "`name=file`: a box whose image asks for credential name gets file's contents (repeatable)", func(v string) error {
+		name, file, ok := strings.Cut(v, "=")
+		if !ok || name == "" || file == "" {
+			return errors.New("want name=file")
+		}
+		creds[name] = file
+		return nil
+	})
 	parse(fs, args, 0)
 	if err := checkDomain(domain); err != nil {
 		return err
@@ -370,11 +379,12 @@ func daemon(socket string, args []string) error {
 	}
 	srv := &server.Server{
 		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
+		Credentials: creds,
 	}
-	// Boxes learn their hosts once they run, and again when routes change.
+	// Boxes get their files once they run, and again when they change.
 	go func() {
 		for range time.Tick(5 * time.Second) {
-			srv.SyncBoxInfo()
+			srv.SyncBoxFiles()
 		}
 	}()
 	slog.Info("API listening", "socket", socket)

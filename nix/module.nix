@@ -14,6 +14,14 @@ let
   cfg = config.services.cyac;
   localCA = cfg.proxy.localCA;
   ownCA = localCA.enable && localCA.certFile != null;
+  # What boxes can ask for, by name: credentials plus authorizedKeys.
+  credentials =
+    cfg.credentials
+    // lib.optionalAttrs (cfg.authorizedKeys != [ ]) {
+      ssh-authorized-keys = toString (
+        pkgs.writeText "cyac-ssh-authorized-keys" (lib.concatLines cfg.authorizedKeys)
+      );
+    };
   # For the generated cybox@ and cyservice@ units: added to them, not
   # replacing them.
   workloadDropin = {
@@ -93,6 +101,32 @@ in
       description = ''
         Guest kernel (uncompressed vmlinux) for Cloud Hypervisor, linked to
         stateDir/vmlinux.
+      '';
+    };
+
+    credentials = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        tailscale-authkey = "/run/secrets/tailscale-authkey";
+      };
+      description = ''
+        Files boxes can ask for, by name. A running box whose image has
+        the label cyac.nullvoid.space/credential.<name> gets the file at
+        /run/cyac/credentials/<name> (root, 0600); boxes whose image
+        doesn't ask get nothing. Paths as strings, read at runtime
+        through systemd's LoadCredential, so they stay out of the nix
+        store.
+      '';
+    };
+
+    authorizedKeys = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "ssh-ed25519 AAAA... you@laptop" ];
+      description = ''
+        SSH public keys for boxes, as credential ssh-authorized-keys (one
+        key per line). exeuntu's sshd takes them for every user.
       '';
     };
 
@@ -179,6 +213,10 @@ in
 
     assertions = [
       {
+        assertion = cfg.authorizedKeys == [ ] || !(cfg.credentials ? ssh-authorized-keys);
+        message = "services.cyac: set authorizedKeys or credentials.ssh-authorized-keys, not both.";
+      }
+      {
         assertion = localCA.enable || config.security.acme.acceptTerms;
         message = "services.cyac: the proxy uses Let's Encrypt, so it needs security.acme.acceptTerms = true (or proxy.localCA.enable).";
       }
@@ -205,16 +243,21 @@ in
       environment.CYAC_DIR = cfg.stateDir;
       environment.CYAC_ZFS = cfg.dataset;
       serviceConfig = {
-        ExecStart = lib.escapeShellArgs [
-          (lib.getExe cfg.package)
-          "daemon"
-          "--domain"
-          cfg.proxy.domain
-          "--group"
-          "cyac"
-          "--proxy-group"
-          "cyac-proxy"
-        ];
+        ExecStart = lib.escapeShellArgs (
+          [
+            (lib.getExe cfg.package)
+            "daemon"
+            "--domain"
+            cfg.proxy.domain
+            "--group"
+            "cyac"
+            "--proxy-group"
+            "cyac-proxy"
+          ]
+          # %d is the unit's credentials directory.
+          ++ lib.mapAttrsToList (name: _: "--credential=${name}=%d/${name}") credentials
+        );
+        LoadCredential = lib.mapAttrsToList (name: path: "${name}:${path}") credentials;
         RuntimeDirectory = "cyac";
         # The sockets inside are 0660 root:cyac and root:cyac-proxy.
         RuntimeDirectoryMode = "0755";

@@ -270,6 +270,18 @@ every minute (a VM that reboots in place starts with an empty `/run`), so
 it follows changes without a restart. It holds no tokens. `ports` is empty
 until the box is exposed.
 
+**Credentials.** An image asks for a credential with the label
+`cyac.nullvoid.space/credential.<name>` (its value is free text for
+people reading the image), read when the disk is seeded. If the host has
+a credential of that name (`cyac daemon --credential <name>=<file>`, or
+`services.cyac.credentials` on NixOS), the daemon writes the file to
+`/run/cyac/credentials/<name>` (root, 0600) the same way and as often as
+`box.json`, reading the host file each time. It passes the contents on
+the command's terminal, not its arguments, so they don't show in the
+box's process list. Images that don't ask get nothing. exeuntu asks for
+`ssh-authorized-keys` (`services.cyac.authorizedKeys` on NixOS) and
+`tailscale-authkey`.
+
 **Tokens.** Every request to a host that isn't public needs a token that covers its host, in
 `X-Cyac-Authorization: Bearer` (or exe.dev's `X-Exedev-Authorization`), as
 `Authorization: Bearer` or a basic-auth password, or as a cookie. An

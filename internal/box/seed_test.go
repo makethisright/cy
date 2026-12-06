@@ -99,6 +99,22 @@ func TestExposes(t *testing.T) {
 	}
 }
 
+func TestCredentials(t *testing.T) {
+	got, err := credentials(map[string]string{
+		"cyac.nullvoid.space/credential.tailscale-authkey":   "joins the tailnet",
+		"cyac.nullvoid.space/credential.ssh-authorized-keys": "",
+		"cyac.nullvoid.space/expose.pi":                      "8787",
+	})
+	if want := []string{"ssh-authorized-keys", "tailscale-authkey"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+	for _, name := range []string{"", "..", "a/b"} {
+		if _, err := credentials(map[string]string{"cyac.nullvoid.space/credential." + name: ""}); err == nil {
+			t.Errorf("took credential name %q", name)
+		}
+	}
+}
+
 func TestTreeSize(t *testing.T) {
 	dir := t.TempDir()
 	if got, err := treeSize(dir); err != nil || got != 1<<30 {

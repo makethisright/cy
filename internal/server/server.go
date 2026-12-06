@@ -49,17 +49,20 @@ type Server struct {
 	// Tokens is what opens exposed hosts (see token.Store); the proxy
 	// picks up changes by itself.
 	Tokens *token.Store
+	// Credentials are the host's files that boxes can ask for, by name
+	// (see SyncBoxFiles).
+	Credentials map[string]string
 
 	mu sync.Mutex // serializes route changes
 
-	syncMu   sync.Mutex        // serializes SyncBoxInfo
-	infoErrs map[string]string // its last error by box, under syncMu
+	syncMu   sync.Mutex        // serializes SyncBoxFiles
+	fileErrs map[string]string // its last errors by box:path or credential:name, under syncMu
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
-	// infos is the BoxInfo last written into each running box, by name
-	// (see SyncBoxInfo); a box that starts or stops loses its entry.
-	infos map[string]boxInfoWrite
+	// files is what SyncBoxFiles last wrote into each running box, by
+	// name and path; a box that starts or stops loses its entry.
+	files map[string]map[string]boxFileWrite
 }
 
 func (s *Server) Handler() http.Handler {
@@ -213,7 +216,7 @@ func (s *Server) setState(kind, name string, st api.State, reported bool) {
 	}
 	if st.Phase != old.Phase {
 		if kind == conf.KindBox {
-			delete(s.infos, name) // a new run has a new /run
+			delete(s.files, name) // a new run has a new /run
 		}
 		slog.Info("state", "kind", kind, "name", name, "phase", st.Phase, "error", st.Error)
 	}
@@ -359,7 +362,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		return nil, err
 	}
 	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)))
-	go s.SyncBoxInfo()
+	go s.SyncBoxFiles()
 	return route, s.RoutesChanged()
 }
 
@@ -423,7 +426,7 @@ func (s *Server) removePorts(name string, names []string) error {
 		return err
 	}
 	slog.Info("unexposed", "box", name, "ports", names, "left", slices.Sorted(maps.Keys(route.Ports)))
-	go s.SyncBoxInfo()
+	go s.SyncBoxFiles()
 	return s.RoutesChanged()
 }
 
