@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/token"
 )
@@ -133,13 +135,13 @@ func TestTokens(t *testing.T) {
 		t.Errorf("expired token counted: %+v", e)
 	}
 
-	// Exposing fewer ports drops the tokens of the others; unexposing
-	// drops the box's port tokens, and only those.
+	// Unexposing a port drops its tokens; unexposing the box drops the
+	// box's port tokens, and only those.
 	var p2, p3 api.Token
 	call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "api"}, &p2)
 	call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Port: "web"}, &p3)
-	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}}, nil); code != 200 {
-		t.Fatalf("expose: %d", code)
+	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=api", nil, nil); code != 200 {
+		t.Fatalf("unexpose api: %d", code)
 	}
 	if got := ids(""); !slices.Equal(got, []int64{box.ID, tenant.ID, p3.ID}) {
 		t.Errorf("after dropping api: %v", got)
@@ -175,27 +177,55 @@ func TestSetState(t *testing.T) {
 	}
 }
 
-// --public makes the ports it names public, until the next expose says
-// otherwise; it can only name ports the route has.
-func TestPublic(t *testing.T) {
+// expose adds and changes ports and leaves the others alone; --public
+// counts for every port it gives, and giving a port without it makes it
+// private again. unexpose removes ports.
+func TestExposeMerge(t *testing.T) {
 	s := testServer(t)
 	s.Leases = t.TempDir()
 	h := s.Handler()
-	ports := map[string]int{"web": 80, "pi": 8787}
-	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: []string{"nope"}}, nil); code == 200 {
-		t.Error("made a port public that isn't exposed")
+	expose := func(public bool, ports map[string]int) {
+		t.Helper()
+		if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: public}, nil); code != 200 {
+			t.Fatalf("expose %v: %d", ports, code)
+		}
 	}
-	var e api.Exposed
-	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: []string{"web"}}, &e); code != 200 ||
-		!e.Hosts["web.a.x.test"].Public || e.Hosts["pi.a.x.test"].Public {
-		t.Fatalf("public web: %d %+v", code, e)
+	route := func() map[string]proxy.Route {
+		t.Helper()
+		routes, err := proxy.LoadRoutes(s.Routes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return routes
+	}
+
+	expose(true, map[string]int{"service-a": 8080, "service-b": 8081})
+	expose(false, map[string]int{"service-a": 8080, "service-c": 8082})
+	want := proxy.Route{Ports: map[string]int{"service-a": 8080, "service-b": 8081, "service-c": 8082}, Public: map[string]bool{"service-b": true}}
+	if got := route()["a"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("after two exposes: %+v, want %+v", got, want)
 	}
 	var boxes []api.Box
-	if call(t, h, "GET", "/v1/boxes", nil, &boxes); len(boxes) == 0 || boxes[0].Route == nil || !slices.Equal(boxes[0].Route.Public, []string{"web.a.x.test"}) {
+	if call(t, h, "GET", "/v1/boxes", nil, &boxes); len(boxes) == 0 || boxes[0].Route == nil || !slices.Equal(boxes[0].Route.Public, []string{"service-b.a.x.test"}) {
 		t.Errorf("ls: %+v", boxes)
 	}
-	e = api.Exposed{}
-	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports}, &e); code != 200 || e.Hosts["web.a.x.test"].Public {
-		t.Errorf("re-expose: %d %+v", code, e)
+
+	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=service-c", nil, nil); code != 200 {
+		t.Fatalf("unexpose service-c: %d", code)
+	}
+	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=nope", nil, nil); code == 200 {
+		t.Error("unexposed a port the route doesn't have")
+	}
+	expose(false, map[string]int{"service-b": 9000})
+	want = proxy.Route{Ports: map[string]int{"service-a": 8080, "service-b": 9000}}
+	if got := route()["a"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("after unexpose and re-expose: %+v, want %+v", got, want)
+	}
+
+	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=service-a&port=service-b", nil, nil); code != 200 {
+		t.Fatalf("unexpose the rest: %d", code)
+	}
+	if _, ok := route()["a"]; ok {
+		t.Error("route outlived its last port")
 	}
 }
