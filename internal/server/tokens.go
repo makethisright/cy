@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,7 +49,7 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 	}
 	for _, box := range slices.Sorted(maps.Keys(routes)) {
 		for _, n := range slices.Sorted(maps.Keys(routes[box].Ports)) {
-			if t.Covers(token.DefaultTenant, box, n) {
+			if t.Covers(conf.TenantOf(box), box, n) {
 				v.Hosts = append(v.Hosts, "https://"+proxy.Host(n, box, s.Domain))
 			}
 		}
@@ -90,14 +91,17 @@ func (s *Server) makeToken(req api.NewToken) (any, error) {
 
 func (s *Server) newToken(req api.NewToken) (token.Token, error) {
 	sc := token.Scope{Tenant: req.Tenant, Box: req.Box, Port: req.Port}
-	if sc.Tenant == "" && sc.Box != "" {
-		sc.Tenant = token.DefaultTenant
+	if sc.Box != "" {
+		if sc.Tenant != "" && sc.Tenant != conf.TenantOf(sc.Box) {
+			return token.Token{}, fmt.Errorf("box %s is not of tenant %s", sc.Box, sc.Tenant)
+		}
+		sc.Tenant = conf.TenantOf(sc.Box)
 	}
 	switch {
-	case sc.Tenant == "" && sc.Box == "":
+	case sc.Tenant == "":
 		return token.Token{}, errors.New("name a box, or the tenant for every box")
-	case sc.Tenant != token.DefaultTenant:
-		return token.Token{}, fmt.Errorf("no tenant %q; there is only %q for now", sc.Tenant, token.DefaultTenant)
+	case !conf.HasTenant(s.Conf, sc.Tenant):
+		return token.Token{}, fmt.Errorf("no tenant %q (no %s)", sc.Tenant, filepath.Join(s.Conf, sc.Tenant))
 	case sc.Port != "" && sc.Box == "":
 		return token.Token{}, errors.New("a port needs its box")
 	case sc.Port != "" && !conf.ValidName(sc.Port):

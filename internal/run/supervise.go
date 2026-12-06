@@ -172,8 +172,12 @@ func (r *Runner) Supervised(fn func(kind, name string, st api.State)) error {
 		return err
 	}
 	for _, path := range socks {
-		name, kind, _ := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".sock"), ".")
-		if !isWorkload(kind) || !conf.ValidName(name) {
+		base := strings.TrimSuffix(filepath.Base(path), ".sock")
+		name, kind := base, ""
+		if i := strings.LastIndexByte(base, '.'); i >= 0 {
+			name, kind = base[:i], base[i+1:]
+		}
+		if !isWorkload(kind) || !conf.ValidFullName(name) {
 			continue
 		}
 		st, err := askState(path)

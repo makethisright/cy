@@ -171,7 +171,7 @@ func runUnit(args []string) error {
 // serveDNS is cydns@<gateway>.service: the gateway's resolver, on port 53
 // of whatever netns the unit put it in (the gateway's).
 func serveDNS(args []string) error {
-	if len(args) != 1 || !conf.ValidName(args[0]) {
+	if len(args) != 1 || !conf.ValidFullName(args[0]) {
 		return errors.New("usage: cyac dns <gateway>")
 	}
 	pc, err := net.ListenPacket("udp", ":53")

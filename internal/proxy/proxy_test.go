@@ -26,9 +26,9 @@ import (
 
 // testHosts are two boxes' hosts, all in the default tenant.
 var testHosts = map[string]Exposed{
-	"pi.b.boxes.example.com":  {Tenant: token.DefaultTenant, Box: "b", Name: "pi", Port: 80},
-	"web.b.boxes.example.com": {Tenant: token.DefaultTenant, Box: "b", Name: "web", Port: 80},
-	"web.c.boxes.example.com": {Tenant: token.DefaultTenant, Box: "c", Name: "web", Port: 80},
+	"pi.b.boxes.example.com":  {Tenant: conf.DefaultTenant, Box: "b", Name: "pi", Port: 80},
+	"web.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "web", Port: 80},
+	"web.c.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "c", Name: "web", Port: 80},
 }
 
 // testGrants are "tok" for pi.b, "box" for b, "cee" for c, "all" for the
@@ -36,11 +36,11 @@ var testHosts = map[string]Exposed{
 func testGrants() map[string]Grant {
 	m := map[string]Grant{}
 	for tok, g := range map[string]Grant{
-		"tok": {Scope: token.Scope{Tenant: token.DefaultTenant, Box: "b", Port: "pi"}},
-		"box": {Scope: token.Scope{Tenant: token.DefaultTenant, Box: "b"}},
-		"cee": {Scope: token.Scope{Tenant: token.DefaultTenant, Box: "c"}},
-		"all": {Scope: token.Scope{Tenant: token.DefaultTenant}, Expires: time.Now().Add(time.Hour)},
-		"old": {Scope: token.Scope{Tenant: token.DefaultTenant}, Expires: time.Now().Add(-time.Hour)},
+		"tok": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "b", Port: "pi"}},
+		"box": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "b"}},
+		"cee": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "c"}},
+		"all": {Scope: token.Scope{Tenant: conf.DefaultTenant}, Expires: time.Now().Add(time.Hour)},
+		"old": {Scope: token.Scope{Tenant: conf.DefaultTenant}, Expires: time.Now().Add(-time.Hour)},
 	} {
 		g.Hash = token.Hash(tok)
 		m[g.Hash] = g
@@ -296,8 +296,8 @@ func TestBroker(t *testing.T) {
 	}
 	defer store.Close()
 	for _, tk := range []token.Token{
-		{Scope: token.Scope{Tenant: token.DefaultTenant, Box: "a"}, Secret: "tok"},
-		{Scope: token.Scope{Tenant: token.DefaultTenant}, Secret: "old", Expires: time.Now().Add(-time.Minute)},
+		{Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "a"}, Secret: "tok"},
+		{Scope: token.Scope{Tenant: conf.DefaultTenant}, Secret: "old", Expires: time.Now().Add(-time.Minute)},
 	} {
 		if _, err := store.Add(tk); err != nil {
 			t.Fatal(err)
@@ -451,7 +451,7 @@ func TestPublic(t *testing.T) {
 		io.WriteString(w, r.URL.Path+" "+r.Header.Get("Authorization"))
 	}))
 	defer box.Close()
-	hosts := map[string]Exposed{"site.b.boxes.example.com": {Tenant: token.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
+	hosts := map[string]Exposed{"site.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
 	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(),
 		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
 			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))

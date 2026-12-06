@@ -14,6 +14,9 @@ func write(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -55,10 +58,10 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("problems: %v", errs)
 	}
 	want := &Config{
-		Gateways: map[string]*Gateway{"out": {Name: "out", Kind: "direct"}},
-		Networks: map[string]*Network{"dev": {Name: "dev", Services: []string{"proxy"}, Gateway: "out"}},
+		Gateways: map[string]*Gateway{"out": {Name: "out", Tenant: "default", Kind: "direct"}},
+		Networks: map[string]*Network{"dev": {Name: "dev", Tenant: "default", Services: []string{"proxy"}, Gateway: "out"}},
 		Services: map[string]*Service{"proxy": {
-			Name: "proxy",
+			Name: "proxy", Tenant: "default",
 			Workload: Workload{
 				Image:  "example/proxy",
 				Exec:   []string{"/bin/proxy", "--listen", ":8080", "a b"},
@@ -70,6 +73,7 @@ func TestLoad(t *testing.T) {
 		}},
 		Boxes: map[string]*Box{"a": {
 			Name:      "a",
+			Tenant:    "default",
 			Workload:  Workload{Image: "example/box", CPUs: 2, MemoryMB: 4096, DiskMB: 10240},
 			Network:   "dev",
 			Autostart: true,
@@ -80,6 +84,74 @@ func TestLoad(t *testing.T) {
 	}
 	if got := c.AttachedBy("proxy"); !slices.Equal(got, []string{"dev"}) {
 		t.Errorf("AttachedBy = %v", got)
+	}
+}
+
+func TestTenants(t *testing.T) {
+	c, errs := load(t, map[string]string{
+		"out.cygateway":         out,
+		"dev.cynetwork":         dev,
+		"proxy.cyservice":       prx,
+		"a.cybox":               bx,
+		"acme/out.cygateway":    out,
+		"acme/dev.cynetwork":    "[Network]\nAttach=gateway:out\n",
+		"acme/a.cybox":          bx,
+		"acme/b.cybox":          "[Box]\nNetwork=other\n",
+		"acme/proxy.cyservice":  prx,
+		"other/b.cybox":         "[Box]\nNetwork=dev\n", // other has no dev
+		"other/other.cynetwork": "[Network]\n",
+		"default/x.cybox":       "[Box]\nNetwork=dev\n", // skipped
+		"Bad/x.cybox":           "[Box]\nNetwork=dev\n", // skipped
+	})
+	want := map[string]string{
+		"b.acme.cybox":  "network other.acme: not usable",
+		"b.other.cybox": "network dev.other: not usable",
+	}
+	if !reflect.DeepEqual(errs, want) {
+		t.Errorf("problems = %v, want %v", errs, want)
+	}
+	if got := Sorted(c.Boxes); !slices.Equal(got, []string{"a", "a.acme"}) {
+		t.Errorf("boxes = %v", got)
+	}
+	if b := c.Boxes["a.acme"]; b.Tenant != "acme" || b.Network != "dev.acme" {
+		t.Errorf("a.acme = %+v", b)
+	}
+	if n := c.Networks["dev.acme"]; n.Gateway != "out.acme" || len(n.Services) != 0 {
+		t.Errorf("dev.acme = %+v", n)
+	}
+	if s := c.Services["proxy.acme"]; s.Gateway != "out.acme" {
+		t.Errorf("proxy.acme = %+v", s)
+	}
+	if got := c.AttachedBy("proxy"); !slices.Equal(got, []string{"dev"}) {
+		t.Errorf("AttachedBy(proxy) = %v", got)
+	}
+}
+
+func TestFullName(t *testing.T) {
+	for _, c := range []struct {
+		full, name, tenant, file string
+		ok                       bool
+	}{
+		{"web", "web", "default", "web.cybox", true},
+		{"web.acme", "web", "acme", "acme/web.cybox", true},
+		{"web.default", "web", "default", "", false}, // the default tenant has no suffix
+		{"web.acme.x", "web", "acme.x", "", false},
+		{"Web", "Web", "default", "", false},
+		{".acme", "", "acme", "", false},
+	} {
+		name, tenant, ok := SplitName(c.full)
+		if name != c.name || tenant != c.tenant || ok != c.ok {
+			t.Errorf("SplitName(%q) = %q, %q, %v", c.full, name, tenant, ok)
+		}
+		if !c.ok {
+			continue
+		}
+		if got := FullName(name, tenant); got != c.full {
+			t.Errorf("FullName(%q, %q) = %q", name, tenant, got)
+		}
+		if got := File(KindBox, c.full); got != c.file {
+			t.Errorf("File(%q) = %q, want %q", c.full, got, c.file)
+		}
 	}
 }
 

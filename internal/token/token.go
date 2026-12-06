@@ -20,10 +20,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// DefaultTenant is the only tenant for now: every box belongs to it.
-// Separating users is what tenants are for, later.
-const DefaultTenant = "default"
-
 // Scope is what a token opens: every exposed port of the tenant's boxes,
 // or of one box (Box), or one named port of it (Box and Port).
 type Scope struct {
@@ -32,7 +28,8 @@ type Scope struct {
 	Port   string `json:"port,omitempty"`
 }
 
-// Covers reports whether s opens named port port of box, in tenant.
+// Covers reports whether s opens named port port of box, in tenant. Box is
+// the box's full name (see conf.FullName).
 func (s Scope) Covers(tenant, box, port string) bool {
 	return s.Tenant == tenant && (s.Box == "" || s.Box == box && (s.Port == "" || s.Port == port))
 }

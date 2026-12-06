@@ -272,7 +272,7 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 	return &specs.Spec{
 		Version:  specs.Version,
 		Root:     &specs.Root{Path: "rootfs"},
-		Hostname: m.Name,
+		Hostname: m.Init.Hostname,
 		Process: &specs.Process{
 			Args: args,
 			// systemd reads $container to skip units that make no sense here.

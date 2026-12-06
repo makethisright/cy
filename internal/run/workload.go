@@ -379,7 +379,7 @@ func loadImage(path string) (*box.Box, error) {
 // machine fills in m, a bare machine, for the runtime: the image's
 // defaults with the file's settings on top.
 func machine(m *driver.Machine, w conf.Workload, img *box.Box) *driver.Machine {
-	init := agent.Config{Hostname: m.Name, MachineID: img.MachineID, Mode: img.Mode, Args: img.Init, Env: append(img.Env, w.Env...), Cwd: img.Cwd, User: img.RunAs}
+	init := agent.Config{Hostname: conf.NameOf(m.Name), MachineID: img.MachineID, Mode: img.Mode, Args: img.Init, Env: append(img.Env, w.Env...), Cwd: img.Cwd, User: img.RunAs}
 	if len(w.Exec) > 0 {
 		init.Args, init.Mode = w.Exec, box.ModeFor(w.Exec)
 	}

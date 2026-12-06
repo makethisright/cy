@@ -4,6 +4,12 @@
 // cyac has; everything else (units, VM configs, kernel objects) is derived
 // from them.
 //
+// The files at the top of the conf directory belong to the default tenant.
+// Each subdirectory is another tenant, named after it, with files of its
+// own: names are unique within a tenant, and an object only refers to
+// objects of its own tenant. On the host, an object goes by its full name,
+// <name>.<tenant>, or just <name> in the default tenant (see FullName).
+//
 // conf is pure: it reads files and checks them, and touches nothing else.
 package conf
 
@@ -56,10 +62,14 @@ const (
 	LastMember      = 254 // to .254
 )
 
+// DefaultTenant is the tenant of the files at the top of the conf dir.
+const DefaultTenant = "default"
+
 // Network is a Linux bridge: one broadcast domain on 10.42.<Index>.0/24.
 // What its members reach beyond each other is exactly what it attaches.
 type Network struct {
-	Name     string
+	Name     string // full name (see FullName)
+	Tenant   string
 	Index    int      // 0 to MaxNetworkIndex, leased; picks the /24
 	Services []string // Attach=service:<name>, any number
 	Gateway  string   // Attach=gateway:<name>, at most one; "" = sealed
@@ -81,7 +91,8 @@ func (n *Network) Addr(last byte) netip.Addr {
 // Gateway is a netns with one uplink. Networks and services plug their
 // own legs into it.
 type Gateway struct {
-	Name   string
+	Name   string // full name (see FullName)
+	Tenant string
 	Index  int    // 0 to MaxLinkIndex, leased; picks the uplink /31
 	Kind   string // "direct" or "wireguard"
 	Config string // wireguard: path to its wg-quick file, read at start
@@ -116,7 +127,8 @@ type Workload struct {
 // Service is a confined container with a leg in every network that
 // attaches it and a link to one gateway.
 type Service struct {
-	Name     string
+	Name     string // full name (see FullName)
+	Tenant   string
 	Index    int             // 0 to MaxLinkIndex, leased; picks the gateway link /31
 	Octets   map[string]byte // network -> last octet there, leased (see FirstMember)
 	Workload Workload
@@ -150,7 +162,8 @@ func link(third byte, index int) (netip.Prefix, netip.Prefix) {
 
 // Box is a VM (or runc container) with a disk, in one network.
 type Box struct {
-	Name     string
+	Name     string // full name (see FullName)
+	Tenant   string
 	Workload Workload
 	// Volumes are paths kept on the box's data disk, on top of its
 	// image's VOLUMEs: they outlive a reseed (Volume=, repeatable).
@@ -161,7 +174,8 @@ type Box struct {
 	Autostart bool       // started with cyac.target
 }
 
-// Config is every object in the conf dir that parsed and checked out.
+// Config is every object in the conf dir that parsed and checked out,
+// each kind by full name. References between objects are full names too.
 type Config struct {
 	Networks map[string]*Network
 	Gateways map[string]*Gateway
@@ -170,13 +184,13 @@ type Config struct {
 }
 
 // Problem is a file that can't be used, and why. A file is also a problem
-// when something it depends on is.
+// when something it depends on is. Name is the object's full name.
 type Problem struct {
 	Kind, Name string
 	Err        error
 }
 
-func (p Problem) Error() string { return fmt.Sprintf("%s.%s: %v", p.Name, p.Kind, p.Err) }
+func (p Problem) Error() string { return fmt.Sprintf("%s: %v", File(p.Kind, p.Name), p.Err) }
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
@@ -184,9 +198,63 @@ var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 // names, interface names and hostnames, so they stay short and plain.
 func ValidName(name string) bool { return validName.MatchString(name) }
 
-// Load reads every object file in dir. Files that fail to parse or check,
-// or that depend on one that did, come back as problems and are left out
-// of the Config, so one bad file never takes down unrelated objects.
+// FullName is how the object name of tenant goes on the host: in unit
+// names, netns and nft tables, disks, leases, routes and hostnames. It is
+// <name>.<tenant>, or name alone in the default tenant, so a host with
+// only that tenant names everything as before. Names hold no dot, so a
+// full name splits back unambiguously (see SplitName); it reads like a
+// hostname, which <port>.<full name>.<root> is.
+func FullName(name, tenant string) string {
+	if tenant == DefaultTenant {
+		return name
+	}
+	return name + "." + tenant
+}
+
+// SplitName is FullName backwards. ok is false if full isn't a valid full
+// name.
+func SplitName(full string) (name, tenant string, ok bool) {
+	name, tenant, dot := strings.Cut(full, ".")
+	if !dot {
+		tenant = DefaultTenant
+	}
+	ok = ValidName(name) && ValidName(tenant) && (!dot || tenant != DefaultTenant)
+	return name, tenant, ok
+}
+
+// ValidFullName reports whether full is a valid full name.
+func ValidFullName(full string) bool {
+	_, _, ok := SplitName(full)
+	return ok
+}
+
+// NameOf is the name, within its tenant, of the object with full name
+// full.
+func NameOf(full string) string {
+	name, _, _ := SplitName(full)
+	return name
+}
+
+// TenantOf is the tenant of the object with full name full.
+func TenantOf(full string) string {
+	_, tenant, _ := SplitName(full)
+	return tenant
+}
+
+// HasTenant reports whether conf dir dir has tenant, which the default
+// tenant always is.
+func HasTenant(dir, tenant string) bool {
+	if tenant == DefaultTenant {
+		return true
+	}
+	fi, err := os.Stat(filepath.Join(dir, tenant))
+	return ValidName(tenant) && err == nil && fi.IsDir()
+}
+
+// Load reads every object file in dir and its tenant subdirectories.
+// Files that fail to parse or check, or that depend on one that did, come
+// back as problems and are left out of the Config, so one bad file never
+// takes down unrelated objects.
 func Load(dir string) (*Config, []Problem, error) {
 	c := &Config{
 		Networks: map[string]*Network{},
@@ -201,6 +269,26 @@ func Load(dir string) (*Config, []Problem, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	probs := c.loadTenant(dir, DefaultTenant, ents)
+	for _, e := range ents {
+		// The default tenant is the top of the dir, and never a
+		// subdirectory: a default/ is skipped like any other directory
+		// that can't name a tenant.
+		if !e.IsDir() || !ValidName(e.Name()) || e.Name() == DefaultTenant {
+			continue
+		}
+		sub := filepath.Join(dir, e.Name())
+		tents, err := os.ReadDir(sub)
+		if err != nil {
+			return nil, nil, err
+		}
+		probs = append(probs, c.loadTenant(sub, e.Name(), tents)...)
+	}
+	return c, append(probs, c.check()...), nil
+}
+
+// loadTenant reads the object files of tenant, which are ents in dir.
+func (c *Config) loadTenant(dir, tenant string, ents []os.DirEntry) []Problem {
 	var probs []Problem
 	for _, e := range ents {
 		name, kind, ok := strings.Cut(e.Name(), ".")
@@ -208,18 +296,28 @@ func Load(dir string) (*Config, []Problem, error) {
 			continue
 		}
 		if !ValidName(name) {
-			probs = append(probs, Problem{kind, name, fmt.Errorf("invalid name")})
+			probs = append(probs, Problem{kind, FullName(name, tenant), fmt.Errorf("invalid name")})
 			continue
 		}
-		if err := c.parseFile(filepath.Join(dir, e.Name()), kind, name); err != nil {
-			probs = append(probs, Problem{kind, name, err})
+		if err := c.parseFile(filepath.Join(dir, e.Name()), kind, name, tenant); err != nil {
+			probs = append(probs, Problem{kind, FullName(name, tenant), err})
 		}
 	}
-	return c, append(probs, c.check()...), nil
+	return probs
 }
 
-// Path is where the file for an object lives in dir.
-func Path(dir, kind, name string) string { return filepath.Join(dir, name+"."+kind) }
+// Path is where the file for the object with full name full lives in dir.
+func Path(dir, kind, full string) string { return filepath.Join(dir, File(kind, full)) }
+
+// File is Path relative to the conf dir: <name>.<kind> for the default
+// tenant, <tenant>/<name>.<kind> for any other.
+func File(kind, full string) string {
+	name, tenant, _ := SplitName(full)
+	if tenant == DefaultTenant {
+		return name + "." + kind
+	}
+	return tenant + "/" + name + "." + kind
+}
 
 // sections is the one section each kind keeps its keys in.
 var sections = map[string]string{
@@ -229,7 +327,7 @@ var sections = map[string]string{
 	KindBox:     "Box",
 }
 
-func (c *Config) parseFile(path, kind, name string) error {
+func (c *Config) parseFile(path, kind, name, tenant string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -255,25 +353,30 @@ func (c *Config) parseFile(path, kind, name string) error {
 	if sec == nil {
 		sec = newFields(section{name: want})
 	}
+	// The parsers store objects and their references by full name.
+	full := FullName(name, tenant)
+	ref := func(name string) string { return FullName(name, tenant) }
 	switch kind {
 	case KindNetwork:
-		return c.parseNetwork(name, sec)
+		return c.parseNetwork(full, tenant, ref, sec)
 	case KindGateway:
-		return c.parseGateway(name, sec)
+		return c.parseGateway(full, tenant, sec)
 	case KindService:
-		return c.parseService(name, sec)
+		return c.parseService(full, tenant, ref, sec)
 	case KindBox:
-		return c.parseBox(name, sec)
+		return c.parseBox(full, tenant, ref, sec)
 	}
 	return nil
 }
 
-func (c *Config) parseNetwork(name string, f *fields) error {
-	n := &Network{Name: name}
+func (c *Config) parseNetwork(name, tenant string, ref func(string) string, f *fields) error {
+	n := &Network{Name: name, Tenant: tenant}
 	for _, a := range f.all("Attach") {
 		kind, target, _ := strings.Cut(a, ":")
+		valid := ValidName(target)
+		target = ref(target)
 		switch {
-		case !ValidName(target):
+		case !valid:
 			return bad("Attach", a, "want service:<name> or gateway:<name>")
 		case kind == "service":
 			if slices.Contains(n.Services, target) {
@@ -296,8 +399,8 @@ func (c *Config) parseNetwork(name string, f *fields) error {
 	return nil
 }
 
-func (c *Config) parseGateway(name string, f *fields) error {
-	g := &Gateway{Name: name}
+func (c *Config) parseGateway(name, tenant string, f *fields) error {
+	g := &Gateway{Name: name, Tenant: tenant}
 	var err error
 	for _, kv := range []struct {
 		key string
@@ -344,8 +447,8 @@ var ifname = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 var secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 // parseService reads a cyservice, which has all its keys in [Service].
-func (c *Config) parseService(name string, f *fields) error {
-	s := &Service{Name: name}
+func (c *Config) parseService(name, tenant string, ref func(string) string, f *fields) error {
+	s := &Service{Name: name, Tenant: tenant}
 	var err error
 	if s.Workload, err = parseWorkload(f); err != nil {
 		return err
@@ -356,6 +459,7 @@ func (c *Config) parseService(name string, f *fields) error {
 	if !ValidName(s.Gateway) {
 		return fmt.Errorf("[Service] needs Gateway=<name>")
 	}
+	s.Gateway = ref(s.Gateway)
 	port, err := f.one("Port")
 	if err != nil {
 		return err
@@ -381,8 +485,8 @@ func (c *Config) parseService(name string, f *fields) error {
 }
 
 // parseBox reads a cybox, which has all its keys in [Box].
-func (c *Config) parseBox(name string, f *fields) error {
-	b := &Box{Name: name}
+func (c *Config) parseBox(name, tenant string, ref func(string) string, f *fields) error {
+	b := &Box{Name: name, Tenant: tenant}
 	var err error
 	if b.Workload, err = parseWorkload(f); err != nil {
 		return err
@@ -406,6 +510,7 @@ func (c *Config) parseBox(name string, f *fields) error {
 	if !ValidName(b.Network) {
 		return fmt.Errorf("[Box] needs Network=<name>")
 	}
+	b.Network = ref(b.Network)
 	auto, err := f.one("Autostart")
 	if err != nil {
 		return err

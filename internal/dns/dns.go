@@ -70,9 +70,12 @@ func ZoneFor(c *conf.Config, g *conf.Gateway) Zone {
 		z.Upstreams = []string{g.DNS}
 	}
 	names := func(n *conf.Network, into map[string]netip.Addr) {
-		add := func(name string, addr netip.Addr) {
-			if _, ok := into[name+"."+zone]; !ok {
-				into[name+"."+zone] = addr
+		// A network's members are all of its tenant, so they go by their
+		// names within it: a tenant never sees another's names.
+		add := func(full string, addr netip.Addr) {
+			name := conf.NameOf(full) + "." + zone
+			if _, ok := into[name]; !ok {
+				into[name] = addr
 			}
 		}
 		for _, name := range conf.Sorted(c.Boxes) {

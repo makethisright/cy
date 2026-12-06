@@ -78,7 +78,7 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 	if !isWorkload(kind) {
 		return r.start(ctx, kind, name, nil)
 	}
-	if !conf.ValidName(name) {
+	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
 	sup := r.supervise(kind, name)
@@ -221,7 +221,7 @@ func (r *Runner) StopUnit(kind, name string) error {
 // then drops the record. Without a record there is nothing to do. For a
 // workload it first removes what its runtime left (see cleanup).
 func (r *Runner) Stop(kind, name string) error {
-	if !conf.ValidName(name) {
+	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
 	if kind == conf.KindBox || kind == conf.KindService {

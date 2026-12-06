@@ -179,7 +179,7 @@ func (t *Table) state() (State, error) {
 	st := State{Hosts: map[string]Exposed{}}
 	t.mu.RLock()
 	for h, tg := range t.hosts {
-		st.Hosts[h] = Exposed{Tenant: token.DefaultTenant, Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
+		st.Hosts[h] = Exposed{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
 	}
 	t.mu.RUnlock()
 	if t.Tokens == nil {
@@ -273,7 +273,7 @@ func LoadRoutes(dir string) (map[string]Route, error) {
 
 // SaveRoute stores box name's route in dir, or removes it if r is nil.
 func SaveRoute(dir, name string, r *Route) error {
-	if !conf.ValidName(name) {
+	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid box name %q", name)
 	}
 	path := filepath.Join(dir, name+".json")
