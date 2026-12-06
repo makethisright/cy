@@ -96,15 +96,17 @@ type BoxPort struct {
 	URL  string `json:"url"`
 }
 
-// Expose replaces the box's route. Each named port answers at
-// <name>.<box>.<root domain>.
-// Ports go on top of the image's default exposes (see box.Box.Expose).
+// Expose adds ports to the box's route, or changes them; the route's
+// other ports stay as they are (DELETE the route, with ?port=<name>, to
+// remove ports). Each named port answers at <name>.<box>.<root domain>.
+// The image's default exposes (see box.Box.Expose) join the route if it
+// doesn't have them yet.
 //
-// Public names ports, given or the image's, that take no token at all:
-// anyone may use them. Like the ports, it replaces what the route had.
+// Public makes every port in Ports take no token at all: anyone may use
+// them. Without it, they take a token again.
 type Expose struct {
 	Ports  map[string]int `json:"ports"`
-	Public []string       `json:"public,omitempty"`
+	Public bool           `json:"public,omitempty"`
 }
 
 // Exposed answers Expose.
