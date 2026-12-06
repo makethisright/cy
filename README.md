@@ -272,14 +272,24 @@ until the box is exposed.
 
 **Credentials.** An image asks for a credential with the label
 `cyac.nullvoid.space/credential.<name>` (its value is free text for
-people reading the image), read when the disk is seeded. If the host has
-a credential of that name (`cyac daemon --credential <name>=<file>`, or
-`services.cyac.credentials` on NixOS), the daemon writes the file to
-`/run/cyac/credentials/<name>` (root, 0600) the same way and as often as
-`box.json`, reading the host file each time. It passes the contents on
-the command's terminal, not its arguments, so they don't show in the
-box's process list. Images that don't ask get nothing. exeuntu asks for
-`ssh-authorized-keys` (`services.cyac.authorizedKeys` on NixOS) and
+people reading the image), read when the disk is seeded. Credentials
+belong to a tenant (only `default` for now) or to one box:
+
+```sh
+cyac credential set --tenant default tailscale-authkey ./ts.key
+cyac credential set dev ssh-authorized-keys ~/.ssh/id_ed25519.pub   # dev only, over the tenant's
+cyac credential ls
+cyac credential rm dev ssh-authorized-keys
+```
+
+The daemon keeps them in `$CYAC_DIR/credentials` (0600), never in the
+conf dir or the nix store. A running box whose image asks for `<name>`
+gets its own credential of that name, else its tenant's, at
+`/run/cyac/credentials/<name>` (root, 0600), written the same way and as
+often as `box.json`; a credential removed or replaced is removed or
+replaced in the box too. The contents go over the command's terminal,
+not its arguments, so they don't show in the box's process list. Images
+that don't ask get nothing. exeuntu asks for `ssh-authorized-keys` and
 `tailscale-authkey`.
 
 **Tokens.** Every request to a host that isn't public needs a token that covers its host, in

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +47,8 @@ const credentialDir = "/run/cyac/credentials"
 // SyncBoxFiles writes each running box's files into it, where they
 // changed since the last write or that was boxFileRefresh ago: its
 // api.BoxInfo, so what runs in a box can find the hosts it answers at,
-// and the host's credentials that its image asks for. The daemon calls it
+// and the credentials its image asks for, its own or its tenant's. It
+// removes credentials the box no longer gets. The daemon calls it
 // every few seconds, which also catches boxes that just started, and
 // after every route change. A box that isn't up far enough to run a
 // command yet gets them next time.
@@ -71,9 +72,11 @@ func (s *Server) SyncBoxFiles() {
 		if s.state(conf.KindBox, name).Phase != api.Running {
 			continue
 		}
-		for _, f := range s.boxFiles(name, routes[name]) {
+		files := s.boxFiles(name, routes[name])
+		for _, f := range files {
 			s.syncBoxFile(name, f)
 		}
+		s.dropBoxFiles(name, files)
 	}
 }
 
@@ -89,21 +92,14 @@ func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
 		return files
 	}
 	for _, c := range img.Credentials {
-		path, ok := s.Credentials[c]
-		if !ok {
-			continue
-		}
-		// Read every time, so a credential the host rotates reaches boxes.
-		data, err := os.ReadFile(path)
+		// Read every time, so a credential set or replaced reaches the box.
+		data, ok, err := s.Credentials.For(s.tenant(name), name, c)
 		if err != nil {
-			if s.fileErrs["credential:"+c] != err.Error() {
-				slog.Error("credential", "name", c, "err", err)
-			}
-			s.fileErrs["credential:"+c] = err.Error()
-			continue
+			slog.Error("credential", "box", name, "name", c, "err", err)
 		}
-		delete(s.fileErrs, "credential:"+c)
-		files = append(files, boxFile{credentialDir + "/" + c, "0600", "0700", string(data)})
+		if ok {
+			files = append(files, boxFile{credentialDir + "/" + c, "0600", "0700", string(data)})
+		}
 	}
 	return files
 }
@@ -138,6 +134,34 @@ func (s *Server) syncBoxFile(name string, f boxFile) {
 	}
 	s.files[name][f.path] = boxFileWrite{f.data, time.Now()}
 	s.stateMu.Unlock()
+}
+
+// dropBoxFiles removes the files SyncBoxFiles wrote into box name in
+// this run that it no longer keeps there: credentials removed, or that the
+// box no longer gets.
+func (s *Server) dropBoxFiles(name string, keep []boxFile) {
+	s.stateMu.Lock()
+	var drop []string
+	for path := range s.files[name] {
+		if !slices.ContainsFunc(keep, func(f boxFile) bool { return f.path == path }) {
+			drop = append(drop, path)
+		}
+	}
+	s.stateMu.Unlock()
+	for _, path := range drop {
+		cmd, err := s.command(name, []string{"rm", "-f", path}, true, "")
+		if err == nil {
+			err = runOnPty(cmd)
+		}
+		if err != nil {
+			slog.Warn("box file not removed", "box", name, "file", path, "err", err)
+			continue
+		}
+		slog.Info("removed box file", "box", name, "file", path)
+		s.stateMu.Lock()
+		delete(s.files[name], path)
+		s.stateMu.Unlock()
+	}
 }
 
 // boxFileWrite is what SyncBoxFiles last wrote to a file in a box, and when.
@@ -196,6 +220,22 @@ func runWriteFile(cmd *exec.Cmd, data string) error {
 	io.Copy(io.Discard, r) // EIO once it exits
 	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out.Bytes()))
+	}
+	return nil
+}
+
+// runOnPty runs cmd on a pty, as runc's -t and the VM agent want.
+func runOnPty(cmd *exec.Cmd) error {
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		return err
+	}
+	defer tty.Close()
+	stuck := time.AfterFunc(10*time.Second, func() { cmd.Process.Kill() })
+	defer stuck.Stop()
+	out, _ := io.ReadAll(io.LimitReader(tty, 4<<10)) // EIO once it exits
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
 }

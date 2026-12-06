@@ -21,6 +21,7 @@ import (
 
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/sh"
 )
 
@@ -35,13 +36,11 @@ var validUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 const exposeLabel = "cyac.nullvoid.space/expose."
 
 // credentialLabel followed by <name> asks for credential <name>: the
-// daemon writes the host's credential of that name, where it has one, to
-// /run/cyac/credentials/<name> in a running box. The label's value is
+// daemon writes the box's or its tenant's credential of that name, where
+// there is one, to /run/cyac/credentials/<name> in the running box (see
+// package credential). The label's value is
 // free text, for people reading the image.
 const credentialLabel = "cyac.nullvoid.space/credential."
-
-// validCredential is a credential name: a file name, no dot first.
-var validCredential = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
 
 // rootLabel set to "keep" marks an image whose disks are never reseeded
 // when a workload moves to another image (see Defaults.KeepRoot).
@@ -56,7 +55,7 @@ func credentials(labels map[string]string) ([]string, error) {
 		if !ok {
 			continue
 		}
-		if !validCredential.MatchString(name) {
+		if !credential.ValidName(name) {
 			return nil, fmt.Errorf("label %s: %q is not a credential name", label, name)
 		}
 		names = append(names, name)

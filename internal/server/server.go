@@ -28,6 +28,7 @@ import (
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/lease"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
@@ -49,14 +50,13 @@ type Server struct {
 	// Tokens is what opens exposed hosts (see token.Store); the proxy
 	// picks up changes by itself.
 	Tokens *token.Store
-	// Credentials are the host's files that boxes can ask for, by name
-	// (see SyncBoxFiles).
-	Credentials map[string]string
+	// Credentials are what boxes can ask for (see SyncBoxFiles).
+	Credentials credential.Store
 
 	mu sync.Mutex // serializes route changes
 
 	syncMu   sync.Mutex        // serializes SyncBoxFiles
-	fileErrs map[string]string // its last errors by box:path or credential:name, under syncMu
+	fileErrs map[string]string // its last error by box:path, under syncMu
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
@@ -76,6 +76,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
+	mux.HandleFunc("GET /v1/credentials", s.listCredentials)
+	mux.HandleFunc("PUT /v1/credentials/{name}", s.setCredential)
+	mux.HandleFunc("DELETE /v1/credentials/{name}", s.removeCredential)
 	mux.HandleFunc("GET /v1/tokens", s.listTokens)
 	mux.HandleFunc("POST /v1/tokens", s.createToken)
 	mux.HandleFunc("POST /v1/tokens/{id}/expire", s.expireToken)

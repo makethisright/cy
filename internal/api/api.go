@@ -182,3 +182,23 @@ const ConsoleUpgrade = "cyac-console"
 type Error struct {
 	Error string `json:"error"`
 }
+
+// Credential is a stored credential, without its contents: a file a box
+// whose image asks for Name gets at /run/cyac/credentials/<Name>. With a
+// Box, only that box gets it, over the tenant's of the same name.
+type Credential struct {
+	Tenant   string    `json:"tenant"`
+	Box      string    `json:"box,omitempty"`
+	Name     string    `json:"name"`
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
+}
+
+// SetCredential stores credential {name} (PUT /v1/credentials/{name}): for
+// Box, or for every box of Tenant. A Box needs no Tenant. DELETE with
+// ?box= or ?tenant= removes it.
+type SetCredential struct {
+	Tenant string `json:"tenant,omitempty"`
+	Box    string `json:"box,omitempty"`
+	Data   []byte `json:"data"`
+}
