@@ -28,6 +28,7 @@ import (
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/lease"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
@@ -49,17 +50,19 @@ type Server struct {
 	// Tokens is what opens exposed hosts (see token.Store); the proxy
 	// picks up changes by itself.
 	Tokens *token.Store
+	// Credentials are what boxes can ask for (see SyncBoxFiles).
+	Credentials credential.Store
 
 	mu sync.Mutex // serializes route changes
 
-	syncMu   sync.Mutex        // serializes SyncBoxInfo
-	infoErrs map[string]string // its last error by box, under syncMu
+	syncMu   sync.Mutex        // serializes SyncBoxFiles
+	fileErrs map[string]string // its last error by box:path, under syncMu
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
-	// infos is the BoxInfo last written into each running box, by name
-	// (see SyncBoxInfo); a box that starts or stops loses its entry.
-	infos map[string]boxInfoWrite
+	// files is what SyncBoxFiles last wrote into each running box, by
+	// name and path; a box that starts or stops loses its entry.
+	files map[string]map[string]boxFileWrite
 }
 
 func (s *Server) Handler() http.Handler {
@@ -73,6 +76,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
+	mux.HandleFunc("GET /v1/credentials", s.listCredentials)
+	mux.HandleFunc("PUT /v1/credentials/{name}", s.setCredential)
+	mux.HandleFunc("DELETE /v1/credentials/{name}", s.removeCredential)
 	mux.HandleFunc("GET /v1/tokens", s.listTokens)
 	mux.HandleFunc("POST /v1/tokens", s.createToken)
 	mux.HandleFunc("POST /v1/tokens/{id}/expire", s.expireToken)
@@ -213,7 +219,7 @@ func (s *Server) setState(kind, name string, st api.State, reported bool) {
 	}
 	if st.Phase != old.Phase {
 		if kind == conf.KindBox {
-			delete(s.infos, name) // a new run has a new /run
+			delete(s.files, name) // a new run has a new /run
 		}
 		slog.Info("state", "kind", kind, "name", name, "phase", st.Phase, "error", st.Error)
 	}
@@ -359,7 +365,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		return nil, err
 	}
 	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)))
-	go s.SyncBoxInfo()
+	go s.SyncBoxFiles()
 	return route, s.RoutesChanged()
 }
 
@@ -423,7 +429,7 @@ func (s *Server) removePorts(name string, names []string) error {
 		return err
 	}
 	slog.Info("unexposed", "box", name, "ports", names, "left", slices.Sorted(maps.Keys(route.Ports)))
-	go s.SyncBoxInfo()
+	go s.SyncBoxFiles()
 	return s.RoutesChanged()
 }
 

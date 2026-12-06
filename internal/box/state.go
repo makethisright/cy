@@ -48,6 +48,9 @@ type Defaults struct {
 	// Expose is what `cyac expose` serves by default, from the image's
 	// cyac.nullvoid.space/expose.<name>=<port> labels.
 	Expose map[string]int `json:"expose,omitempty"`
+	// Credentials are the credentials the image asks for, from its
+	// cyac.nullvoid.space/credential.<name> labels, sorted.
+	Credentials []string `json:"credentials,omitempty"`
 	// KeepRoot is the image's cyac.nullvoid.space/root=keep label: a disk
 	// seeded from it is never reseeded when the workload's image changes,
 	// unless the workload says Root=replace.

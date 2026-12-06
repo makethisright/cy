@@ -1,14 +1,20 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/term"
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
@@ -16,76 +22,150 @@ import (
 	"github.com/makethisright/cy/internal/render"
 )
 
-// writeBoxInfo replaces /run/cyac/box.json in a box with $1, unless it
-// holds that already. It needs only a shell, so it works the same in
-// every runtime, whatever the box's init. NixOS keeps its tools out of
-// the PATH runc gives commands.
-const writeBoxInfo = `PATH=$PATH:/run/current-system/sw/bin; [ "$(cat /run/cyac/box.json 2>/dev/null)" = "$1" ] || { mkdir -p /run/cyac && printf '%s\n' "$1" >/run/cyac/box.json.new && mv -f /run/cyac/box.json.new /run/cyac/box.json; }`
+// writeFile replaces file $1 in a box with $4 bytes it reads from its
+// terminal, makes it mode $2, and makes its directory mode $3. It reads the bytes rather than taking them as an argument, so
+// credentials don't show in the box's process list. It needs only a shell
+// and coreutils, so it works the same in every runtime, whatever the
+// box's init. NixOS keeps its tools out of the PATH runc gives commands.
+const writeFile = `PATH=$PATH:/run/current-system/sw/bin; stty raw -echo && umask 077 && mkdir -p "${1%/*}" && chmod "$3" "${1%/*}" && echo ready && head -c "$4" >"$1.new" && chmod "$2" "$1.new" && mv -f "$1.new" "$1"`
 
-// boxInfoRefresh is how often a box gets its info again though it didn't
-// change: a VM that reboots in place keeps running to the host but
+// boxFileRefresh is how often a box gets its files again though they
+// didn't change: a VM that reboots in place keeps running to the host but
 // starts with an empty /run.
-const boxInfoRefresh = time.Minute
+const boxFileRefresh = time.Minute
 
-// SyncBoxInfo writes each running box's api.BoxInfo into it, where it
-// changed since the last write or that was boxInfoRefresh ago, so what runs in a box can find the hosts
-// it answers at. The daemon calls it every few seconds, which also
-// catches boxes that just started, and after every route change.
-// A box that isn't up far enough to run a command yet gets it next time.
-func (s *Server) SyncBoxInfo() {
+// boxFile is a file the daemon keeps in a running box.
+type boxFile struct {
+	path      string
+	mode, dir string // chmod modes of the file and its directory
+	data      string
+}
+
+// credentialDir is where a box finds the credentials it asks for.
+const credentialDir = "/run/cyac/credentials"
+
+// SyncBoxFiles writes each running box's files into it, where they
+// changed since the last write or that was boxFileRefresh ago: its
+// api.BoxInfo, so what runs in a box can find the hosts it answers at,
+// and the credentials its image asks for, its own or its tenant's. It
+// removes credentials the box no longer gets. The daemon calls it
+// every few seconds, which also catches boxes that just started, and
+// after every route change. A box that isn't up far enough to run a
+// command yet gets them next time.
+func (s *Server) SyncBoxFiles() {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	c, _, err := conf.Load(s.Conf)
 	if err != nil {
-		slog.Error("box info", "err", err)
+		slog.Error("box files", "err", err)
 		return
 	}
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {
-		slog.Error("box info", "err", err)
+		slog.Error("box files", "err", err)
 		return
 	}
-	if s.infoErrs == nil {
-		s.infoErrs = map[string]string{}
+	if s.fileErrs == nil {
+		s.fileErrs = map[string]string{}
 	}
 	for name := range c.Boxes {
 		if s.state(conf.KindBox, name).Phase != api.Running {
 			continue
 		}
-		data, err := json.Marshal(boxInfo(name, s.Domain, routes[name]))
+		files := s.boxFiles(name, routes[name])
+		for _, f := range files {
+			s.syncBoxFile(name, f)
+		}
+		s.dropBoxFiles(name, files)
+	}
+}
+
+// boxFiles is what SyncBoxFiles keeps in box name, with r its route.
+func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
+	data, err := json.Marshal(boxInfo(name, s.Domain, r))
+	if err != nil {
+		return nil
+	}
+	files := []boxFile{{"/run/cyac/box.json", "0644", "0755", string(data) + "\n"}}
+	img := s.Run.Image(conf.KindBox, name)
+	if img == nil {
+		return files
+	}
+	for _, c := range img.Credentials {
+		// Read every time, so a credential set or replaced reaches the box.
+		data, ok, err := s.Credentials.For(s.tenant(name), name, c)
 		if err != nil {
+			slog.Error("credential", "box", name, "name", c, "err", err)
+		}
+		if ok {
+			files = append(files, boxFile{credentialDir + "/" + c, "0600", "0700", string(data)})
+		}
+	}
+	return files
+}
+
+func (s *Server) syncBoxFile(name string, f boxFile) {
+	key := name + ":" + f.path
+	s.stateMu.Lock()
+	last := s.files[name][f.path]
+	same := last.data == f.data && time.Since(last.at) < boxFileRefresh
+	s.stateMu.Unlock()
+	if same {
+		return
+	}
+	if err := s.writeBoxFile(name, f); err != nil {
+		// Booting boxes fail for a while; say so once per error.
+		if s.fileErrs[key] != err.Error() {
+			slog.Warn("box file not written", "box", name, "file", f.path, "err", err)
+		}
+		s.fileErrs[key] = err.Error()
+		return
+	}
+	delete(s.fileErrs, key)
+	if last.data != f.data {
+		slog.Info("wrote box file", "box", name, "file", f.path)
+	}
+	s.stateMu.Lock()
+	if s.files == nil {
+		s.files = map[string]map[string]boxFileWrite{}
+	}
+	if s.files[name] == nil {
+		s.files[name] = map[string]boxFileWrite{}
+	}
+	s.files[name][f.path] = boxFileWrite{f.data, time.Now()}
+	s.stateMu.Unlock()
+}
+
+// dropBoxFiles removes the files SyncBoxFiles wrote into box name in
+// this run that it no longer keeps there: credentials removed, or that the
+// box no longer gets.
+func (s *Server) dropBoxFiles(name string, keep []boxFile) {
+	s.stateMu.Lock()
+	var drop []string
+	for path := range s.files[name] {
+		if !slices.ContainsFunc(keep, func(f boxFile) bool { return f.path == path }) {
+			drop = append(drop, path)
+		}
+	}
+	s.stateMu.Unlock()
+	for _, path := range drop {
+		cmd, err := s.command(name, []string{"rm", "-f", path}, true, "")
+		if err == nil {
+			err = runOnPty(cmd)
+		}
+		if err != nil {
+			slog.Warn("box file not removed", "box", name, "file", path, "err", err)
 			continue
 		}
+		slog.Info("removed box file", "box", name, "file", path)
 		s.stateMu.Lock()
-		last := s.infos[name]
-		same := last.data == string(data) && time.Since(last.at) < boxInfoRefresh
-		s.stateMu.Unlock()
-		if same {
-			continue
-		}
-		if err := s.writeBoxInfo(name, string(data)); err != nil {
-			// Booting boxes fail for a while; say so once per error.
-			if s.infoErrs[name] != err.Error() {
-				slog.Warn("box info not written", "box", name, "err", err)
-			}
-			s.infoErrs[name] = err.Error()
-			continue
-		}
-		delete(s.infoErrs, name)
-		if last.data != string(data) {
-			slog.Info("wrote box info", "box", name)
-		}
-		s.stateMu.Lock()
-		if s.infos == nil {
-			s.infos = map[string]boxInfoWrite{}
-		}
-		s.infos[name] = boxInfoWrite{string(data), time.Now()}
+		delete(s.files[name], path)
 		s.stateMu.Unlock()
 	}
 }
 
-// boxInfoWrite is what SyncBoxInfo last wrote into a box, and when.
-type boxInfoWrite struct {
+// boxFileWrite is what SyncBoxFiles last wrote to a file in a box, and when.
+type boxFileWrite struct {
 	data string
 	at   time.Time
 }
@@ -100,12 +180,52 @@ func boxInfo(name, domain string, r proxy.Route) api.BoxInfo {
 	return info
 }
 
-func (s *Server) writeBoxInfo(name, data string) error {
-	cmd, err := s.command(name, []string{"sh", "-c", writeBoxInfo, "sh", data}, true, "")
+func (s *Server) writeBoxFile(name string, f boxFile) error {
+	cmd, err := s.command(name, writeFileArgs(f), true, "")
 	if err != nil {
 		return err
 	}
-	// On a pty, as exec runs commands: runc's -t and the VM agent want one.
+	return runWriteFile(cmd, f.data)
+}
+
+func writeFileArgs(f boxFile) []string {
+	return []string{"sh", "-c", writeFile, "sh", f.path, f.mode, f.dir, strconv.Itoa(len(f.data))}
+}
+
+// runWriteFile runs cmd, a writeFile script, and gives it data once it is
+// ready. It runs on a pty, as exec runs commands: runc's -t and the VM
+// agent want one.
+func runWriteFile(cmd *exec.Cmd, data string) error {
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		return err
+	}
+	defer tty.Close()
+	// Raw here too, so this pty passes data as it is, whether or not
+	// what runs on it (runc, the agent) makes it raw.
+	if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return err
+	}
+	stuck := time.AfterFunc(10*time.Second, func() { cmd.Process.Kill() })
+	defer stuck.Stop()
+	// No echo once the script says it's ready, so the output never holds
+	// data: it can go in errors.
+	var out bytes.Buffer
+	r := io.TeeReader(io.LimitReader(tty, 4<<10), &out)
+	if ready(r) {
+		io.WriteString(tty, data)
+	}
+	io.Copy(io.Discard, r) // EIO once it exits
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out.Bytes()))
+	}
+	return nil
+}
+
+// runOnPty runs cmd on a pty, as runc's -t and the VM agent want.
+func runOnPty(cmd *exec.Cmd) error {
 	tty, err := pty.Start(cmd)
 	if err != nil {
 		return err
@@ -118,4 +238,16 @@ func (s *Server) writeBoxInfo(name, data string) error {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+// ready reads r up to the script's "ready" line, and says whether it
+// came.
+func ready(r io.Reader) bool {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		if strings.TrimSpace(sc.Text()) == "ready" {
+			return true
+		}
+	}
+	return false
 }

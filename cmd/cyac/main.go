@@ -35,6 +35,7 @@ import (
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/client"
 	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/dns"
 	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/localca"
@@ -73,6 +74,15 @@ const usage = `usage: cyac <command> [args]
   token expire <id> [<in>]      stop a token working now, or in <in>; it stays
                                 listed until removed
   token rm <id>
+  credential ls                 credentials boxes can ask for, without contents
+  credential set (--tenant <t> | <box>) <cname> [<file>]
+                                store <file> (default: stdin) as credential <cname>
+                                for every box of the tenant, or one box (over the
+                                tenant's); a box whose image has the label
+                                cyac.nullvoid.space/credential.<cname> gets it at
+                                /run/cyac/credentials/<cname> while it runs
+  credential rm (--tenant <t> | <box>) <cname>
+                                remove it, from the boxes too
   reseed [--force] <name>       seed the box's disk again from its Image= if that
                                 now resolves to another image (a tag that moved),
                                 or always with --force; restarts it if it runs
@@ -300,6 +310,13 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 		}
 		return tokenCmd(c, args[0], args[1:])
 
+	case "credential":
+		if len(args) == 0 {
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
+		}
+		return credentialCmd(c, args[0], args[1:])
+
 	case "unexpose":
 		pos := positional(fs, args)
 		if len(pos) < 1 {
@@ -370,11 +387,12 @@ func daemon(socket string, args []string) error {
 	}
 	srv := &server.Server{
 		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
+		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
 	}
-	// Boxes learn their hosts once they run, and again when routes change.
+	// Boxes get their files once they run, and again when they change.
 	go func() {
 		for range time.Tick(5 * time.Second) {
-			srv.SyncBoxInfo()
+			srv.SyncBoxFiles()
 		}
 	}()
 	slog.Info("API listening", "socket", socket)

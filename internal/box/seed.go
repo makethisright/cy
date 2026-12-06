@@ -21,6 +21,7 @@ import (
 
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/sh"
 )
 
@@ -34,9 +35,34 @@ var validUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 // default, as <name>.
 const exposeLabel = "cyac.nullvoid.space/expose."
 
+// credentialLabel followed by <name> asks for credential <name>: the
+// daemon writes the box's or its tenant's credential of that name, where
+// there is one, to /run/cyac/credentials/<name> in the running box (see
+// package credential). The label's value is
+// free text, for people reading the image.
+const credentialLabel = "cyac.nullvoid.space/credential."
+
 // rootLabel set to "keep" marks an image whose disks are never reseeded
 // when a workload moves to another image (see Defaults.KeepRoot).
 const rootLabel = "cyac.nullvoid.space/root"
+
+// credentials reads the credentials an image asks for from its labels,
+// sorted.
+func credentials(labels map[string]string) ([]string, error) {
+	var names []string
+	for label := range labels {
+		name, ok := strings.CutPrefix(label, credentialLabel)
+		if !ok {
+			continue
+		}
+		if !credential.ValidName(name) {
+			return nil, fmt.Errorf("label %s: %q is not a credential name", label, name)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names, nil
+}
 
 // exposes reads the default exposes from an image's labels, by name.
 func exposes(labels map[string]string) (map[string]int, error) {
@@ -137,6 +163,9 @@ func unpack(img v1.Image, tmp, vol string, size int64, progress func(string)) (D
 		}
 	}
 	if d.Expose, err = exposes(cfg.Config.Labels); err != nil {
+		return d, err
+	}
+	if d.Credentials, err = credentials(cfg.Config.Labels); err != nil {
 		return d, err
 	}
 	if d.Volumes, d.KeepRoot, err = imageVolumes(cfg); err != nil {
