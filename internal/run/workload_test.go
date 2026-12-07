@@ -258,11 +258,11 @@ func TestReseedWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	// img:1 has moved on to sha256:new; img:offline can't be resolved.
-	resolveID = func(_ context.Context, ref string) (string, error) {
+	resolveID = func(_ context.Context, ref string) (string, string, error) {
 		if ref == "img:offline" {
-			return "", errors.New("offline")
+			return "", "", errors.New("offline")
 		}
-		return "sha256:new", nil
+		return "sha256:new", ref + "@sha256:pinned", nil
 	}
 	t.Cleanup(func() { resolveID = box.ResolveID })
 	old := &box.Box{Name: "a", Image: "img:1"}
@@ -289,9 +289,13 @@ func TestReseedWhy(t *testing.T) {
 		{"label keeps", conf.Workload{Image: "img:2"}, kept, false},
 		{"Root=replace over label", conf.Workload{Image: "img:2", Root: "replace"}, kept, true},
 	} {
-		why, tagMoved, err := reseedWhy(context.Background(), st, "a", tc.w, tc.b)
-		if err != nil || (why != "") != tc.reseed || tagMoved != (tc.reseed && tc.w.Image == tc.b.Image) {
-			t.Errorf("%s: got %q, %v, %v, want reseed %v", tc.name, why, tagMoved, err, tc.reseed)
+		why, pinned, err := reseedWhy(context.Background(), st, "a", tc.w, tc.b)
+		wantPin := ""
+		if tc.reseed && tc.w.Image == tc.b.Image {
+			wantPin = tc.w.Image + "@sha256:pinned"
+		}
+		if err != nil || (why != "") != tc.reseed || pinned != wantPin {
+			t.Errorf("%s: got %q, %q, %v, want reseed %v, pinned %q", tc.name, why, pinned, err, tc.reseed, wantPin)
 		}
 	}
 	// cyac reseed --force overrides keep, even for the same image.

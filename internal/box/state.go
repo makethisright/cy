@@ -13,6 +13,10 @@ type Box struct {
 	// ImageID is the ID of the image Image resolved to when the disk was
 	// seeded: the digest of its config, which is per platform.
 	ImageID string `json:"image_id,omitempty"`
+	// Pinned, if set, is what seeding pulls instead of Image: Image
+	// pinned to the digest it was just resolved to (see ResolveID), so
+	// the disk gets that image even if the tag moves again meanwhile.
+	Pinned string `json:"-"`
 	// MachineID is the box's /etc/machine-id, written into it on every
 	// start (see agent.WriteNetConfig). It is made when the disk is first
 	// seeded and kept through reseeds.

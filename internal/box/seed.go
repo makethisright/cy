@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -99,10 +100,11 @@ func (s Store) Seed(b *Box, sizeBytes int64, progress func(string)) error {
 
 // seed makes vol, a new disk for b, as Seed describes.
 func (s Store) seed(b *Box, vol string, sizeBytes int64, progress func(string)) error {
-	progress("resolving " + b.Image)
-	img, err := pull(b.Image)
+	ref := cmp.Or(b.Pinned, b.Image)
+	progress("resolving " + ref)
+	img, err := pull(ref)
 	if err != nil {
-		return fmt.Errorf("pull %s: %w", b.Image, err)
+		return fmt.Errorf("pull %s: %w", ref, err)
 	}
 	id, err := img.ConfigName()
 	if err != nil {

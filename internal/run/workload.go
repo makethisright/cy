@@ -231,19 +231,19 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if err := st.Recover(name); err != nil {
 			return nil, err
 		}
-		why, tagMoved, err := reseedWhy(ctx, st, name, w, b)
+		why, pinned, err := reseedWhy(ctx, st, name, w, b)
 		if err != nil || why == "" {
 			return b, errors.Join(err, st.Grow(name, int64(diskMB)<<20))
 		}
 		progress("reseeding " + name + ": " + why)
 		// The data disk and its volumes stay as they are.
 		// A volume new with the new image is filled from the old root.
-		next := &box.Box{Name: name, Image: w.Image, MachineID: b.MachineID, Kept: b.Kept}
+		next := &box.Box{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
 		if volumes {
 			next.FillFrom = name + ".prev"
 		}
 		if err := st.Reseed(next, int64(diskMB)<<20, progress); err != nil {
-			if !tagMoved || errors.Is(err, box.ErrReplaced) {
+			if pinned == "" || errors.Is(err, box.ErrReplaced) {
 				return nil, err
 			}
 			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, err)
@@ -295,52 +295,53 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 //     says keep, or the disk's image does (Defaults.KeepRoot) and Root=
 //     doesn't say replace.
 //   - w.Image is the same name, but now resolves to another image (see
-//     moved), unless the disk is kept as above. tagMoved is true then.
+//     moved), unless the disk is kept as above. pinned is then w.Image
+//     pinned to that image, for the reseed to pull.
 //   - `cyac reseed` asked for it (see MarkReseed): if the name now
 //     resolves to another image, or always with --force. Unlike a start,
 //     it waits for the registry, fails if it can't reach it, and
 //     overrides keep.
-func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, b *box.Box) (why string, tagMoved bool, err error) {
+func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, b *box.Box) (why, pinned string, err error) {
 	if w.Image == "" {
-		return "", false, nil // nothing to seed from: the disk stays
+		return "", "", nil // nothing to seed from: the disk stays
 	}
 	asked, err := os.ReadFile(reseedPath(st, name))
 	switch {
 	case err == nil && strings.TrimSpace(string(asked)) == "force":
-		return "cyac reseed --force", false, nil
+		return "cyac reseed --force", "", nil
 	case err == nil:
-		id, err := resolveID(ctx, w.Image)
+		id, _, err := resolveID(ctx, w.Image)
 		if err != nil {
-			return "", false, err
+			return "", "", err
 		}
 		if id == b.ImageID {
 			log.Printf("%s still resolves to %s; not reseeding %s", w.Image, id, name)
-			return "", false, os.Remove(reseedPath(st, name))
+			return "", "", os.Remove(reseedPath(st, name))
 		}
-		return fmt.Sprintf("cyac reseed: %s now resolves to %s", w.Image, id), false, nil
+		return fmt.Sprintf("cyac reseed: %s now resolves to %s", w.Image, id), "", nil
 	case !errors.Is(err, os.ErrNotExist):
-		return "", false, err
+		return "", "", err
 	}
 	if b.Image == "" {
-		return "", false, nil
+		return "", "", nil
 	}
 	keep := w.Root == "keep" || w.Root == "" && b.KeepRoot
 	switch {
 	case w.Image != b.Image && keep:
 		log.Printf("Image= changed from %s to %s, but %s keeps its disk (%s); `cyac reseed --force %s` replaces it",
 			b.Image, w.Image, name, keepReason(w), name)
-		return "", false, nil
+		return "", "", nil
 	case w.Image != b.Image:
-		return fmt.Sprintf("Image= changed from %s to %s", b.Image, w.Image), false, nil
+		return fmt.Sprintf("Image= changed from %s to %s", b.Image, w.Image), "", nil
 	case keep:
-		return "", false, nil
+		return "", "", nil
 	case b.FillFrom != "":
 		// The last reseed's volumes aren't filled from <name>.prev yet,
 		// and another would destroy it.
-		return "", false, nil
+		return "", "", nil
 	}
-	why = moved(ctx, w.Image, b.ImageID)
-	return why, why != "", nil
+	why, pinned = moved(ctx, w.Image, b.ImageID)
+	return why, pinned, nil
 }
 
 // resolveTimeout bounds how long a start waits for the registry to say
@@ -351,42 +352,43 @@ const resolveTimeout = 5 * time.Second
 var resolveID = box.ResolveID
 
 // moved says why a disk seeded from image id should be seeded again
-// because ref now resolves to another image, or "" if it doesn't, or
+// because ref now resolves to another image, and ref pinned to that
+// image; or "", "" if it doesn't, or
 // can't be told within resolveTimeout: then the start goes on with the
 // disk it has, as it would offline. The resolve runs on its own, because
 // a credential helper it runs doesn't see ctx; one that hangs is left
 // behind.
-func moved(ctx context.Context, ref, id string) string {
+func moved(ctx context.Context, ref, id string) (why, pinned string) {
 	if id == "" {
-		return ""
+		return "", ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
 	type result struct {
-		id  string
-		err error
+		id, pinned string
+		err        error
 	}
 	done := make(chan result, 1)
 	go func() {
-		id, err := resolveID(ctx, ref)
-		done <- result{id, err}
+		id, pinned, err := resolveID(ctx, ref)
+		done <- result{id, pinned, err}
 	}()
 	var now string
 	var err error
 	select {
 	case r := <-done:
-		now, err = r.id, r.err
+		now, pinned, err = r.id, r.pinned, r.err
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
 	if err != nil {
 		log.Printf("can't tell what %s points to now, starting on %s: %v", ref, id, err)
-		return ""
+		return "", ""
 	}
 	if now == id {
-		return ""
+		return "", ""
 	}
-	return fmt.Sprintf("%s now resolves to %s", ref, now)
+	return fmt.Sprintf("%s now resolves to %s", ref, now), pinned
 }
 
 func keepReason(w conf.Workload) string {

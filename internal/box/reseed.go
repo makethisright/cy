@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/crane"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/name"
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/sh"
@@ -77,18 +77,30 @@ func (s Store) Recover(name string) error {
 }
 
 // ResolveID returns the ID of the image ref names now, as Seed would
-// record it in Box.ImageID, without unpacking it. ctx bounds the
-// registry requests.
-func ResolveID(ctx context.Context, ref string) (string, error) {
+// record it in Box.ImageID, without unpacking it, and ref pinned to that
+// image's manifest digest, for Box.Pinned (a file ref stays as it is).
+// ctx bounds the registry requests.
+func ResolveID(ctx context.Context, ref string) (id, pinned string, err error) {
 	img, err := pull(ref, crane.WithContext(ctx))
 	if err != nil {
-		return "", fmt.Errorf("pull %s: %w", ref, err)
+		return "", "", fmt.Errorf("pull %s: %w", ref, err)
 	}
-	var id v1.Hash
-	if id, err = img.ConfigName(); err != nil {
-		return "", err
+	cfg, err := img.ConfigName()
+	if err != nil {
+		return "", "", err
 	}
-	return id.String(), nil
+	if filepath.IsAbs(ref) {
+		return cfg.String(), ref, nil
+	}
+	r, err := name.ParseReference(ref)
+	if err != nil {
+		return "", "", err
+	}
+	digest, err := img.Digest()
+	if err != nil {
+		return "", "", err
+	}
+	return cfg.String(), r.Context().Digest(digest.String()).String(), nil
 }
 
 // carry mounts disk from read-only and disk to, and copies what
