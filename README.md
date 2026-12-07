@@ -290,13 +290,22 @@ until the box is exposed.
 **Credentials.** An image asks for a credential with the label
 `cyac.nullvoid.space/credential.<name>` (its value is free text for
 people reading the image), read when the disk is seeded. Credentials
-belong to a tenant (only `default` for now) or to one box:
+belong to a tenant or to one box:
 
 ```sh
 cyac credential set --tenant default tailscale-authkey ./ts.key
 cyac credential set dev ssh-authorized-keys ~/.ssh/id_ed25519.pub   # dev only, over the tenant's
 cyac credential ls
 cyac credential rm dev ssh-authorized-keys
+```
+
+`cyac credential ls dev` lists what dev's image asks for, whose
+credential it gets for each (`box`, `tenant` or `unset`), and the
+label's text:
+
+```
+ssh-authorized-keys      box      SSH public keys, one per line, added to ubuntu's ~/.ssh/authorized_keys
+tailscale-authkey        unset    Tailscale auth key, used while tailscaled is logged out
 ```
 
 The daemon keeps them in `$CYAC_DIR/credentials` (0600), never in the

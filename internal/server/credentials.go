@@ -53,6 +53,38 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	reply(w, out, err)
 }
 
+// credentialSlots lists the credentials box {name}'s image asks for, as
+// its disk was last seeded, and whose each one gets.
+func (s *Server) credentialSlots(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, err := s.box(name); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	img := s.Run.Image(conf.KindBox, name)
+	if img == nil {
+		reply(w, nil, fmt.Errorf("box %s isn't seeded yet: its image's credentials are read on its first start", name))
+		return
+	}
+	out := []api.CredentialSlot{}
+	for _, c := range img.Credentials {
+		sc, ok, err := s.Credentials.Which(s.tenant(name), name, c)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		slot := api.CredentialSlot{Name: c, About: img.CredentialAbout[c]}
+		switch {
+		case ok && sc.Box != "":
+			slot.From = "box"
+		case ok:
+			slot.From = "tenant"
+		}
+		out = append(out, slot)
+	}
+	reply(w, out, nil)
+}
+
 func (s *Server) setCredential(w http.ResponseWriter, r *http.Request) {
 	var req api.SetCredential
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*credential.MaxSize)).Decode(&req); err != nil {

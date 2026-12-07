@@ -19,9 +19,13 @@ func credentialCmd(c *client.Client, sub string, args []string) error {
 	tenant := fs.String("tenant", "", "for every box of this tenant")
 	switch sub {
 	case "ls":
-		parse(fs, args, 0)
+		if pos := positional(fs, args); len(pos) == 1 {
+			return credentialSlots(c, pos[0])
+		} else if len(pos) > 1 {
+			return errors.New("usage: cyac credential ls [--tenant <t> | <box>]")
+		}
 		var creds []api.Credential
-		if err := c.Do("GET", "/v1/credentials", nil, &creds); err != nil {
+		if err := c.Do("GET", "/v1/credentials?"+url.Values{"tenant": {*tenant}}.Encode(), nil, &creds); err != nil {
 			return err
 		}
 		for _, cr := range creds {
@@ -69,6 +73,23 @@ func credentialCmd(c *client.Client, sub string, args []string) error {
 	}
 	fmt.Fprint(os.Stderr, usage)
 	os.Exit(2)
+	return nil
+}
+
+// credentialSlots prints the credentials box's image asks for, whose
+// each one gets, and what the image says about it.
+func credentialSlots(c *client.Client, box string) error {
+	var slots []api.CredentialSlot
+	if err := c.Do("GET", "/v1/boxes/"+url.PathEscape(box)+"/credentials", nil, &slots); err != nil {
+		return err
+	}
+	for _, s := range slots {
+		from := s.From
+		if from == "" {
+			from = "unset"
+		}
+		fmt.Printf("%-24s %-8s %s\n", s.Name, from, printable(s.About))
+	}
 	return nil
 }
 
