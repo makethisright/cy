@@ -23,6 +23,7 @@ package proxy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -390,6 +391,20 @@ func (s *Server) HostPolicy(_ context.Context, host string) error {
 		return errors.New("unknown host")
 	}
 	return nil
+}
+
+// KnownNamesOnly wraps getCert so that a handshake without a server name,
+// or for one HostPolicy refuses, ends in an unrecognized_name alert
+// (RFC 6066, section 3). crypto/tls sends that alert when GetCertificate
+// returns no certificate and no error, and the config has no
+// Certificates of its own; for any error it sends internal_error.
+func (s *Server) KnownNamesOnly(getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if hello.ServerName == "" || s.HostPolicy(hello.Context(), hello.ServerName) != nil {
+			return nil, nil
+		}
+		return getCert(hello)
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
