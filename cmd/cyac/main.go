@@ -240,7 +240,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tNETWORK\tIP\tSTATE\tIMAGE\tROUTE")
+		fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTE")
 		for _, b := range boxes {
 			// One line per route; the box's own columns only on the first.
 			routes := []string{""}
@@ -254,7 +254,7 @@ func dispatch(c *client.Client, cmd string, args []string) error {
 					routes = append(routes, route)
 				}
 			}
-			box := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", b.Name, b.Network, b.IP, describe(b.State), b.Image)
+			box := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image)
 			for _, route := range routes {
 				fmt.Fprintf(w, "%s\t%s\n", box, route)
 				box = "\t\t\t\t"
