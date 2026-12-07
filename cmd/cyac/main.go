@@ -455,7 +455,8 @@ func serveProxy(args []string) error {
 	}()
 
 	// Certificates are only issued on demand, during the first TLS
-	// handshake for an exposed host; HostPolicy refuses every other name.
+	// handshake for an exposed host; every other name, and a handshake
+	// without one, is refused with unrecognized_name.
 	https := proxyServer(":443", px)
 	var http80 http.Handler
 	if *localCA || *caCert != "" || *caKey != "" {
@@ -489,6 +490,7 @@ func serveProxy(args []string) error {
 		// :80 answers ACME challenges and redirects everything else to HTTPS.
 		http80 = m.HTTPHandler(nil)
 	}
+	https.TLSConfig.GetCertificate = px.KnownNamesOnly(https.TLSConfig.GetCertificate)
 	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
 	slog.Info("proxy listening", "version", version, "domain", *domain, "http", ":80", "https", ":443", "broker", *broker)
 	return https.ListenAndServeTLS("", "")

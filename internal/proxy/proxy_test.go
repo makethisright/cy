@@ -2,10 +2,16 @@ package proxy
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +146,58 @@ func TestSplash(t *testing.T) {
 	if err := s.HostPolicy(context.Background(), "nope.boxes.example.com"); err == nil {
 		t.Error("unknown host allowed")
 	}
+}
+
+// Handshakes for unknown names, or without one, end in unrecognized_name
+// before any certificate is asked for.
+func TestKnownNamesOnly(t *testing.T) {
+	s := &Server{Domain: "boxes.example.com", hosts: testHosts}
+	cert := selfSigned(t)
+	var asked []string
+	get := s.KnownNamesOnly(func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		asked = append(asked, hello.ServerName)
+		return cert, nil
+	})
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{
+		{"boxes.example.com", true},
+		{"web.b.boxes.example.com", true},
+		{"nope.boxes.example.com", false},
+		{"example.org", false},
+		{"", false},
+	} {
+		client, server := net.Pipe()
+		go tls.Server(server, &tls.Config{GetCertificate: get}).Handshake()
+		err := tls.Client(client, &tls.Config{ServerName: c.name, InsecureSkipVerify: true}).Handshake()
+		client.Close()
+		server.Close()
+		if c.ok && err != nil {
+			t.Errorf("%q: %v", c.name, err)
+		}
+		var alert *net.OpError
+		if !c.ok && (!errors.As(err, &alert) || alert.Op != "remote error" || alert.Err.Error() != "tls: unrecognized name") {
+			t.Errorf("%q: %v, want unrecognized_name", c.name, err)
+		}
+	}
+	if want := []string{"boxes.example.com", "web.b.boxes.example.com"}; !slices.Equal(asked, want) {
+		t.Errorf("certificates asked for %q, want %q", asked, want)
+	}
+}
+
+func selfSigned(t *testing.T) *tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 // Requests that another host's page starts don't get to use the cookie,

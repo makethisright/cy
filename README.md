@@ -328,7 +328,9 @@ for both. The pages load and run nothing (one inlined font, Inter Bold,
 with its licence next to it in `internal/proxy/pages`). The proxy strips its own credentials and
 any inbound `X-Cyac-*` headers before forwarding. Let's Encrypt
 certificates are requested on demand, at the first TLS handshake for an
-exposed host or the root domain and never for anything else; :80 only
+exposed host or the root domain and never for anything else. A handshake
+for any other name, or without one, ends in an `unrecognized_name`
+alert; :80 only
 answers ACME challenges and redirects to HTTPS. Clients get 10s to send headers and 2 minutes
 idle; a box gets 5s to accept a connection and a minute to start
 answering. Bodies have no deadline, so uploads, streams and websockets
