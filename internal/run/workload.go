@@ -242,11 +242,15 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if volumes {
 			next.FillFrom = name + ".prev"
 		}
-		if err := st.Reseed(next, int64(diskMB)<<20, progress); err != nil {
-			if pinned == "" || errors.Is(err, box.ErrReplaced) {
-				return nil, err
+		// A reseed that failed after the new disk took the name
+		// (ErrReplaced) still records it below, so the file matches the
+		// disk on the next start, and then fails this one.
+		reseedErr := st.Reseed(next, int64(diskMB)<<20, progress)
+		if reseedErr != nil && !errors.Is(reseedErr, box.ErrReplaced) {
+			if pinned == "" {
+				return nil, reseedErr
 			}
-			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, err)
+			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, reseedErr)
 			return b, errors.Join(st.Recover(name), st.Grow(name, int64(diskMB)<<20))
 		}
 		// A copy of the old file goes with the old disk. The current one
@@ -264,6 +268,9 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		}
 		// Only now: a reseed that died before this runs again.
 		os.Remove(reseedPath(st, name))
+		if reseedErr != nil {
+			return nil, reseedErr
+		}
 		return next, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
