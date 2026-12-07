@@ -10,7 +10,8 @@ The whole thing is meant to stay small enough to read in one sitting
 ## How it works
 
 **Everything is a file.** cyac's only state is one ini file per object in
-`/var/lib/cyac/conf`, named `<name>.<kind>`. There are four kinds:
+`/var/lib/cyac/conf/<tenant>`, named `<name>.<kind>`; without tenants,
+that is `/var/lib/cyac/conf/default`. There are four kinds:
 
 - **cybox**: a box, a VM (or runc container) with its own disk, on one
   network.
@@ -55,9 +56,8 @@ file that doesn't parse, or refers to something missing or broken, still
 gets a unit, one that fails with the reason when started, so it shows up
 in `systemctl status`.
 
-**Tenants.** The files at the top of the conf dir belong to the tenant
-`default`. Each subdirectory is another tenant, named after it, like a
-Kubernetes namespace: `/var/lib/cyac/conf/acme/web.cybox` is box `web` of
+**Tenants.** Each subdirectory of the conf dir is a tenant, named after
+it, like a Kubernetes namespace: `/var/lib/cyac/conf/acme/web.cybox` is box `web` of
 tenant `acme`. Names are unique within a tenant, and `Network=`,
 `Gateway=` and `Attach=` name objects of the file's own tenant, so a
 tenant brings its own gateways. On the host an object goes by its full
@@ -68,7 +68,7 @@ box calls itself `web`, and DNS needs no tenant: each network's resolver
 only answers for that network, whose members are all of one tenant, so
 `web.cyac.internal` is the tenant's own `web`. Addresses come from
 host-wide pools, so all tenants together have the 254 networks.
-A `default/` subdirectory is ignored.
+Files at the top of the conf dir belong to no tenant and are not loaded.
 
 Each unit runs `cyac run start|stop <kind> <name>`. That renders the
 object into a plan, a list of `ip` and `nft` commands to bring it up and
@@ -480,7 +480,7 @@ There is no command that writes the files yet; write them by hand.
 cyac daemon --domain boxes.example.com --proxy-group cyac-proxy   # or let the NixOS module run both
 cyac proxy --domain boxes.example.com --acme-email you@example.com  # as an unprivileged cyac-proxy user
 
-$EDITOR /var/lib/cyac/conf/web.cybox   # and its network and gateway, as above
+$EDITOR /var/lib/cyac/conf/default/web.cybox   # and its network and gateway, as above
 systemctl daemon-reload
 
 cyac start web                      # seeds the disk on its first start
@@ -521,7 +521,7 @@ module (which links the image to `/var/lib/cyac/images/cyac-inject.tar`;
 elsewhere, `nix build .#cyac-inject-image`):
 
 ```ini
-# /var/lib/cyac/conf/nanogpt.cyservice
+# /var/lib/cyac/conf/default/nanogpt.cyservice
 [Service]
 Image=/var/lib/cyac/images/cyac-inject.tar
 Exec=/bin/cyac-inject -listen :80 -upstream https://nano-gpt.com/api/v1 -value-file /run/secrets/key -prefix "Bearer "

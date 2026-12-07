@@ -9,11 +9,15 @@ import (
 	"testing"
 )
 
-// write puts files (name to content) into a fresh conf dir.
+// write puts files (name to content) into a fresh conf dir. A name
+// without a directory goes in default/.
 func write(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
+		if !strings.Contains(name, "/") {
+			name = filepath.Join(DefaultTenant, name)
+		}
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +104,7 @@ func TestTenants(t *testing.T) {
 		"acme/proxy.cyservice":  prx,
 		"other/b.cybox":         "[Box]\nNetwork=dev\n", // other has no dev
 		"other/other.cynetwork": "[Network]\n",
-		"default/x.cybox":       "[Box]\nNetwork=dev\n", // skipped
+		"default/x.cybox":       "[Box]\nNetwork=dev\n",
 		"Bad/x.cybox":           "[Box]\nNetwork=dev\n", // skipped
 	})
 	want := map[string]string{
@@ -110,7 +114,7 @@ func TestTenants(t *testing.T) {
 	if !reflect.DeepEqual(errs, want) {
 		t.Errorf("problems = %v, want %v", errs, want)
 	}
-	if got := Sorted(c.Boxes); !slices.Equal(got, []string{"a", "a.acme"}) {
+	if got := Sorted(c.Boxes); !slices.Equal(got, []string{"a", "a.acme", "x"}) {
 		t.Errorf("boxes = %v", got)
 	}
 	if b := c.Boxes["a.acme"]; b.Tenant != "acme" || b.Network != "dev.acme" {
@@ -127,12 +131,24 @@ func TestTenants(t *testing.T) {
 	}
 }
 
+// Files at the top of the conf dir belong to no tenant.
+func TestTopLevelIgnored(t *testing.T) {
+	dir := write(t, map[string]string{"dev.cynetwork": "[Network]\n"})
+	if err := os.WriteFile(filepath.Join(dir, "a.cybox"), []byte(bx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, probs, err := Load(dir)
+	if err != nil || len(probs) != 0 || len(c.Boxes) != 0 || c.Networks["dev"] == nil {
+		t.Fatalf("got %+v, %v, %v", c, probs, err)
+	}
+}
+
 func TestFullName(t *testing.T) {
 	for _, c := range []struct {
 		full, name, tenant, file string
 		ok                       bool
 	}{
-		{"web", "web", "default", "web.cybox", true},
+		{"web", "web", "default", "default/web.cybox", true},
 		{"web.acme", "web", "acme", "acme/web.cybox", true},
 		{"web.default", "web", "default", "", false}, // the default tenant has no suffix
 		{"web.acme.x", "web", "acme.x", "", false},

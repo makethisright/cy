@@ -1,14 +1,15 @@
-// Package conf reads cyac's declared state: one ini file per object in the
-// conf directory, named <name>.<primitive>. The four primitives are
-// cynetwork, cygateway, cyservice and cybox. These files are the only state
-// cyac has; everything else (units, VM configs, kernel objects) is derived
-// from them.
+// Package conf reads cyac's declared state: one ini file per object in a
+// tenant's directory under the conf directory, named <name>.<primitive>.
+// The four primitives are cynetwork, cygateway, cyservice and cybox. These
+// files are the only state cyac has; everything else (units, VM configs,
+// kernel objects) is derived from them.
 //
-// The files at the top of the conf directory belong to the default tenant.
-// Each subdirectory is another tenant, named after it, with files of its
-// own: names are unique within a tenant, and an object only refers to
-// objects of its own tenant. On the host, an object goes by its full name,
-// <name>.<tenant>, or just <name> in the default tenant (see FullName).
+// Each subdirectory of the conf directory is a tenant, named after it,
+// with files of its own: names are unique within a tenant, and an object
+// only refers to objects of its own tenant. Files at the top of the conf
+// directory belong to no tenant and are not loaded. On the host, an
+// object goes by its full name, <name>.<tenant>, or just <name> in the
+// default tenant (see FullName).
 //
 // conf is pure: it reads files and checks them, and touches nothing else.
 package conf
@@ -62,7 +63,7 @@ const (
 	LastMember      = 254 // to .254
 )
 
-// DefaultTenant is the tenant of the files at the top of the conf dir.
+// DefaultTenant is the tenant whose objects go by their bare names.
 const DefaultTenant = "default"
 
 // Network is a Linux bridge: one broadcast domain on 10.42.<Index>.0/24.
@@ -251,7 +252,7 @@ func HasTenant(dir, tenant string) bool {
 	return ValidName(tenant) && err == nil && fi.IsDir()
 }
 
-// Load reads every object file in dir and its tenant subdirectories.
+// Load reads the object files in each tenant subdirectory of dir.
 // Files that fail to parse or check, or that depend on one that did, come
 // back as problems and are left out of the Config, so one bad file never
 // takes down unrelated objects.
@@ -269,12 +270,9 @@ func Load(dir string) (*Config, []Problem, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	probs := c.loadTenant(dir, DefaultTenant, ents)
+	var probs []Problem
 	for _, e := range ents {
-		// The default tenant is the top of the dir, and never a
-		// subdirectory: a default/ is skipped like any other directory
-		// that can't name a tenant.
-		if !e.IsDir() || !ValidName(e.Name()) || e.Name() == DefaultTenant {
+		if !e.IsDir() || !ValidName(e.Name()) {
 			continue
 		}
 		sub := filepath.Join(dir, e.Name())
@@ -309,13 +307,9 @@ func (c *Config) loadTenant(dir, tenant string, ents []os.DirEntry) []Problem {
 // Path is where the file for the object with full name full lives in dir.
 func Path(dir, kind, full string) string { return filepath.Join(dir, File(kind, full)) }
 
-// File is Path relative to the conf dir: <name>.<kind> for the default
-// tenant, <tenant>/<name>.<kind> for any other.
+// File is Path relative to the conf dir: <tenant>/<name>.<kind>.
 func File(kind, full string) string {
 	name, tenant, _ := SplitName(full)
-	if tenant == DefaultTenant {
-		return name + "." + kind
-	}
 	return tenant + "/" + name + "." + kind
 }
 

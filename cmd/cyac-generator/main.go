@@ -1,5 +1,5 @@
 // cyac-generator is a systemd generator: it turns the conf files in
-// /var/lib/cyac/conf into units. systemd runs it at boot and on every
+// /var/lib/cyac/conf/<tenant> into units. systemd runs it at boot and on every
 // daemon-reload, as cyac-generator <normal> <early> <late>; it writes to
 // <normal> only.
 //

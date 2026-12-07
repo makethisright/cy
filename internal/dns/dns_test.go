@@ -24,15 +24,18 @@ func server(t *testing.T, fwd Forward) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"out.cygateway":    "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
-		"dev.cynetwork":    "[Network]\nAttach=service:proxy\nAttach=gateway:out\n",
-		"lab.cynetwork":    "[Network]\nAttach=gateway:out\n",
-		"sealed.cynetwork": "[Network]\n",
-		"proxy.cyservice":  "[Service]\nImage=i\nGateway=out\nPort=8080\n",
-		"a.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
-		"b.cybox":          "[Box]\nImage=i\nNetwork=lab\n",
-		"c.cybox":          "[Box]\nImage=i\nNetwork=sealed\n",
+		"default/out.cygateway":    "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
+		"default/dev.cynetwork":    "[Network]\nAttach=service:proxy\nAttach=gateway:out\n",
+		"default/lab.cynetwork":    "[Network]\nAttach=gateway:out\n",
+		"default/sealed.cynetwork": "[Network]\n",
+		"default/proxy.cyservice":  "[Service]\nImage=i\nGateway=out\nPort=8080\n",
+		"default/a.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
+		"default/b.cybox":          "[Box]\nImage=i\nNetwork=lab\n",
+		"default/c.cybox":          "[Box]\nImage=i\nNetwork=sealed\n",
 	} {
+		if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -322,12 +325,12 @@ func TestCache(t *testing.T) {
 func TestZoneTenant(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"out.cygateway":      "[Gateway]\nKind=direct\n",
-		"dev.cynetwork":      "[Network]\nAttach=gateway:out\n",
-		"web.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
-		"acme/out.cygateway": "[Gateway]\nKind=direct\n",
-		"acme/dev.cynetwork": "[Network]\nAttach=gateway:out\n",
-		"acme/web.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
+		"default/out.cygateway": "[Gateway]\nKind=direct\n",
+		"default/dev.cynetwork": "[Network]\nAttach=gateway:out\n",
+		"default/web.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
+		"acme/out.cygateway":    "[Gateway]\nKind=direct\n",
+		"acme/dev.cynetwork":    "[Network]\nAttach=gateway:out\n",
+		"acme/web.cybox":        "[Box]\nImage=i\nNetwork=dev\n",
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

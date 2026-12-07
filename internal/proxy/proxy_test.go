@@ -60,10 +60,13 @@ func testGrants() map[string]Grant {
 func TestTable(t *testing.T) {
 	confDir, routes := t.TempDir(), filepath.Join(t.TempDir(), "routes")
 	for name, content := range map[string]string{
-		"dev.cynetwork": "[Network]\n",
-		"a.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
-		"b.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
+		"default/dev.cynetwork": "[Network]\n",
+		"default/a.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
+		"default/b.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
 	} {
+		if err := os.MkdirAll(filepath.Join(confDir, "default"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(confDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
