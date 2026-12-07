@@ -12,7 +12,6 @@ import (
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/client"
-	"github.com/makethisright/cy/internal/token"
 )
 
 // defaultExpiry is how long a new token works unless --expires says.
@@ -49,12 +48,12 @@ func tokenCmd(c *client.Client, sub string, args []string) error {
 	case "create":
 		expires := fs.String("expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
 		note := fs.String("note", "", "what it's for, shown by ls")
-		tenant := fs.Bool("tenant", false, "open every box of the tenant")
+		tenant := fs.String("tenant", "", "open every box of this tenant")
 		pos := positional(fs, args)
-		if *tenant == (len(pos) > 0) || len(pos) > 2 {
-			return errors.New("usage: cyac token create [--expires <in>] [--note <text>] (--tenant | <box> [<pname>])")
+		if (*tenant != "") == (len(pos) > 0) || len(pos) > 2 {
+			return errors.New("usage: cyac token create [--expires <in>] [--note <text>] (--tenant <tenant> | <box> [<pname>])")
 		}
-		req := api.NewToken{Tenant: token.DefaultTenant, Note: *note}
+		req := api.NewToken{Tenant: *tenant, Note: *note}
 		if len(pos) > 0 {
 			req.Box = pos[0]
 		}

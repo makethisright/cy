@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/token"
@@ -87,7 +88,7 @@ func TestTokens(t *testing.T) {
 	if box.Login != "https://x.test/__cyac/login?token="+box.Secret || !slices.Equal(box.Hosts, []string{"https://api.a.x.test", "https://web.a.x.test"}) || box.Note != "phone" {
 		t.Errorf("box token %+v", box)
 	}
-	if tenant.Tenant != token.DefaultTenant || len(tenant.Hosts) != 3 {
+	if tenant.Tenant != conf.DefaultTenant || len(tenant.Hosts) != 3 {
 		t.Errorf("tenant token %+v", tenant)
 	}
 	for _, bad := range []api.NewToken{

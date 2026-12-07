@@ -316,3 +316,39 @@ func TestCache(t *testing.T) {
 		t.Errorf("uncached failure: %v", rcode)
 	}
 }
+
+// A tenant's boxes go by their names within it, and its gateway answers
+// for its own networks only.
+func TestZoneTenant(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"out.cygateway":      "[Gateway]\nKind=direct\n",
+		"dev.cynetwork":      "[Network]\nAttach=gateway:out\n",
+		"web.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
+		"acme/out.cygateway": "[Gateway]\nKind=direct\n",
+		"acme/dev.cynetwork": "[Network]\nAttach=gateway:out\n",
+		"acme/web.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, problems, err := conf.Load(dir)
+	if err != nil || len(problems) > 0 {
+		t.Fatal(err, problems)
+	}
+	if err := lease.Assign(t.TempDir(), c, func(string, string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	z := ZoneFor(c, c.Gateways["out.acme"])
+	if len(z.Clients) != 1 || z.Clients[0].From != c.Networks["dev.acme"].Prefix() {
+		t.Fatalf("clients = %+v", z.Clients)
+	}
+	if got := z.Clients[0].Names; len(got) != 1 || got["web.cyac.internal."] != c.Boxes["web.acme"].Address {
+		t.Errorf("names = %v, want web.cyac.internal at %v", got, c.Boxes["web.acme"].Address)
+	}
+}

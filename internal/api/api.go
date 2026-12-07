@@ -82,7 +82,8 @@ type Route struct {
 // /run/cyac/box.json: its names, and where the proxy serves its named
 // ports. It holds no tokens.
 type BoxInfo struct {
-	Name     string             `json:"name"`
+	Name     string             `json:"name"` // within its tenant
+	Tenant   string             `json:"tenant"`
 	Domain   string             `json:"domain"`   // the root domain
 	Internal string             `json:"internal"` // its name in cyac's DNS
 	Ports    map[string]BoxPort `json:"ports"`    // by name; none until exposed
@@ -123,7 +124,7 @@ type Host struct {
 }
 
 // Token opens exposed hosts: every one of a tenant's boxes, or one box
-// (Box), or one named port of it (Box and Port).
+// (Box, by full name), or one named port of it (Box and Port).
 type Token struct {
 	ID      int64     `json:"id"`
 	Tenant  string    `json:"tenant"`
@@ -139,8 +140,8 @@ type Token struct {
 	Hosts []string `json:"hosts"`
 }
 
-// NewToken makes a token. A token for the whole tenant must name it; with
-// a Box, Tenant is the default tenant if empty, the only one for now.
+// NewToken makes a token: for every box of Tenant, or for Box (a full
+// name, which says the tenant), or for one named port of it.
 type NewToken struct {
 	Tenant  string    `json:"tenant,omitempty"`
 	Box     string    `json:"box,omitempty"`

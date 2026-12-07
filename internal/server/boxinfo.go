@@ -172,7 +172,7 @@ type boxFileWrite struct {
 
 // boxInfo is what box name learns about itself, with r its route.
 func boxInfo(name, domain string, r proxy.Route) api.BoxInfo {
-	info := api.BoxInfo{Name: name, Domain: domain, Internal: name + "." + render.Domain, Ports: map[string]api.BoxPort{}}
+	info := api.BoxInfo{Name: conf.NameOf(name), Tenant: conf.TenantOf(name), Domain: domain, Internal: conf.NameOf(name) + "." + render.Domain, Ports: map[string]api.BoxPort{}}
 	for n, port := range r.Ports {
 		h := proxy.Host(n, name, domain)
 		info.Ports[n] = api.BoxPort{Port: port, Host: h, URL: "https://" + h + "/"}

@@ -45,17 +45,17 @@ func TestStore(t *testing.T) {
 		t.Errorf("store mode: %v %v", fi, err)
 	}
 	in := time.Now().Add(time.Hour)
-	tok, err := s.Create(Scope{Tenant: DefaultTenant, Box: "b"}, "phone", in)
+	tok, err := s.Create(Scope{Tenant: "default", Box: "b"}, "phone", in)
 	if err != nil || len(tok.Secret) < 20 || tok.ID == 0 || tok.Format != Plain {
 		t.Fatalf("create: %+v %v", tok, err)
 	}
-	if _, err := s.Add(Token{Scope: Scope{Tenant: DefaultTenant, Box: "b", Port: "pi"}, Secret: "old"}); err != nil {
+	if _, err := s.Add(Token{Scope: Scope{Tenant: "default", Box: "b", Port: "pi"}, Secret: "old"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Add(Token{Scope: Scope{Tenant: DefaultTenant, Port: "pi"}, Secret: "x"}); err == nil {
+	if _, err := s.Add(Token{Scope: Scope{Tenant: "default", Port: "pi"}, Secret: "x"}); err == nil {
 		t.Error("added a port without a box")
 	}
-	if _, err := s.Add(Token{Scope: Scope{Tenant: DefaultTenant}, Secret: "old"}); err == nil {
+	if _, err := s.Add(Token{Scope: Scope{Tenant: "default"}, Secret: "old"}); err == nil {
 		t.Error("added the same secret twice")
 	}
 

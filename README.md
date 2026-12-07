@@ -55,6 +55,21 @@ file that doesn't parse, or refers to something missing or broken, still
 gets a unit, one that fails with the reason when started, so it shows up
 in `systemctl status`.
 
+**Tenants.** The files at the top of the conf dir belong to the tenant
+`default`. Each subdirectory is another tenant, named after it, like a
+Kubernetes namespace: `/var/lib/cyac/conf/acme/web.cybox` is box `web` of
+tenant `acme`. Names are unique within a tenant, and `Network=`,
+`Gateway=` and `Attach=` name objects of the file's own tenant, so a
+tenant brings its own gateways. On the host an object goes by its full
+name, `<name>.<tenant>`, or `<name>` alone in `default`: units
+(`cybox@web.acme`), netns, nft tables, disks, leases, the CLI
+(`cyac shell web.acme`) and hostnames (`pi.web.acme.<root domain>`). A
+box calls itself `web`, and DNS needs no tenant: each network's resolver
+only answers for that network, whose members are all of one tenant, so
+`web.cyac.internal` is the tenant's own `web`. Addresses come from
+host-wide pools, so all tenants together have the 254 networks.
+A `default/` subdirectory is ignored.
+
 Each unit runs `cyac run start|stop <kind> <name>`. That renders the
 object into a plan, a list of `ip` and `nft` commands to bring it up and
 another to take it down, and runs it. The down steps are recorded in
@@ -300,9 +315,8 @@ that don't ask get nothing. exeuntu asks for `ssh-authorized-keys` and
 `Authorization` header that isn't a token for the host is left for the
 app, so an app with its own auth keeps it. A token
 covers one named port (`<name>.<box>`), every port of a box, or every box
-of a tenant. There is one tenant, `default`, for now; it is where users
-will be kept apart later. `cyac token create <box> [<name>]` or `cyac
-token create --tenant` makes one, which expires in 90 days unless
+of a tenant. `cyac token create <box> [<name>]` or `cyac
+token create --tenant <tenant>` makes one, which expires in 90 days unless
 `--expires` says otherwise (`12h`, `30d`, `never`); `--note` says what
 it's for. `cyac token ls [<box> [<name>]]` lists the tokens that open
 those hosts, each with its secret, a login link and the hosts it opens

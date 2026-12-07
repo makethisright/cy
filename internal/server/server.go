@@ -188,7 +188,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, name := r.PathValue("kind"), r.PathValue("name")
-	if kind != conf.KindBox && kind != conf.KindService || !conf.ValidName(name) {
+	if kind != conf.KindBox && kind != conf.KindService || !conf.ValidFullName(name) {
 		reply(w, nil, fmt.Errorf("no workload %s %s", kind, name))
 		return
 	}
@@ -380,7 +380,7 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	for n, port := range r.Ports {
 		h := api.Host{Port: port, Public: r.Public[n]}
 		for _, t := range toks {
-			if t.Live(time.Now()) && t.Covers(token.DefaultTenant, name, n) {
+			if t.Live(time.Now()) && t.Covers(conf.TenantOf(name), name, n) {
 				h.Tokens++
 			}
 		}

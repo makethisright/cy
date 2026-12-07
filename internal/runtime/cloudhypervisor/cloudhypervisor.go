@@ -86,7 +86,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 		gw = m.Addr.Gateway.String()
 	}
 	cmdline := fmt.Sprintf("console=ttyS0 ip=%s::%s:%s:%s:eth0:off",
-		m.Addr.IP, gw, mask, m.Name)
+		m.Addr.IP, gw, mask, m.Init.Hostname)
 
 	log, in, err := driver.OpenConsole(m)
 	if err != nil {
