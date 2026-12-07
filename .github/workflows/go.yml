@@ -10,13 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: stable
+      - uses: canidae-solutions/lix-quick-install-action@8ccd1622179c3881955a55d538670c43e4e22c06 # v5.0.0
+      # Builds the packages so a stale vendorHash fails here, not on a host.
+      - run: nix build --no-link --print-build-logs .#cyac .#cyac-inject-image
+      # The rest runs on the flake's Go toolchain.
       - name: gofmt
         run: |
-          unformatted=$(gofmt -l .)
+          unformatted=$(nix develop -c gofmt -l .)
           [ -z "$unformatted" ] || { echo "$unformatted"; exit 1; }
-      - run: go vet ./...
-      - run: go test ./...
-      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: nix develop -c go vet ./...
+      - run: nix develop -c go test ./...
+      - run: nix develop -c go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
