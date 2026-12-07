@@ -107,8 +107,8 @@ const usage = `usage: cyac <command> [args]
                                 local CA (offline hosts; http://<root>/ca.crt);
                                 runs unprivileged and reaches boxes through the daemon
 
-Boxes, networks, gateways and services are files in /var/lib/cyac/conf
-(see cyac-generator); write them by hand for now, then systemctl daemon-reload.
+Boxes, networks, gateways and services are files in /var/lib/cyac/conf/<tenant>,
+default/ for the default tenant (see cyac-generator); write them by hand for now, then systemctl daemon-reload.
 
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
 The daemon keeps state in $CYAC_DIR (default /var/lib/cyac), and box and

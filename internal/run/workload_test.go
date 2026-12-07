@@ -81,8 +81,8 @@ const sealed = "[Network]\n"
 
 func TestBox(t *testing.T) {
 	r, f := runner(t, map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox": "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\n" +
+		"default/lab.cynetwork": sealed,
+		"default/a.cybox": "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\n" +
 			"Network=lab\n",
 	})
 	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
@@ -144,8 +144,8 @@ func TestBoxDataSize(t *testing.T) {
 		{"DiskSize=20G\nDataSize=30G\n", "32212254720"},
 	} {
 		r, _ := runner(t, map[string]string{
-			"lab.cynetwork": sealed,
-			"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
+			"default/lab.cynetwork": sealed,
+			"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
 		})
 		vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
 		r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", []driver.Runtime{vm}
@@ -169,8 +169,8 @@ func TestBoxDataSize(t *testing.T) {
 // without one.
 func TestBoxNoImage(t *testing.T) {
 	r, _ := runner(t, map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox":       "[Box]\nNetwork=lab\n",
+		"default/lab.cynetwork": sealed,
+		"default/a.cybox":       "[Box]\nNetwork=lab\n",
 	})
 	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
 	r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", []driver.Runtime{vm}
@@ -187,9 +187,9 @@ func TestBoxNoImage(t *testing.T) {
 
 func TestService(t *testing.T) {
 	r, _ := runner(t, map[string]string{
-		"out.cygateway":   "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
-		"dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
-		"proxy.cyservice": "[Service]\nImage=img\nRuntime=runc\nGateway=out\nPort=8080\nSecret=KEY:/k\n",
+		"default/out.cygateway":   "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
+		"default/dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
+		"default/proxy.cyservice": "[Service]\nImage=img\nRuntime=runc\nGateway=out\nPort=8080\nSecret=KEY:/k\n",
 	})
 	rc := &fakeRuntime{name: "runc", kind: driver.Netns}
 	r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", []driver.Runtime{&fakeRuntime{name: "vm"}, rc}
@@ -217,8 +217,8 @@ func TestService(t *testing.T) {
 // never destroyed and reseeded.
 func TestBoxKeepsUnknownDisk(t *testing.T) {
 	r, _ := runner(t, map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
+		"default/lab.cynetwork": sealed,
+		"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
 	})
 	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
 	r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", []driver.Runtime{vm}
@@ -235,9 +235,9 @@ func TestBoxKeepsUnknownDisk(t *testing.T) {
 // it doesn't start, not that it lands in runc.
 func TestBoxRuntime(t *testing.T) {
 	conf := map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox":       "[Box]\nNetwork=lab\n",
-		"b.cybox":       "[Box]\nNetwork=lab\nRuntime=runc\n",
+		"default/lab.cynetwork": sealed,
+		"default/a.cybox":       "[Box]\nNetwork=lab\n",
+		"default/b.cybox":       "[Box]\nNetwork=lab\nRuntime=runc\n",
 	}
 	r, _ := runner(t, conf)
 	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap, missing: true}
@@ -270,9 +270,9 @@ func TestServiceRuntime(t *testing.T) {
 		{"Runtime=cloud-hypervisor\n", "runsc or runc"},
 	} {
 		r, _ := runner(t, map[string]string{
-			"out.cygateway":   "[Gateway]\nKind=direct\n",
-			"dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
-			"proxy.cyservice": "[Service]\nImage=img\n" + tc.runtime + "Gateway=out\nPort=8080\n",
+			"default/out.cygateway":   "[Gateway]\nKind=direct\n",
+			"default/dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
+			"default/proxy.cyservice": "[Service]\nImage=img\n" + tc.runtime + "Gateway=out\nPort=8080\n",
 		})
 		r.State, r.Dataset = t.TempDir(), "tank/cyac"
 		r.Runtimes = []driver.Runtime{&fakeRuntime{name: "cloud-hypervisor"}, &fakeRuntime{name: "runc", kind: driver.Netns}}

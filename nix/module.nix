@@ -166,6 +166,7 @@ in
       # The path is fixed (cyac-generator runs before any of this config
       # could reach it), whatever stateDir says.
       "d /var/lib/cyac/conf 0700 root root -"
+      "d /var/lib/cyac/conf/default 0700 root root -"
     ]
     ++ lib.optional (cfg.guestKernel != null) "L+ ${cfg.stateDir}/vmlinux - - - - ${cfg.guestKernel}"
     # The header-injecting proxy's image, at a path a cyservice's Image= can

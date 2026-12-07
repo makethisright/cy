@@ -13,6 +13,9 @@ func load(t *testing.T, files map[string]string) *conf.Config {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
+		if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -25,10 +28,10 @@ func load(t *testing.T, files map[string]string) *conf.Config {
 }
 
 var base = map[string]string{
-	"out.cygateway":   "[Gateway]\nKind=direct\n",
-	"dev.cynetwork":   "[Network]\nAttach=gateway:out\nAttach=service:proxy\n",
-	"proxy.cyservice": "[Service]\nImage=i\nGateway=out\nPort=80\n",
-	"a.cybox":         "[Box]\nImage=i\nNetwork=dev\n",
+	"default/out.cygateway":   "[Gateway]\nKind=direct\n",
+	"default/dev.cynetwork":   "[Network]\nAttach=gateway:out\nAttach=service:proxy\n",
+	"default/proxy.cyservice": "[Service]\nImage=i\nGateway=out\nPort=80\n",
+	"default/a.cybox":         "[Box]\nImage=i\nNetwork=dev\n",
 }
 
 func with(extra map[string]string) map[string]string {
@@ -61,8 +64,8 @@ func TestAssign(t *testing.T) {
 	// Sticky: a new network and box that sort first get new numbers;
 	// nothing that had one moves.
 	c = load(t, with(map[string]string{
-		"aa.cynetwork": "[Network]\n",
-		"aa.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
+		"default/aa.cynetwork": "[Network]\n",
+		"default/aa.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
 	}))
 	if err := Assign(dir, c, none); err != nil {
 		t.Fatal(err)
@@ -75,7 +78,7 @@ func TestAssign(t *testing.T) {
 	}
 
 	// Read sees the same, and gives nothing to an object without a lease.
-	r := load(t, with(map[string]string{"new.cybox": "[Box]\nImage=i\nNetwork=dev\n"}))
+	r := load(t, with(map[string]string{"default/new.cybox": "[Box]\nImage=i\nNetwork=dev\n"}))
 	if err := Read(dir, r); err != nil {
 		t.Fatal(err)
 	}
@@ -88,13 +91,13 @@ func TestAssign(t *testing.T) {
 // stopped, its number is free again, but a never-used one goes first.
 func TestFree(t *testing.T) {
 	dir := t.TempDir()
-	two := with(map[string]string{"b.cybox": "[Box]\nImage=i\nNetwork=dev\n"})
+	two := with(map[string]string{"default/b.cybox": "[Box]\nImage=i\nNetwork=dev\n"})
 	if err := Assign(dir, load(t, two), none); err != nil {
 		t.Fatal(err)
 	}
 	// proxy is .3, a .4, b .5. a's file goes while a still runs.
-	gone := with(map[string]string{"b.cybox": two["b.cybox"], "c.cybox": two["b.cybox"]})
-	delete(gone, "a.cybox")
+	gone := with(map[string]string{"default/b.cybox": two["default/b.cybox"], "default/c.cybox": two["default/b.cybox"]})
+	delete(gone, "default/a.cybox")
 	c := load(t, gone)
 	running := func(kind, name string) bool { return kind == conf.KindBox && name == "a" }
 	if err := Assign(dir, c, running); err != nil {
@@ -104,7 +107,7 @@ func TestFree(t *testing.T) {
 		t.Errorf("c took %s while a still runs on .4", got)
 	}
 	// a stopped: .4 is freed, but d still gets the never-used .7.
-	c = load(t, with(map[string]string{"b.cybox": two["b.cybox"], "c.cybox": two["b.cybox"], "d.cybox": two["b.cybox"]}))
+	c = load(t, with(map[string]string{"default/b.cybox": two["default/b.cybox"], "default/c.cybox": two["default/b.cybox"], "default/d.cybox": two["default/b.cybox"]}))
 	delete(c.Boxes, "a")
 	if err := Assign(dir, c, none); err != nil {
 		t.Fatal(err)
@@ -149,10 +152,10 @@ func TestSharedPool(t *testing.T) {
 	files := with(nil)
 	attach := "[Network]\nAttach=gateway:out\n"
 	for _, name := range []string{"s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"} {
-		files[name+".cyservice"] = files["proxy.cyservice"]
+		files["default/"+name+".cyservice"] = files["default/proxy.cyservice"]
 		attach += "Attach=service:" + name + "\n"
 	}
-	files["dev.cynetwork"] = attach
+	files["default/dev.cynetwork"] = attach
 	c := load(t, files)
 	if err := Assign(t.TempDir(), c, none); err != nil {
 		t.Fatal(err)

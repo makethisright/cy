@@ -31,6 +31,9 @@ func runner(t *testing.T, conf map[string]string) (*Runner, *fake) {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range conf {
+		if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -46,14 +49,14 @@ const (
 
 // Stop runs what Start recorded, even after the file is gone.
 func TestStartStop(t *testing.T) {
-	r, f := runner(t, map[string]string{"dev.cynetwork": dev, "out.cygateway": out})
+	r, f := runner(t, map[string]string{"default/dev.cynetwork": dev, "default/out.cygateway": out})
 	if err := r.Start(context.Background(), "cynetwork", "dev"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.ran) == 0 || f.ran[0] != "ip link add cyn0 type bridge" {
 		t.Fatalf("Up ran %q", f.ran)
 	}
-	if err := os.Remove(filepath.Join(r.Conf, "dev.cynetwork")); err != nil {
+	if err := os.Remove(filepath.Join(r.Conf, "default/dev.cynetwork")); err != nil {
 		t.Fatal(err)
 	}
 	f.ran = nil
@@ -72,7 +75,7 @@ func TestStartStop(t *testing.T) {
 
 // A failed Up is undone, and the record goes with it.
 func TestStartFails(t *testing.T) {
-	r, f := runner(t, map[string]string{"out.cygateway": out})
+	r, f := runner(t, map[string]string{"default/out.cygateway": out})
 	f.fail = "ip -n cygw-out route add"
 	err := r.Start(context.Background(), "cygateway", "out")
 	if err == nil || !strings.Contains(err.Error(), "route add default") {
@@ -88,7 +91,7 @@ func TestStartFails(t *testing.T) {
 
 // A start after a crash first clears what the crashed run left.
 func TestStartClearsOld(t *testing.T) {
-	r, f := runner(t, map[string]string{"out.cygateway": out})
+	r, f := runner(t, map[string]string{"default/out.cygateway": out})
 	if err := r.Start(context.Background(), "cygateway", "out"); err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +106,8 @@ func TestStartClearsOld(t *testing.T) {
 
 func TestStartRefuses(t *testing.T) {
 	r, f := runner(t, map[string]string{
-		"out.cygateway": out,
-		"bad.cynetwork": "[Network]\nAttach=gateway:gone\n",
+		"default/out.cygateway": out,
+		"default/bad.cynetwork": "[Network]\nAttach=gateway:gone\n",
 	})
 	for _, tc := range []struct{ kind, name, want string }{
 		{"cynetwork", "bad", "gone"},
