@@ -49,8 +49,18 @@ func (s Store) Reseed(b *Box, sizeBytes int64, progress func(string)) error {
 		return err
 	}
 	progress("replaced " + s.volume(b.Name) + "; the old disk is " + s.volume(prev) + " until the next reseed")
-	return rename(s.volume(next), s.volume(b.Name))
+	if err := sh.Run("zfs", "rename", s.volume(next), s.volume(b.Name)); err != nil {
+		return err
+	}
+	if err := waitDevice(s.volume(b.Name)); err != nil {
+		return fmt.Errorf("%w: %w", ErrReplaced, err)
+	}
+	return nil
 }
+
+// ErrReplaced is in a Reseed error that came after the new disk took the
+// box's name: the old disk is <name>.prev, and Recover leaves it there.
+var ErrReplaced = errors.New("the disk was already replaced")
 
 // Recover cleans up after a reseed of name that died: it destroys a
 // <name>.new, and if the disk was already renamed to <name>.prev but the

@@ -112,7 +112,7 @@ except its volumes (below). The
 new disk is made as `<name>.new` and swapped in by `zfs rename`, so the
 old one is untouched until then and stays as `<name>.prev` (and its
 defaults as `disks/<name>.prev.json`) until the next reseed. Dropping
-`Image=`, or leaving it as it is, keeps the disk.
+`Image=` keeps the disk.
 
 A tag that moved in its registry is followed on start: the box asks the
 registry what `Image=` resolves to, for at most 5 seconds, and reseeds if

@@ -243,7 +243,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 			next.FillFrom = name + ".prev"
 		}
 		if err := st.Reseed(next, int64(diskMB)<<20, progress); err != nil {
-			if !tagMoved {
+			if !tagMoved || errors.Is(err, box.ErrReplaced) {
 				return nil, err
 			}
 			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, err)
@@ -334,6 +334,10 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 		return fmt.Sprintf("Image= changed from %s to %s", b.Image, w.Image), false, nil
 	case keep:
 		return "", false, nil
+	case b.FillFrom != "":
+		// The last reseed's volumes aren't filled from <name>.prev yet,
+		// and another would destroy it.
+		return "", false, nil
 	}
 	why = moved(ctx, w.Image, b.ImageID)
 	return why, why != "", nil
@@ -349,14 +353,32 @@ var resolveID = box.ResolveID
 // moved says why a disk seeded from image id should be seeded again
 // because ref now resolves to another image, or "" if it doesn't, or
 // can't be told within resolveTimeout: then the start goes on with the
-// disk it has, as it would offline.
+// disk it has, as it would offline. The resolve runs on its own, because
+// a credential helper it runs doesn't see ctx; one that hangs is left
+// behind.
 func moved(ctx context.Context, ref, id string) string {
 	if id == "" {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
-	now, err := resolveID(ctx, ref)
+	type result struct {
+		id  string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, err := resolveID(ctx, ref)
+		done <- result{id, err}
+	}()
+	var now string
+	var err error
+	select {
+	case r := <-done:
+		now, err = r.id, r.err
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	if err != nil {
 		log.Printf("can't tell what %s points to now, starting on %s: %v", ref, id, err)
 		return ""

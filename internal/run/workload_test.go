@@ -281,6 +281,7 @@ func TestReseedWhy(t *testing.T) {
 		{"tag still there", conf.Workload{Image: "img:1"}, current, false},
 		{"registry unreachable", conf.Workload{Image: "img:offline"}, offline, false},
 		{"tag moved, Root=keep", conf.Workload{Image: "img:1", Root: "keep"}, seeded, false},
+		{"tag moved, volumes not filled yet", conf.Workload{Image: "img:1"}, &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: "a.prev"}, false},
 		{"no image", conf.Workload{}, old, false},
 		{"unknown seed image", conf.Workload{Image: "img:2"}, &box.Box{Name: "a"}, false},
 		{"changed", conf.Workload{Image: "img:2"}, old, true},
