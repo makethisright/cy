@@ -1,0 +1,120 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/conf"
+)
+
+// Shell completion (`cyac completion <shell>`) asks the daemon for
+// names. A user who can't reach its socket gets no suggestions rather
+// than an error, and a stuck daemon doesn't hang the shell for long.
+
+// ask is GET path from the daemon, or false if it can't be had.
+func ask(path string, out any) bool {
+	return apiClient().WithTimeout(2*time.Second).Do("GET", path, nil, out) == nil
+}
+
+func boxes() []api.Box {
+	var bs []api.Box
+	ask("/v1/boxes", &bs)
+	return bs
+}
+
+// completeBox completes the first argument with box names, each with
+// its state.
+func completeBox(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var out []string
+	for _, b := range boxes() {
+		out = append(out, cobra.CompletionWithDesc(b.Name, describe(b.State)))
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeBoxPorts completes <box> [<pname>...]: the box, then the
+// names of its exposed ports not given yet.
+func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) == 0 {
+		return completeBox(cmd, args, toComplete)
+	}
+	var out []string
+	for _, b := range boxes() {
+		if b.Name != args[0] || b.Route == nil {
+			continue
+		}
+		// A host is <pname>.<box>.<root domain>.
+		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
+			pname, _, _ := strings.Cut(h, ".")
+			if !slices.Contains(args[1:], pname) {
+				out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", b.Route.Hosts[h])))
+			}
+		}
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeTenant completes --tenant with the tenants that have boxes,
+// and the default one.
+func completeTenant(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+	out := []string{conf.DefaultTenant}
+	for _, b := range boxes() {
+		if _, t, ok := conf.SplitName(b.Name); ok && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeToken completes the first argument with token ids, each with
+// what it opens.
+func completeToken(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var toks []api.Token
+	ask("/v1/tokens", &toks)
+	var out []string
+	for _, t := range toks {
+		out = append(out, cobra.CompletionWithDesc(strconv.FormatInt(t.ID, 10), tokenScope(t)))
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// credentialNames are the credentials box's image asks for, or with
+// set false, only those the box has of its own.
+func credentialNames(box string, set bool) []string {
+	var slots []api.CredentialSlot
+	ask("/v1/boxes/"+url.PathEscape(box)+"/credentials", &slots)
+	var out []string
+	for _, s := range slots {
+		if set || s.From == "box" {
+			out = append(out, cobra.CompletionWithDesc(s.Name, strings.Join(strings.Fields(printable(s.About)), " ")))
+		}
+	}
+	return out
+}
+
+// tenantCredentials are the credentials stored for every box of tenant.
+func tenantCredentials(tenant string) []string {
+	var creds []api.Credential
+	ask("/v1/credentials?"+url.Values{"tenant": {tenant}}.Encode(), &creds)
+	var out []string
+	for _, cr := range creds {
+		if cr.Box == "" {
+			out = append(out, cr.Name)
+		}
+	}
+	return out
+}

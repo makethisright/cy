@@ -2,105 +2,139 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/client"
 )
 
 // defaultExpiry is how long a new token works unless --expires says.
 const defaultExpiry = "90d"
 
-// tokenCmd is `cyac token <sub>`.
-func tokenCmd(c *client.Client, sub string, args []string) error {
-	fs := flag.NewFlagSet("token "+sub, flag.ExitOnError)
-	switch sub {
-	case "ls":
-		pos := positional(fs, args)
-		if len(pos) > 2 {
-			return errors.New("usage: cyac token ls [<box> [<pname>]]")
-		}
-		q := url.Values{}
-		if len(pos) > 0 {
-			q.Set("box", pos[0])
-		}
-		if len(pos) > 1 {
-			q.Set("port", pos[1])
-		}
-		var toks []api.Token
-		if err := c.Do("GET", "/v1/tokens?"+q.Encode(), nil, &toks); err != nil {
-			return err
-		}
-		for i, t := range toks {
-			if i > 0 {
-				fmt.Println()
+// tokenCmd is `cyac token`.
+func tokenCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "token",
+		GroupID: "access",
+		Short:   "Manage the tokens that open exposed hosts",
+	}
+
+	ls := &cobra.Command{
+		Use:               "ls [<box> [<pname>]]",
+		Short:             "List the tokens that open a box's hosts, or one of them (default: all), with their login links",
+		Args:              cobra.MaximumNArgs(2),
+		ValidArgsFunction: completeBoxPorts,
+		RunE: func(_ *cobra.Command, args []string) error {
+			q := url.Values{}
+			if len(args) > 0 {
+				q.Set("box", args[0])
+			}
+			if len(args) > 1 {
+				q.Set("port", args[1])
+			}
+			var toks []api.Token
+			if err := apiClient().Do("GET", "/v1/tokens?"+q.Encode(), nil, &toks); err != nil {
+				return err
+			}
+			for i, t := range toks {
+				if i > 0 {
+					fmt.Println()
+				}
+				printToken(t)
+			}
+			return nil
+		},
+	}
+
+	var expires, note, tenant string
+	create := &cobra.Command{
+		Use:   "create (--tenant <tenant> | <box> [<pname>])",
+		Short: "Make a token for every box of a tenant, a box, or one named port of it",
+		Long: `Makes a token for every box of the tenant, a box, or one named port of it.
+It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if (tenant != "") == (len(args) > 0) || len(args) > 2 {
+				return errors.New("give --tenant, or a box and maybe a port")
+			}
+			return nil
+		},
+		ValidArgsFunction: completeBoxPorts,
+		RunE: func(_ *cobra.Command, args []string) error {
+			req := api.NewToken{Tenant: tenant, Note: note}
+			if len(args) > 0 {
+				req.Box = args[0]
+			}
+			if len(args) > 1 {
+				req.Port = args[1]
+			}
+			var err error
+			if req.Expires, err = expiry(expires); err != nil {
+				return err
+			}
+			var t api.Token
+			if err := apiClient().Do("POST", "/v1/tokens", req, &t); err != nil {
+				return err
 			}
 			printToken(t)
-		}
-		return nil
-
-	case "create":
-		expires := fs.String("expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
-		note := fs.String("note", "", "what it's for, shown by ls")
-		tenant := fs.String("tenant", "", "open every box of this tenant")
-		pos := positional(fs, args)
-		if (*tenant != "") == (len(pos) > 0) || len(pos) > 2 {
-			return errors.New("usage: cyac token create [--expires <in>] [--note <text>] (--tenant <tenant> | <box> [<pname>])")
-		}
-		req := api.NewToken{Tenant: *tenant, Note: *note}
-		if len(pos) > 0 {
-			req.Box = pos[0]
-		}
-		if len(pos) > 1 {
-			req.Port = pos[1]
-		}
-		var err error
-		if req.Expires, err = expiry(*expires); err != nil {
-			return err
-		}
-		var t api.Token
-		if err := c.Do("POST", "/v1/tokens", req, &t); err != nil {
-			return err
-		}
-		printToken(t)
-		return nil
-
-	case "expire":
-		pos := positional(fs, args)
-		if len(pos) < 1 || len(pos) > 2 {
-			return errors.New("usage: cyac token expire <id> [<in>]")
-		}
-		var at time.Time
-		if len(pos) == 2 {
-			var err error
-			if at, err = expiry(pos[1]); err != nil || at.IsZero() {
-				return fmt.Errorf("bad time %q, want <n>d or <n>h", pos[1])
-			}
-		}
-		return c.Do("POST", "/v1/tokens/"+tokenID(pos[0])+"/expire", api.Expire{At: at}, nil)
-
-	case "rm":
-		return c.Do("DELETE", "/v1/tokens/"+tokenID(parse(fs, args, 1)[0]), nil, nil)
+			return nil
+		},
 	}
-	fmt.Fprint(os.Stderr, usage)
-	os.Exit(2)
-	return nil
+	create.Flags().StringVar(&expires, "expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
+	create.Flags().StringVar(&note, "note", "", "what it's for, shown by ls")
+	create.Flags().StringVar(&tenant, "tenant", "", "open every box of this tenant")
+	create.RegisterFlagCompletionFunc("tenant", completeTenant)
+	create.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
+
+	expire := &cobra.Command{
+		Use:               "expire <id> [<in>]",
+		Short:             "Stop a token working now, or in <in> (<n>d or <n>h); it stays listed until removed",
+		Args:              cobra.RangeArgs(1, 2),
+		ValidArgsFunction: completeToken,
+		RunE: func(_ *cobra.Command, args []string) error {
+			id, err := tokenID(args[0])
+			if err != nil {
+				return err
+			}
+			var at time.Time
+			if len(args) == 2 {
+				if at, err = expiry(args[1]); err != nil || at.IsZero() {
+					return fmt.Errorf("bad time %q, want <n>d or <n>h", args[1])
+				}
+			}
+			return apiClient().Do("POST", "/v1/tokens/"+id+"/expire", api.Expire{At: at}, nil)
+		},
+	}
+
+	rm := &cobra.Command{
+		Use:               "rm <id>",
+		Short:             "Remove a token",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeToken,
+		RunE: func(_ *cobra.Command, args []string) error {
+			id, err := tokenID(args[0])
+			if err != nil {
+				return err
+			}
+			return apiClient().Do("DELETE", "/v1/tokens/"+id, nil, nil)
+		},
+	}
+
+	cmd.AddCommand(ls, create, expire, rm)
+	return cmd
 }
 
 // tokenID takes "3" or "#3", as ls prints it.
-func tokenID(s string) string {
+func tokenID(s string) (string, error) {
 	s = strings.TrimPrefix(s, "#")
 	if _, err := strconv.ParseInt(s, 10, 64); err != nil {
-		fmt.Fprintf(os.Stderr, "cyac: bad token id %q\n", s)
-		os.Exit(2)
+		return "", fmt.Errorf("bad token id %q", s)
 	}
-	return s
+	return s, nil
 }
 
 // expiry turns "90d", "12h" or "never" into a time from now (zero for
@@ -124,14 +158,19 @@ func expiry(s string) (time.Time, error) {
 	return time.Now().Add(d), nil
 }
 
-func printToken(t api.Token) {
-	scope := "tenant " + t.Tenant
+// tokenScope is what t opens: "tenant default", "box web", "port app.web".
+func tokenScope(t api.Token) string {
 	switch {
 	case t.Port != "":
-		scope = "port " + t.Port + "." + t.Box
+		return "port " + t.Port + "." + t.Box
 	case t.Box != "":
-		scope = "box " + t.Box
+		return "box " + t.Box
 	}
+	return "tenant " + t.Tenant
+}
+
+func printToken(t api.Token) {
+	scope := tokenScope(t)
 	exp := "never expires"
 	switch {
 	case t.Expires.IsZero():
