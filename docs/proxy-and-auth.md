@@ -1,0 +1,89 @@
+# Daemon, Proxy, and Authentication
+
+## Daemon and CLI
+
+`cyac daemon` serves the HTTP-over-Unix-socket API (`internal/api`), manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes. It locks `$CYAC_DIR` (default `/var/lib/cyac`) and leaves kernel state and conf files untouched, so boxes stay running across daemon restarts.
+
+- **Daemon flags**: `--domain` (required), `--group` (API socket group), `--proxy-group` (broker socket group), `--broker` (default `/run/cyac/proxy.sock`).
+- **CLI commands**: `cyac ls`, `start`, `stop`, `shell`, `console`, `reseed`, `context`, `expose`, `unexpose`, `token`, `credential`, `version`, and `completion` talk to `$CYAC_SOCKET` (default `/run/cyac/cyac.sock`).
+- `cyac start` and `cyac stop` call `systemctl start|stop cybox@<name>`.
+- `cyac shell` and `cyac console` upgrade the HTTP connection to a raw terminal stream.
+- Unit logs appear in `journalctl -u cybox@<name>`; daemon API logs appear in `journalctl -u cyac`.
+- `cyac completion bash|zsh|fish|powershell` queries the daemon socket for live completions.
+
+### Socket Permissions
+
+The API socket is created with mode **0600** (root only). Passing `--group <g>` sets ownership to `root:<g>` with mode **0660** (the NixOS module creates group `cyac`). The API has no per-request authentication except `PUT /v1/state/{kind}/{name}`, which checks `SO_PEERCRED` (`uid == 0`, else **403**). Group members have daemon access equivalent to root.
+
+## Reverse Proxy (`cyac proxy`)
+
+`cyac proxy` runs an `httputil.ReverseProxy` on ports **80** and **443** as an unprivileged user off all box networks.
+
+- **Proxy flags**: `--domain` (required), `--acme-email`, `--local-ca`, `--ca-cert`, `--ca-key`, `--broker` (default `/run/cyac/proxy.sock`), `--state` (default `$STATE_DIRECTORY` or `/var/lib/cyac-proxy`).
+- It polls the daemon over `--broker` every **5 seconds** (dropping cached state after **15 seconds** of failure) to fetch exposed hosts and SHA-256 hashes of active tokens.
+- For each new backend connection (pooled up to **16** idle connections per host, **90s** idle timeout), the daemon opens the target socket inside the box (vsock in VMs or box netns under `runc`) and passes the file descriptor over `SCM_RIGHTS`.
+- Boxes under `runsc` cannot be exposed because gVisor terminates `eth0` in user space.
+- Routes are stored in `$CYAC_DIR/routes` (root-readable only).
+
+### Exposing Ports
+
+```sh
+cyac expose web app=8000              # https://app.web.<domain> + image default labels
+cyac expose --public web site=8788    # public port; app stays private
+cyac unexpose web site                # remove one port
+cyac unexpose web                     # remove all ports
+```
+
+- Each exposed port is served at `<name>.<box>.<root domain>`, covered by one `*.<root domain>` wildcard DNS record. Bare `<box>.<root domain>` returns **404**.
+- Images may declare default ports with `cyac.nullvoid.space/expose.<name>=<port>` labels, read at seed time. CLI ports override matching labels.
+- `--public` disables token checks for the specified ports while still stripping proxy credentials. Running `expose` again without `--public` makes a port private.
+- The root domain serves a splash page at `/`, login at `/__cyac/login`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
+
+### Timeouts, Security Headers, and Error Pages
+
+- Server limits: `ReadHeaderTimeout` **10s**, `ReadTimeout` **30s**, `WriteTimeout` **30s**, `IdleTimeout` **2m**, `MaxHeaderBytes` **64 KiB**.
+- Backend dial limits: **5s** TCP under `runc`; **5s** vsock connect plus **10s** guest TCP dial in VMs; **30s** on the broker Unix socket. `ResponseHeaderTimeout` is unset (unlimited for long polls).
+- Token-authenticated (private) requests clear read and write deadlines to support uploads, streams, and WebSockets. Public hosts remain subject to the **30s** read and write timeouts.
+- Unavailable boxes return **502 Bad Gateway** with an HTML page (auto-retrying every **10s** on `GET`) for browsers and plain text for scripts. Pages are self-contained with one inlined font (`internal/proxy/pages`).
+- The proxy strips `X-Cyac-*`, `X-Exedev-Authorization`, and any `Authorization` header holding a valid cyac token.
+- The proxy sets `Origin-Agent-Cluster: ?1` and `Vary: Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest`, and strips `Domain` from box `Set-Cookie` headers.
+- Cross-origin requests authenticated by cookie or HTTP Basic return **403**.
+
+## Tokens
+
+Non-public hosts require a token scoped to the port (`<name>.<box>`), the box, or the tenant.
+
+```sh
+cyac token create web --note laptop                  # box-scoped, default 90d expiry
+cyac token create web app --expires 12h              # port-scoped (also supports 30d, never)
+cyac token create --tenant default
+cyac token ls [web [app]]
+cyac token expire <id> [<in>]
+cyac token rm <id>
+```
+
+- Tokens are stored in SQLite at `$CYAC_DIR/tokens.db` (root, mode **0600**); the proxy receives only SHA-256 hashes.
+- `unexpose` deletes port-scoped tokens for removed ports; box and tenant tokens remain.
+- Requests may authenticate via `X-Cyac-Authorization` (`Bearer <token>` or bare `<token>`), `X-Exedev-Authorization` (`Bearer <token>` or bare `<token>`), `Authorization: Bearer`, HTTP Basic password, or cookie. An `Authorization` header that is not a valid cyac token is forwarded to the box.
+
+### Browser Login Flow
+
+1. A browser visits `https://<root>/__cyac/login?token=…` or is redirected to the root login page.
+2. The root domain stores up to **8** tokens in its own cookie and redirects to the target host with a **1-minute** one-time ticket.
+3. The target host exchanges the ticket for an isolated `__Host-` cookie valid for **30 days** (or until token expiry).
+4. Expired or deleted tokens stop working within seconds regardless of existing cookies.
+
+## TLS Certificates and Local CA
+
+### Let's Encrypt (Default)
+
+On-demand ACME certificates are issued on the first TLS handshake for an exposed host or the root domain. Handshakes for unknown names or without SNI return `unrecognized_name`. Port **80** serves only ACME challenges and HTTPS redirects.
+
+### Local CA (Offline Hosts)
+
+Pass `--local-ca`, or pass both `--ca-cert` and `--ca-key`, to issue on-demand certificates from a local ECDSA CA instead of Let's Encrypt:
+
+- With `--local-ca`, the first start creates a **10-year** CA in `<state>/ca` (directory mode **0700**, `ca.crt` mode **0644**, `ca.key` mode **0600**), name-constrained to the root domain.
+- Leaf certificates stay in memory for **30 days** and renew **7 days** before expiry.
+- Fetch `http://<root domain>/ca.crt` (or copy `<state>/ca/ca.crt`) and verify its SHA-256 against the proxy startup log.
+- If the root domain changes, delete `<state>/ca` to regenerate the CA.
