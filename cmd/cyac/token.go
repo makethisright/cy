@@ -32,7 +32,7 @@ func tokenCmd() *cobra.Command {
 		RunE: func(_ *cobra.Command, args []string) error {
 			q := url.Values{}
 			if len(args) > 0 {
-				q.Set("box", args[0])
+				q.Set("box", boxName(args[0]))
 			}
 			if len(args) > 1 {
 				q.Set("port", args[1])
@@ -67,7 +67,7 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 		RunE: func(_ *cobra.Command, args []string) error {
 			req := api.NewToken{Tenant: tenant, Note: note}
 			if len(args) > 0 {
-				req.Box = args[0]
+				req.Box = boxName(args[0])
 			}
 			if len(args) > 1 {
 				req.Port = args[1]
