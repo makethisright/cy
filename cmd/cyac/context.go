@@ -128,11 +128,19 @@ web.default. A name with a tenant always means that tenant's box.`,
 				return err
 			}
 			// Write and rename, so no other cyac reads it half written.
-			tmp := f + ".new"
-			if err := os.WriteFile(tmp, []byte(args[0]+"\n"), 0o644); err != nil {
+			tmp, err := os.CreateTemp(filepath.Dir(f), "tenant.*")
+			if err != nil {
 				return err
 			}
-			if err := os.Rename(tmp, f); err != nil {
+			defer os.Remove(tmp.Name())
+			_, err = tmp.WriteString(args[0] + "\n")
+			if cerr := tmp.Close(); err == nil {
+				err = cerr
+			}
+			if err == nil {
+				err = os.Rename(tmp.Name(), f)
+			}
+			if err != nil {
 				return err
 			}
 			if t := os.Getenv("CYAC_TENANT"); t != "" && t != args[0] {
