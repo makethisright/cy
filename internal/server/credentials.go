@@ -1,19 +1,21 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/token"
 )
 
-// tenant is box's tenant. There is only token.DefaultTenant for now.
-func (s *Server) tenant(box string) string { return token.DefaultTenant }
+// tenant is box's tenant, from its full name.
+func (s *Server) tenant(box string) string { return conf.TenantOf(box) }
 
 // credentialScope checks the scope a request names: a box that exists,
 // or a tenant there is.
@@ -30,14 +32,20 @@ func (s *Server) credentialScope(tenant, box string) (credential.Scope, error) {
 		return credential.Scope{Tenant: t, Box: box}, nil
 	case tenant == "":
 		return credential.Scope{}, errors.New("name a box, or the tenant for every box")
-	case tenant != token.DefaultTenant:
-		return credential.Scope{}, fmt.Errorf("no tenant %q; there is only %q for now", tenant, token.DefaultTenant)
+	case !conf.HasTenant(s.Conf, tenant):
+		return credential.Scope{}, fmt.Errorf("no tenant %q (no %s)", tenant, filepath.Join(s.Conf, tenant))
 	}
 	return credential.Scope{Tenant: tenant}, nil
 }
 
 func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
-	infos, err := s.Credentials.List(token.DefaultTenant)
+	// ?tenant= picks the tenant; the default tenant without it.
+	tenant := cmp.Or(r.URL.Query().Get("tenant"), conf.DefaultTenant)
+	if !conf.HasTenant(s.Conf, tenant) {
+		reply(w, nil, fmt.Errorf("no tenant %q", tenant))
+		return
+	}
+	infos, err := s.Credentials.List(tenant)
 	out := []api.Credential{}
 	for _, i := range infos {
 		out = append(out, api.Credential{Tenant: i.Tenant, Box: i.Box, Name: i.Name, Size: i.Size, Modified: i.Modified})
