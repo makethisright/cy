@@ -496,6 +496,11 @@ cyac unexpose web site              # just site; `cyac unexpose web` removes all
 cyac stop web
 ```
 
+`cyac help <command>` and `cyac <command> --help` describe every command.
+`cyac completion bash|zsh|fish` prints a completion script; it completes
+box, port, tenant, token and credential names by asking the daemon, so it
+only suggests them to users who can reach its socket.
+
 To resize a box, raise its `DiskSize=` (or `Memory=`, `CPU=`), run
 `systemctl daemon-reload` and restart it. To remove one, stop it, delete
 its file, and destroy its zvol with `zfs destroy $CYAC_ZFS/boxes/<name>`.
@@ -572,7 +577,8 @@ host and let the gateways' traffic through.
 they call (runc, cloud-hypervisor, iproute2, nftables, util-linux,
 e2fsprogs, GNU tar, procps, wireguard-tools) but `zfs`, which has to match
 the host's kernel module and comes from the host, and a static `cyac-init`
-in `libexec/cyac`. `nix develop` gives you Go plus the same tools.
+in `libexec/cyac`, plus bash, zsh and fish completions for `cyac`, which
+NixOS picks up from `environment.systemPackages`. `nix develop` gives you Go plus the same tools.
 
 On NixOS, the module adds the CLI, `CYAC_DIR` and `CYAC_ZFS` (from the
 required `dataset` option), enables ZFS, loads the `tun` and `bridge`

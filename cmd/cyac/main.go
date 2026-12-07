@@ -8,14 +8,12 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
@@ -25,15 +23,14 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 	"unicode"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/client"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/dns"
@@ -51,61 +48,18 @@ import (
 // passes -ldflags "-X main.version=..."); plain go builds say "dev".
 var version = "dev"
 
-const usage = `usage: cyac <command> [args]
+func main() {
+	log.SetFlags(0)
+	if err := rootCmd().Execute(); err != nil {
+		log.Fatal("cyac: ", err)
+	}
+}
 
-  ls
-  start <name>                  systemctl start cybox@<name>
-  stop <name>
-  shell [--root] <name> [cmd...] (default: bash -l, as the image's login user)
-  console <name>                attach to the console; Ctrl-] or Enter ~ . detaches
-  expose [--public] <name> [<pname>=<port>...]
-                                serve each <pname>=<port> at https://<pname>.<name>.<root domain>,
-                                along with the image's cyac.nullvoid.space/expose.<pname>=<port>
-                                labels; ports exposed before stay. A host takes
-                                any token that covers it; with --public, the
-                                ports given take none, without it they take one
-  unexpose <name> [<pname>...]  stop serving those ports (default: all)
-  token ls [<box> [<pname>]]    tokens that open a box's hosts, or one of them
-                                (default: all), with their login links
-  token create [--expires <in>] [--note <text>] (--tenant | <box> [<pname>])
-                                a token for every box of the tenant, a box, or
-                                one named port of it; it expires in 90d unless
-                                --expires says otherwise (<n>d, <n>h, never)
-  token expire <id> [<in>]      stop a token working now, or in <in>; it stays
-                                listed until removed
-  token rm <id>
-  credential ls [--tenant <t>]  credentials boxes can ask for, without contents:
-                                the tenant's (default: default) and its boxes'
-  credential ls <box>           the credentials the box's image asks for, whose
-                                it gets (box, tenant, or unset) and what the
-                                image says about each
-  credential set (--tenant <t> | <box>) <cname> [<file>]
-                                store <file> (default: stdin) as credential <cname>
-                                for every box of the tenant, or one box (over the
-                                tenant's); a box whose image has the label
-                                cyac.nullvoid.space/credential.<cname> gets it at
-                                /run/cyac/credentials/<cname> while it runs
-  credential rm (--tenant <t> | <box>) <cname>
-                                remove it, from the boxes too
-  reseed [--force] <name>       seed the box's disk again from its Image= if that
-                                now resolves to another image (a tag that moved),
-                                or always with --force; restarts it if it runs
-  version
-
-  dns <gateway>                 run by cydns@<gateway>.service: the gateway's resolver
-  run start|stop <kind> <name>  run by the units cyac-generator writes:
-                                start or stop one object (a box or service
-                                runs in the foreground)
-
-  daemon --domain <root domain> [--group <g>] [--proxy-group <g>]
-                                serves the API; --group lets that group use the
-                                socket, like docker's; --proxy-group lets the
-                                proxy's group use the broker socket
-  proxy --domain <root domain> [--acme-email <e>]
-        [--local-ca | --ca-cert <pem> --ca-key <pem>]
-                                serves :80 and :443 with Let's Encrypt, or with a
-                                local CA (offline hosts; http://<root>/ca.crt);
-                                runs unprivileged and reaches boxes through the daemon
+func rootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:   "cyac",
+		Short: "Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy",
+		Long: `Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy.
 
 Boxes, networks, gateways and services are files in /var/lib/cyac/conf
 (see cyac-generator); write them by hand for now, then systemctl daemon-reload.
@@ -113,44 +67,95 @@ Boxes, networks, gateways and services are files in /var/lib/cyac/conf
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
 The daemon keeps state in $CYAC_DIR (default /var/lib/cyac), and box and
 service disks as zvols under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).
-CYAC_RUNTIME=cloud-hypervisor, runc or runsc forces a runtime.
-`
+CYAC_RUNTIME=cloud-hypervisor, runc or runsc forces a runtime.`,
+		SilenceErrors: true,
+		// Arguments and flags are checked before this runs: past it, an
+		// error is the command's own, not a reason to print its usage.
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) { cmd.SilenceUsage = true },
+	}
+	root.AddGroup(
+		&cobra.Group{ID: "box", Title: "Boxes:"},
+		&cobra.Group{ID: "access", Title: "Access:"},
+		&cobra.Group{ID: "host", Title: "Run by the host's units:"},
+	)
+	root.AddCommand(boxCmds()...)
+	root.AddCommand(tokenCmd(), credentialCmd())
+	root.AddCommand(hostCmds()...)
+	root.AddCommand(&cobra.Command{
+		Use:   "version",
+		Short: "Print the release",
+		Args:  cobra.NoArgs,
+		Run:   func(*cobra.Command, []string) { fmt.Println(version) },
+	})
+	return root
+}
 
-func main() {
-	log.SetFlags(0)
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+// hostCmds are what the host's units run, and the daemon itself.
+func hostCmds() []*cobra.Command {
+	var d daemonOptions
+	daemonCmd := &cobra.Command{
+		Use:     "daemon",
+		GroupID: "host",
+		Short:   "Serve the API",
+		Long: `Serves the API on $CYAC_SOCKET, and the proxy its routes and connections
+to boxes on the broker socket.`,
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error { return daemon(env("CYAC_SOCKET", api.DefaultSocket), d) },
 	}
-	socket := env("CYAC_SOCKET", api.DefaultSocket)
-	cmd, args := os.Args[1], os.Args[2:]
-	var err error
-	switch cmd {
-	case "daemon":
-		err = daemon(socket, args)
-	case "proxy":
-		err = serveProxy(args)
-	case "agent-exec":
-		// Internal: the daemon runs this on a pty to exec into a VM.
-		if len(args) < 2 {
-			log.Fatal("usage: cyac agent-exec <vsock socket> <cmd...>")
-		}
-		var status int
-		if status, err = agent.Run(args[0], args[1:]); err == nil {
-			os.Exit(status)
-		}
-	case "run":
-		err = runUnit(args)
-	case "dns":
-		err = serveDNS(args)
-	case "version":
-		fmt.Println(version)
-	default:
-		err = dispatch(client.New(socket), cmd, args)
+	f := daemonCmd.Flags()
+	f.StringVar(&d.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
+	f.StringVar(&d.Group, "group", "", "let this group use the API socket, like the docker group (root only if empty)")
+	f.StringVar(&d.ProxyGroup, "proxy-group", "", "let this group, the proxy's, use the broker socket (root only if empty)")
+	f.StringVar(&d.Broker, "broker", proxy.DefaultBroker, "the broker socket")
+
+	var p proxyOptions
+	proxyCmd := &cobra.Command{
+		Use:     "proxy",
+		GroupID: "host",
+		Short:   "Serve :80 and :443 for the exposed hosts",
+		Long: `Serves :80 and :443 with Let's Encrypt, or with a local CA (offline
+hosts; http://<root>/ca.crt). Runs unprivileged and reaches boxes through
+the daemon.`,
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error { return serveProxy(p) },
 	}
-	if err != nil {
-		log.Fatal("cyac: ", err)
-	}
+	f = proxyCmd.Flags()
+	f.StringVar(&p.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
+	f.StringVar(&p.Email, "acme-email", "", "contact address for Let's Encrypt")
+	f.BoolVar(&p.LocalCA, "local-ca", false, "issue certificates from a local CA in <state>/ca, made on first start, instead of Let's Encrypt")
+	f.StringVar(&p.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key, use this CA instead of making one")
+	f.StringVar(&p.CAKey, "ca-key", "", "local CA private key (PEM)")
+	f.StringVar(&p.Broker, "broker", proxy.DefaultBroker, "the daemon's broker socket")
+	f.StringVar(&p.State, "state", env("STATE_DIRECTORY", "/var/lib/cyac-proxy"), "where certificates are kept")
+
+	return []*cobra.Command{daemonCmd, proxyCmd, {
+		Use:       "run (start|stop) <kind> <name>",
+		GroupID:   "host",
+		Short:     "Start or stop one object; run by the units cyac-generator writes",
+		Long:      "Starts or stops one object. A box or service runs in the foreground.",
+		Args:      cobra.ExactArgs(3),
+		ValidArgs: []string{"start", "stop"},
+		RunE:      func(_ *cobra.Command, args []string) error { return runUnit(args) },
+	}, {
+		Use:     "dns <gateway>",
+		GroupID: "host",
+		Short:   "Serve the gateway's resolver; run by cydns@<gateway>.service",
+		Args:    cobra.ExactArgs(1),
+		RunE:    func(_ *cobra.Command, args []string) error { return serveDNS(args) },
+	}, {
+		// The daemon runs this on a pty to exec into a VM.
+		Use:                "agent-exec <vsock socket> <cmd>...",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		Args:               cobra.MinimumNArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			status, err := agent.Run(args[0], args[1:])
+			if err == nil {
+				os.Exit(status)
+			}
+			return err
+		},
+	}}
 }
 
 // runUnit is ExecStart/ExecStop of a generated unit.
@@ -168,7 +173,7 @@ func runUnit(args []string) error {
 		return errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
 	}
 	r := &run.Runner{Conf: conf.Dir, Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
-	c := client.New(env("CYAC_SOCKET", api.DefaultSocket)).WithTimeout(5 * time.Second)
+	c := apiClient().WithTimeout(5 * time.Second)
 	r.Report = func(kind, name string, st api.State) error {
 		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
 	}
@@ -227,136 +232,18 @@ func env(key, def string) string {
 	return def
 }
 
-func dispatch(c *client.Client, cmd string, args []string) error {
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	switch cmd {
-	case "start", "stop":
-		return c.Do("POST", "/v1/boxes/"+parse(fs, args, 1)[0]+"/"+cmd, nil, nil)
-
-	case "ls":
-		parse(fs, args, 0)
-		var boxes []api.Box
-		if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
-			return err
-		}
-		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTE")
-		for _, b := range boxes {
-			// One line per route; the box's own columns only on the first.
-			routes := []string{""}
-			if r := b.Route; r != nil && len(r.Hosts) > 0 {
-				routes = nil
-				for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
-					route := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
-					if slices.Contains(r.Public, h) {
-						route += " (public)"
-					}
-					routes = append(routes, route)
-				}
-			}
-			box := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image)
-			for _, route := range routes {
-				fmt.Fprintf(w, "%s\t%s\n", box, route)
-				box = "\t\t\t\t"
-			}
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
-		for _, b := range boxes {
-			if b.State.Error != "" {
-				fmt.Printf("\n%s: %s\n", b.Name, printable(b.State.Error))
-			}
-		}
-		return nil
-
-	case "shell":
-		root := fs.Bool("root", false, "run as root instead of the image's login user")
-		fs.Parse(args) // flags go before the name; the command is passed through as is
-		if fs.NArg() < 1 {
-			return errors.New("usage: cyac shell [--root] <name> [cmd...]")
-		}
-		command := fs.Args()[1:]
-		if len(command) == 0 {
-			command = []string{"/bin/bash", "-l"}
-		}
-		return c.Exec(fs.Arg(0), command, *root)
-
-	case "console":
-		return c.Console(parse(fs, args, 1)[0])
-
-	case "expose":
-		public := fs.Bool("public", false, "the ports given take no token: anyone may use them")
-		pos := positional(fs, args)
-		if len(pos) < 1 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		ports := map[string]int{}
-		for _, a := range pos[1:] {
-			name, p, ok := strings.Cut(a, "=")
-			port, err := strconv.Atoi(p)
-			if !ok || err != nil {
-				return fmt.Errorf("bad port %q, want <name>=<port>", a)
-			}
-			if _, dup := ports[name]; dup {
-				return fmt.Errorf("port %q named twice", name)
-			}
-			ports[name] = port
-		}
-		var e api.Exposed
-		if err := c.Do("PUT", "/v1/boxes/"+pos[0]+"/route", api.Expose{Ports: ports, Public: *public}, &e); err != nil {
-			return err
-		}
-		printExposed(e)
-		return nil
-
-	case "token":
-		if len(args) == 0 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		return tokenCmd(c, args[0], args[1:])
-
-	case "credential":
-		if len(args) == 0 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		return credentialCmd(c, args[0], args[1:])
-
-	case "unexpose":
-		pos := positional(fs, args)
-		if len(pos) < 1 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		q := url.Values{"port": pos[1:]}
-		return c.Do("DELETE", "/v1/boxes/"+pos[0]+"/route?"+q.Encode(), nil, nil)
-
-	case "reseed":
-		force := fs.Bool("force", false, "reseed even if the image is the same")
-		name := parse(fs, args, 1)[0]
-		return c.Do("POST", "/v1/boxes/"+name+"/reseed", api.Reseed{Force: *force}, nil)
-
-	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-	return nil
+type daemonOptions struct {
+	Domain     string
+	Group      string // of the API socket
+	ProxyGroup string // of the broker socket
+	Broker     string
 }
 
 // daemon owns the state directory: it serves the API on the unix socket,
 // and the proxy its routes and connections to boxes on the broker
 // socket (see proxy.ServeBroker).
-func daemon(socket string, args []string) error {
-	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	domain := fs.String("domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
-	group := fs.String("group", "", "let this group use the API socket, like the docker group (root only if empty)")
-	proxyGroup := fs.String("proxy-group", "", "let this group, the proxy's, use the broker socket (root only if empty)")
-	broker := fs.String("broker", proxy.DefaultBroker, "the broker socket")
-	parse(fs, args, 0)
-	if err := checkDomain(domain); err != nil {
+func daemon(socket string, o daemonOptions) error {
+	if err := checkDomain(&o.Domain); err != nil {
 		return err
 	}
 	setupLog()
@@ -375,7 +262,7 @@ func daemon(socket string, args []string) error {
 	if err != nil {
 		return err
 	}
-	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: *domain}
+	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain}
 	if err := table.Reload(); err != nil {
 		return err
 	}
@@ -389,12 +276,12 @@ func daemon(socket string, args []string) error {
 	}()
 	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
 
-	ln, err := listenUnix(socket, *group)
+	ln, err := listenUnix(socket, o.Group)
 	if err != nil {
 		return err
 	}
 	srv := &server.Server{
-		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: *domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
+		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
 		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
 	}
 	// Boxes get their files once they run, and again when they change.
@@ -413,11 +300,11 @@ func daemon(socket string, args []string) error {
 		}
 	}()
 
-	bl, err := listenUnix(*broker, *proxyGroup)
+	bl, err := listenUnix(o.Broker, o.ProxyGroup)
 	if err != nil {
 		return err
 	}
-	slog.Info("proxy broker listening", "socket", *broker)
+	slog.Info("proxy broker listening", "socket", o.Broker)
 	go func() {
 		log.Fatal(proxy.ServeBroker(bl.(*net.UnixListener), table, func(t proxy.Target) (net.Conn, error) {
 			return rn.Dial(t.Box, t.Addr)
@@ -431,26 +318,27 @@ func daemon(socket string, args []string) error {
 	return nil
 }
 
+type proxyOptions struct {
+	Domain  string
+	Email   string // for Let's Encrypt
+	LocalCA bool
+	CACert  string // a local CA of one's own
+	CAKey   string
+	Broker  string
+	State   string // certificates
+}
+
 // serveProxy is the proxy: :80 and :443 for the exposed hosts, which it
 // learns from the daemon, as it does connections to their boxes (see
 // proxy.ServeBroker). It needs nothing of the host but those ports, the
 // broker socket and its own state dir for certificates.
-func serveProxy(args []string) error {
-	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
-	domain := fs.String("domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
-	email := fs.String("acme-email", "", "contact address for Let's Encrypt")
-	localCA := fs.Bool("local-ca", false, "issue certificates from a local CA in <state>/ca, made on first start, instead of Let's Encrypt")
-	caCert := fs.String("ca-cert", "", "local CA certificate (PEM); with --ca-key, use this CA instead of making one")
-	caKey := fs.String("ca-key", "", "local CA private key (PEM)")
-	broker := fs.String("broker", proxy.DefaultBroker, "the daemon's broker socket")
-	state := fs.String("state", env("STATE_DIRECTORY", "/var/lib/cyac-proxy"), "where certificates are kept")
-	parse(fs, args, 0)
-	if err := checkDomain(domain); err != nil {
+func serveProxy(o proxyOptions) error {
+	if err := checkDomain(&o.Domain); err != nil {
 		return err
 	}
 	setupLog()
 
-	px := &proxy.Server{Domain: *domain, Broker: *broker}
+	px := &proxy.Server{Domain: o.Domain, Broker: o.Broker}
 	if err := px.Refresh(); err != nil {
 		slog.Warn("no routes from the daemon yet", "err", err)
 	}
@@ -467,16 +355,16 @@ func serveProxy(args []string) error {
 	// without one, is refused with unrecognized_name.
 	https := proxyServer(":443", px)
 	var http80 http.Handler
-	if *localCA || *caCert != "" || *caKey != "" {
+	if o.LocalCA || o.CACert != "" || o.CAKey != "" {
 		var ca *localca.CA
 		var err error
-		if *caCert != "" || *caKey != "" {
-			if *caCert == "" || *caKey == "" {
+		if o.CACert != "" || o.CAKey != "" {
+			if o.CACert == "" || o.CAKey == "" {
 				return errors.New("--ca-cert and --ca-key go together")
 			}
-			ca, err = localca.Load(*caCert, *caKey)
+			ca, err = localca.Load(o.CACert, o.CAKey)
 		} else {
-			ca, err = localca.LoadOrCreate(filepath.Join(*state, "ca"), *domain)
+			ca, err = localca.LoadOrCreate(filepath.Join(o.State, "ca"), o.Domain)
 		}
 		if err != nil {
 			return err
@@ -485,14 +373,14 @@ func serveProxy(args []string) error {
 		https.TLSConfig = &tls.Config{GetCertificate: ca.GetCertificate}
 		// :80 hands out the CA certificate on the root domain, for
 		// clients to trust, and redirects everything else to HTTPS.
-		http80 = caHandler(*domain, ca.PEM())
-		slog.Info("local CA", "sha256", ca.Fingerprint(), "url", "http://"+*domain+"/ca.crt")
+		http80 = caHandler(o.Domain, ca.PEM())
+		slog.Info("local CA", "sha256", ca.Fingerprint(), "url", "http://"+o.Domain+"/ca.crt")
 	} else {
 		m := &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
-			Email:      *email,
+			Email:      o.Email,
 			HostPolicy: px.HostPolicy,
-			Cache:      autocert.DirCache(filepath.Join(*state, "acme")),
+			Cache:      autocert.DirCache(filepath.Join(o.State, "acme")),
 		}
 		https.TLSConfig = m.TLSConfig()
 		// :80 answers ACME challenges and redirects everything else to HTTPS.
@@ -500,7 +388,7 @@ func serveProxy(args []string) error {
 	}
 	https.TLSConfig.GetCertificate = px.KnownNamesOnly(https.TLSConfig.GetCertificate)
 	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
-	slog.Info("proxy listening", "version", version, "domain", *domain, "http", ":80", "https", ":443", "broker", *broker)
+	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
 	return https.ListenAndServeTLS("", "")
 }
 
@@ -604,30 +492,6 @@ func listenUnix(path, group string) (net.Listener, error) {
 		return nil, err
 	}
 	return ln, os.Chmod(path, 0o660)
-}
-
-// parse handles flags before or after positional args and requires exactly n of them.
-func parse(fs *flag.FlagSet, args []string, n int) []string {
-	pos := positional(fs, args)
-	if len(pos) != n {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-	return pos
-}
-
-// positional parses args with flags anywhere and returns the rest.
-func positional(fs *flag.FlagSet, args []string) []string {
-	var pos []string
-	for {
-		fs.Parse(args)
-		if fs.NArg() == 0 {
-			break
-		}
-		pos = append(pos, fs.Arg(0))
-		args = fs.Args()[1:]
-	}
-	return pos
 }
 
 // printable drops control characters but newlines and tabs: an error

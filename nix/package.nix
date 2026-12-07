@@ -1,7 +1,9 @@
 {
   lib,
+  stdenv,
   buildGoModule,
   makeWrapper,
+  installShellFiles,
   iproute2,
   nftables,
   util-linux,
@@ -46,7 +48,7 @@ buildGoModule {
     ];
   };
   ldflags = [ "-X main.version=${version}" ];
-  vendorHash = "sha256-aO1lvyKFhoRMI9eSQcR3wQ99s7aEitIJvniWN6m2wz0=";
+  vendorHash = "sha256-TgmIZZCXFYBEHTD4ZYl7UdxM/hcadLylQqAML+OtpI4=";
   subPackages = [
     "cmd/cyac"
     "cmd/cyac-generator"
@@ -55,8 +57,18 @@ buildGoModule {
   # cyac-init runs in VMs and images, so it must be static.
   env.CGO_ENABLED = 0;
 
-  nativeBuildInputs = [ makeWrapper ];
-  postInstall = ''
+  nativeBuildInputs = [
+    makeWrapper
+    installShellFiles
+  ];
+  # Completion scripts ask `cyac __complete` for box, port, tenant, token
+  # and credential names when they run, so they need no rebuild.
+  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    installShellCompletion --cmd cyac \
+      --bash <($out/bin/cyac completion bash) \
+      --fish <($out/bin/cyac completion fish) \
+      --zsh <($out/bin/cyac completion zsh)
+  '' + ''
     mkdir -p $out/libexec/cyac
     mv $out/bin/cyac-init $out/libexec/cyac/
     wrapProgram $out/bin/cyac --prefix PATH : ${lib.makeBinPath runtimeTools} \

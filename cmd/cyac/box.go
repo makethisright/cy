@@ -1,0 +1,190 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/client"
+	"github.com/makethisright/cy/internal/conf"
+)
+
+// apiClient talks to the daemon on $CYAC_SOCKET.
+func apiClient() *client.Client {
+	return client.New(env("CYAC_SOCKET", api.DefaultSocket))
+}
+
+// boxCmds are the commands on boxes, and on their exposed ports.
+func boxCmds() []*cobra.Command {
+	ls := &cobra.Command{
+		Use:     "ls",
+		GroupID: "box",
+		Short:   "List boxes: network, address, state, image and exposed hosts",
+		Args:    cobra.NoArgs,
+		RunE:    func(*cobra.Command, []string) error { return listBoxes(apiClient()) },
+	}
+
+	start := &cobra.Command{
+		Use:               "start <box>",
+		GroupID:           "box",
+		Short:             "Start a box (systemctl start cybox@<box>)",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return apiClient().Do("POST", "/v1/boxes/"+args[0]+"/start", nil, nil)
+		},
+	}
+
+	stop := &cobra.Command{
+		Use:               "stop <box>",
+		GroupID:           "box",
+		Short:             "Stop a box",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return apiClient().Do("POST", "/v1/boxes/"+args[0]+"/stop", nil, nil)
+		},
+	}
+
+	var root bool
+	shell := &cobra.Command{
+		Use:               "shell <box> [<cmd>...]",
+		GroupID:           "box",
+		Short:             "Run a command in a box, with this terminal attached",
+		Long:              "Runs <cmd> in the box (default: bash -l), as the image's login user or, with --root, as root.",
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			command := args[1:]
+			if len(command) == 0 {
+				command = []string{"/bin/bash", "-l"}
+			}
+			return apiClient().Exec(args[0], command, root)
+		},
+	}
+	// Flags go before the box; the command's own are passed through as is.
+	shell.Flags().SetInterspersed(false)
+	shell.Flags().BoolVar(&root, "root", false, "run as root instead of the image's login user")
+
+	console := &cobra.Command{
+		Use:               "console <box>",
+		GroupID:           "box",
+		Short:             "Attach to a box's console; Ctrl-] or Enter ~ . detaches",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE:              func(_ *cobra.Command, args []string) error { return apiClient().Console(args[0]) },
+	}
+
+	var force bool
+	reseed := &cobra.Command{
+		Use:     "reseed <box>",
+		GroupID: "box",
+		Short:   "Seed a box's disk again from its Image=",
+		Long: `Seeds the box's disk again from its Image= if that now resolves to another
+image (a tag that moved), or always with --force; restarts it if it runs.`,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return apiClient().Do("POST", "/v1/boxes/"+args[0]+"/reseed", api.Reseed{Force: force}, nil)
+		},
+	}
+	reseed.Flags().BoolVar(&force, "force", false, "reseed even if the image is the same")
+
+	var public bool
+	expose := &cobra.Command{
+		Use:     "expose <box> [<pname>=<port>...]",
+		GroupID: "access",
+		Short:   "Serve a box's ports at https://<pname>.<box>.<root domain>",
+		Long: `Serves each <pname>=<port> at https://<pname>.<box>.<root domain>, along
+with the image's cyac.nullvoid.space/expose.<pname>=<port> labels; ports
+exposed before stay. A host takes any token that covers it; with --public,
+the ports given take none, without it they take one.`,
+		Args: cobra.MinimumNArgs(1),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+			if len(args) == 0 {
+				return completeBox(cmd, args, "")
+			}
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(_ *cobra.Command, args []string) error {
+			ports := map[string]int{}
+			for _, a := range args[1:] {
+				name, p, ok := strings.Cut(a, "=")
+				port, err := strconv.Atoi(p)
+				if !ok || err != nil {
+					return fmt.Errorf("bad port %q, want <pname>=<port>", a)
+				}
+				if _, dup := ports[name]; dup {
+					return fmt.Errorf("port %q named twice", name)
+				}
+				ports[name] = port
+			}
+			var e api.Exposed
+			if err := apiClient().Do("PUT", "/v1/boxes/"+args[0]+"/route", api.Expose{Ports: ports, Public: public}, &e); err != nil {
+				return err
+			}
+			printExposed(e)
+			return nil
+		},
+	}
+	expose.Flags().BoolVar(&public, "public", false, "the ports given take no token: anyone may use them")
+
+	unexpose := &cobra.Command{
+		Use:               "unexpose <box> [<pname>...]",
+		GroupID:           "access",
+		Short:             "Stop serving a box's ports (default: all)",
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completeBoxPorts,
+		RunE: func(_ *cobra.Command, args []string) error {
+			q := url.Values{"port": args[1:]}
+			return apiClient().Do("DELETE", "/v1/boxes/"+args[0]+"/route?"+q.Encode(), nil, nil)
+		},
+	}
+
+	return []*cobra.Command{ls, start, stop, shell, console, reseed, expose, unexpose}
+}
+
+func listBoxes(c *client.Client) error {
+	var boxes []api.Box
+	if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTE")
+	for _, b := range boxes {
+		// One line per route; the box's own columns only on the first.
+		routes := []string{""}
+		if r := b.Route; r != nil && len(r.Hosts) > 0 {
+			routes = nil
+			for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
+				route := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
+				if slices.Contains(r.Public, h) {
+					route += " (public)"
+				}
+				routes = append(routes, route)
+			}
+		}
+		box := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image)
+		for _, route := range routes {
+			fmt.Fprintf(w, "%s\t%s\n", box, route)
+			box = "\t\t\t\t"
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, b := range boxes {
+		if b.State.Error != "" {
+			fmt.Printf("\n%s: %s\n", b.Name, printable(b.State.Error))
+		}
+	}
+	return nil
+}
