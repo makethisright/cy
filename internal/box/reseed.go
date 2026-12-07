@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/crane"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	"github.com/makethisright/cy/internal/api"
@@ -65,9 +67,10 @@ func (s Store) Recover(name string) error {
 }
 
 // ResolveID returns the ID of the image ref names now, as Seed would
-// record it in Box.ImageID, without unpacking it.
-func ResolveID(ref string) (string, error) {
-	img, err := pull(ref)
+// record it in Box.ImageID, without unpacking it. ctx bounds the
+// registry requests.
+func ResolveID(ctx context.Context, ref string) (string, error) {
+	img, err := pull(ref, crane.WithContext(ctx))
 	if err != nil {
 		return "", fmt.Errorf("pull %s: %w", ref, err)
 	}

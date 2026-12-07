@@ -112,10 +112,16 @@ except its volumes (below). The
 new disk is made as `<name>.new` and swapped in by `zfs rename`, so the
 old one is untouched until then and stays as `<name>.prev` (and its
 defaults as `disks/<name>.prev.json`) until the next reseed. Dropping
-`Image=`, or leaving it as it is, keeps the disk. A tag that moved in its
-registry is the same `Image=`, so starts never need the registry;
-`cyac reseed <name>` follows it, reseeding if the tag now resolves to
-another image (`--force`: always), and restarts the box if it runs. To
+`Image=`, or leaving it as it is, keeps the disk.
+
+A tag that moved in its registry is followed on start: the box asks the
+registry what `Image=` resolves to, for at most 5 seconds, and reseeds if
+that is another image than its disk came from. If the registry can't be
+reached in time, or the reseed fails, the box starts on the disk it has,
+and the log says why. `cyac reseed <name>` does the same without the
+time limit, and fails if the registry can't be reached; it reseeds if
+the tag now resolves to another image (`--force`: always), and restarts
+the box if it runs. To
 never reseed, set `Root=keep` on the box, or label the image
 `cyac.nullvoid.space/root=keep`; `Root=replace` overrides the label, and
 `cyac reseed` overrides both. Services reseed the same way.
