@@ -71,7 +71,10 @@ CYAC_RUNTIME=cloud-hypervisor, runc or runsc forces a runtime.`,
 		SilenceErrors: true,
 		// Arguments and flags are checked before this runs: past it, an
 		// error is the command's own, not a reason to print its usage.
-		PersistentPreRun: func(cmd *cobra.Command, _ []string) { cmd.SilenceUsage = true },
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			cmd.SilenceUsage = true
+			return checkContext(cmd)
+		},
 	}
 	root.AddGroup(
 		&cobra.Group{ID: "box", Title: "Boxes:"},
@@ -79,6 +82,7 @@ CYAC_RUNTIME=cloud-hypervisor, runc or runsc forces a runtime.`,
 		&cobra.Group{ID: "host", Title: "Run by the host's units:"},
 	)
 	root.AddCommand(boxCmds()...)
+	root.AddCommand(contextCmd())
 	root.AddCommand(tokenCmd(), credentialCmd())
 	root.AddCommand(hostCmds()...)
 	root.AddCommand(&cobra.Command{

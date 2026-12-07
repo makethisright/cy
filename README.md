@@ -70,6 +70,12 @@ only answers for that network, whose members are all of one tenant, so
 host-wide pools, so all tenants together have the 254 networks.
 Files at the top of the conf dir belong to no tenant and are not loaded.
 
+The CLI works in one tenant, its context, like `kubectl`'s namespace:
+`$CYAC_TENANT`, else the one `cyac context <tenant>` saved in
+`~/.config/cyac/tenant`, else `default`. A box name without a tenant is
+in the context: with context `acme`, `cyac shell web` is `web.acme`, and
+the default tenant's `web` is `web.default`. `cyac context` shows it.
+
 Each unit runs `cyac run start|stop <kind> <name>`. That renders the
 object into a plan, a list of `ip` and `nft` commands to bring it up and
 another to take it down, and runs it. The down steps are recorded in

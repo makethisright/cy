@@ -30,15 +30,15 @@ func boxes() []api.Box {
 	return bs
 }
 
-// completeBox completes the first argument with box names, each with
-// its state.
+// completeBox completes the first argument with box names, as the
+// context names them (see shortName), each with its state.
 func completeBox(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	var out []string
 	for _, b := range boxes() {
-		out = append(out, cobra.CompletionWithDesc(b.Name, describe(b.State)))
+		out = append(out, cobra.CompletionWithDesc(shortName(b.Name), describe(b.State)))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
@@ -51,7 +51,7 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 	}
 	var out []string
 	for _, b := range boxes() {
-		if b.Name != args[0] || b.Route == nil {
+		if b.Name != boxName(args[0]) || b.Route == nil {
 			continue
 		}
 		// A host is <pname>.<box>.<root domain>.

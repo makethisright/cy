@@ -31,7 +31,7 @@ cyac.nullvoid.space/credential.<cname> gets credential <cname> at
 	ls := &cobra.Command{
 		Use:   "ls [--tenant <tenant> | <box>]",
 		Short: "List the credentials boxes can ask for, or those one box's image asks for",
-		Long: `Without a box, lists the credentials of the tenant (default: default) and
+		Long: `Without a box, lists the credentials of the tenant (default: the context's) and
 its boxes, without their contents. With one, lists the credentials the
 box's image asks for, whose it gets (box, tenant, or unset) and what the
 image says about each.`,
@@ -45,10 +45,14 @@ image says about each.`,
 		RunE: func(_ *cobra.Command, args []string) error {
 			c := apiClient()
 			if len(args) == 1 {
-				return credentialSlots(c, args[0])
+				return credentialSlots(c, boxName(args[0]))
+			}
+			t := tenant
+			if t == "" {
+				t, _, _ = currentTenant()
 			}
 			var creds []api.Credential
-			if err := c.Do("GET", "/v1/credentials?"+url.Values{"tenant": {tenant}}.Encode(), nil, &creds); err != nil {
+			if err := c.Do("GET", "/v1/credentials?"+url.Values{"tenant": {t}}.Encode(), nil, &creds); err != nil {
 				return err
 			}
 			for _, cr := range creds {
@@ -166,5 +170,5 @@ func credentialArgs(tenant string, args []string) (box string, rest []string) {
 	if tenant != "" || len(args) == 0 {
 		return "", args
 	}
-	return args[0], args[1:]
+	return boxName(args[0]), args[1:]
 }
