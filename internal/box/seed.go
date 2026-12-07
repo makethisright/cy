@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -105,10 +106,11 @@ func (s Store) Seed(b *Box, sizeBytes int64, progress func(string)) error {
 
 // seed makes vol, a new disk for b, as Seed describes.
 func (s Store) seed(b *Box, vol string, sizeBytes int64, progress func(string)) error {
-	progress("resolving " + b.Image)
-	img, err := pull(b.Image)
+	ref := cmp.Or(b.Pinned, b.Image)
+	progress("resolving " + ref)
+	img, err := pull(ref)
 	if err != nil {
-		return fmt.Errorf("pull %s: %w", b.Image, err)
+		return fmt.Errorf("pull %s: %w", ref, err)
 	}
 	id, err := img.ConfigName()
 	if err != nil {
@@ -241,12 +243,14 @@ func unpack(img v1.Image, tmp, vol string, size int64, progress func(string)) (D
 
 // pull fetches ref from its registry, or, if ref is an absolute path,
 // reads it from that file: an uncompressed `docker save` tarball, such as
-// the flake's dockerTools images with compressor = "none".
-func pull(ref string) (v1.Image, error) {
+// the flake's dockerTools images with compressor = "none". opts go to
+// the registry, not the file.
+func pull(ref string, opts ...crane.Option) (v1.Image, error) {
 	if filepath.IsAbs(ref) {
 		return crane.Load(ref)
 	}
-	return crane.Pull(ref, crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
+	opts = append(opts, crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
+	return crane.Pull(ref, opts...)
 }
 
 // prepare picks the image's mode and readies the tree for any workload:

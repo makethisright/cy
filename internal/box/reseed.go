@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -13,7 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/crane"
+	"github.com/google/go-containerregistry/pkg/name"
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/sh"
@@ -47,8 +49,18 @@ func (s Store) Reseed(b *Box, sizeBytes int64, progress func(string)) error {
 		return err
 	}
 	progress("replaced " + s.volume(b.Name) + "; the old disk is " + s.volume(prev) + " until the next reseed")
-	return rename(s.volume(next), s.volume(b.Name))
+	if err := sh.Run("zfs", "rename", s.volume(next), s.volume(b.Name)); err != nil {
+		return err
+	}
+	if err := waitDevice(s.volume(b.Name)); err != nil {
+		return fmt.Errorf("%w: %w", ErrReplaced, err)
+	}
+	return nil
 }
+
+// ErrReplaced is in a Reseed error that came after the new disk took the
+// box's name: the old disk is <name>.prev, and Recover leaves it there.
+var ErrReplaced = errors.New("the disk was already replaced")
 
 // Recover cleans up after a reseed of name that died: it destroys a
 // <name>.new, and if the disk was already renamed to <name>.prev but the
@@ -65,17 +77,30 @@ func (s Store) Recover(name string) error {
 }
 
 // ResolveID returns the ID of the image ref names now, as Seed would
-// record it in Box.ImageID, without unpacking it.
-func ResolveID(ref string) (string, error) {
-	img, err := pull(ref)
+// record it in Box.ImageID, without unpacking it, and ref pinned to that
+// image's manifest digest, for Box.Pinned (a file ref stays as it is).
+// ctx bounds the registry requests.
+func ResolveID(ctx context.Context, ref string) (id, pinned string, err error) {
+	img, err := pull(ref, crane.WithContext(ctx))
 	if err != nil {
-		return "", fmt.Errorf("pull %s: %w", ref, err)
+		return "", "", fmt.Errorf("pull %s: %w", ref, err)
 	}
-	var id v1.Hash
-	if id, err = img.ConfigName(); err != nil {
-		return "", err
+	cfg, err := img.ConfigName()
+	if err != nil {
+		return "", "", err
 	}
-	return id.String(), nil
+	if filepath.IsAbs(ref) {
+		return cfg.String(), ref, nil
+	}
+	r, err := name.ParseReference(ref)
+	if err != nil {
+		return "", "", err
+	}
+	digest, err := img.Digest()
+	if err != nil {
+		return "", "", err
+	}
+	return cfg.String(), r.Context().Digest(digest.String()).String(), nil
 }
 
 // carry mounts disk from read-only and disk to, and copies what
