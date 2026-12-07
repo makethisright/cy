@@ -74,7 +74,11 @@ const usage = `usage: cyac <command> [args]
   token expire <id> [<in>]      stop a token working now, or in <in>; it stays
                                 listed until removed
   token rm <id>
-  credential ls                 credentials boxes can ask for, without contents
+  credential ls [--tenant <t>]  credentials boxes can ask for, without contents:
+                                the tenant's (default: default) and its boxes'
+  credential ls <box>           the credentials the box's image asks for, whose
+                                it gets (box, tenant, or unset) and what the
+                                image says about each
   credential set (--tenant <t> | <box>) <cname> [<file>]
                                 store <file> (default: stdin) as credential <cname>
                                 for every box of the tenant, or one box (over the

@@ -127,17 +127,28 @@ func (s Store) List(tenant string) ([]Info, error) {
 // For returns box's credential name: its own if it has one, else its
 // tenant's. ok is false if neither has it.
 func (s Store) For(tenant, box, name string) (data []byte, ok bool, err error) {
+	sc, ok, err := s.Which(tenant, box, name)
+	if !ok {
+		return nil, false, err
+	}
+	data, err = os.ReadFile(s.path(sc, name))
+	return data, err == nil, err
+}
+
+// Which returns whose credential name box gets: its own if it has one,
+// else its tenant's. ok is false if neither has it.
+func (s Store) Which(tenant, box, name string) (sc Scope, ok bool, err error) {
 	if !ValidName(name) {
-		return nil, false, fmt.Errorf("invalid credential name %q", name)
+		return Scope{}, false, fmt.Errorf("invalid credential name %q", name)
 	}
 	for _, sc := range []Scope{{tenant, box}, {Tenant: tenant}} {
-		data, err := os.ReadFile(s.path(sc, name))
+		_, err := os.Stat(s.path(sc, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		return data, err == nil, err
+		return sc, err == nil, err
 	}
-	return nil, false, nil
+	return Scope{}, false, nil
 }
 
 func (sc Scope) String() string {

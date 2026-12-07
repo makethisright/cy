@@ -2,6 +2,7 @@ package box
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,7 +101,7 @@ func TestExposes(t *testing.T) {
 }
 
 func TestCredentials(t *testing.T) {
-	got, err := credentials(map[string]string{
+	got, about, err := credentials(map[string]string{
 		"cyac.nullvoid.space/credential.tailscale-authkey":   "joins the tailnet",
 		"cyac.nullvoid.space/credential.ssh-authorized-keys": "",
 		"cyac.nullvoid.space/expose.pi":                      "8787",
@@ -108,8 +109,11 @@ func TestCredentials(t *testing.T) {
 	if want := []string{"ssh-authorized-keys", "tailscale-authkey"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %q, %v; want %q", got, err, want)
 	}
+	if want := map[string]string{"tailscale-authkey": "joins the tailnet"}; !maps.Equal(about, want) {
+		t.Errorf("about %q, want %q", about, want)
+	}
 	for _, name := range []string{"", "..", "a/b"} {
-		if _, err := credentials(map[string]string{"cyac.nullvoid.space/credential." + name: ""}); err == nil {
+		if _, _, err := credentials(map[string]string{"cyac.nullvoid.space/credential." + name: ""}); err == nil {
 			t.Errorf("took credential name %q", name)
 		}
 	}

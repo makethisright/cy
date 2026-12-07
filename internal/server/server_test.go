@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/box"
 	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/token"
@@ -228,5 +230,37 @@ func TestExposeMerge(t *testing.T) {
 	}
 	if _, ok := route()["a"]; ok {
 		t.Error("route outlived its last port")
+	}
+}
+
+// A box lists the credentials its image asks for, and whose it gets.
+func TestCredentialSlots(t *testing.T) {
+	s := testServer(t)
+	s.Credentials = credential.Store{Dir: t.TempDir()}
+	h := s.Handler()
+	var slots []api.CredentialSlot
+	if code := call(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots); code == 200 {
+		t.Error("listed the slots of a box that was never seeded")
+	}
+	img := box.Box{Name: "a", Defaults: box.Defaults{
+		Credentials:     []string{"key", "ssh", "token"},
+		CredentialAbout: map[string]string{"token": "joins the tailnet"},
+	}}
+	data, _ := json.Marshal(img)
+	os.MkdirAll(filepath.Join(s.Run.State, "disks"), 0o755)
+	if err := os.WriteFile(filepath.Join(s.Run.State, "disks", "a.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.Credentials.Set(credential.Scope{Tenant: "default"}, "key", []byte("all"))
+	s.Credentials.Set(credential.Scope{Tenant: "default", Box: "a"}, "ssh", []byte("a"))
+	if code := call(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots); code != 200 {
+		t.Fatalf("code %d", code)
+	}
+	want := []api.CredentialSlot{{Name: "key", From: "tenant"}, {Name: "ssh", From: "box"}, {Name: "token", About: "joins the tailnet"}}
+	if !slices.Equal(slots, want) {
+		t.Errorf("got %+v, want %+v", slots, want)
+	}
+	if code := call(t, h, "GET", "/v1/boxes/nope/credentials", nil, nil); code == 200 {
+		t.Error("listed a box that doesn't exist")
 	}
 }

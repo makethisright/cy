@@ -19,6 +19,11 @@ func TestStore(t *testing.T) {
 			t.Errorf("box %s: got %q, %v, %v; want %q", b, got, ok, err, want)
 		}
 	}
+	for b, want := range map[string]Scope{"dev": box, "other": tenant} {
+		if got, ok, err := s.Which("default", b, "key"); err != nil || !ok || got != want {
+			t.Errorf("box %s: from %v, %v, %v; want %v", b, got, ok, err, want)
+		}
+	}
 	if _, ok, err := s.For("default", "dev", "missing"); ok || err != nil {
 		t.Errorf("missing: %v, %v", ok, err)
 	}

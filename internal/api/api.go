@@ -195,6 +195,16 @@ type Credential struct {
 	Modified time.Time `json:"modified"`
 }
 
+// CredentialSlot is a credential a box's image asks for (GET
+// /v1/boxes/{name}/credentials): About is what the image's label says
+// about it, and From whose credential of that name the box gets, "box"
+// or "tenant", or "" if none.
+type CredentialSlot struct {
+	Name  string `json:"name"`
+	About string `json:"about,omitempty"`
+	From  string `json:"from,omitempty"`
+}
+
 // SetCredential stores credential {name} (PUT /v1/credentials/{name}): for
 // Box, or for every box of Tenant. A Box needs no Tenant. DELETE with
 // ?box= or ?tenant= removes it.

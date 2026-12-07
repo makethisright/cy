@@ -47,21 +47,27 @@ const credentialLabel = "cyac.nullvoid.space/credential."
 const rootLabel = "cyac.nullvoid.space/root"
 
 // credentials reads the credentials an image asks for from its labels,
-// sorted.
-func credentials(labels map[string]string) ([]string, error) {
-	var names []string
-	for label := range labels {
+// sorted, and what each label says about its credential, where it says
+// anything.
+func credentials(labels map[string]string) (names []string, about map[string]string, err error) {
+	for label, v := range labels {
 		name, ok := strings.CutPrefix(label, credentialLabel)
 		if !ok {
 			continue
 		}
 		if !credential.ValidName(name) {
-			return nil, fmt.Errorf("label %s: %q is not a credential name", label, name)
+			return nil, nil, fmt.Errorf("label %s: %q is not a credential name", label, name)
 		}
 		names = append(names, name)
+		if v != "" {
+			if about == nil {
+				about = map[string]string{}
+			}
+			about[name] = v
+		}
 	}
 	slices.Sort(names)
-	return names, nil
+	return names, about, nil
 }
 
 // exposes reads the default exposes from an image's labels, by name.
@@ -165,7 +171,7 @@ func unpack(img v1.Image, tmp, vol string, size int64, progress func(string)) (D
 	if d.Expose, err = exposes(cfg.Config.Labels); err != nil {
 		return d, err
 	}
-	if d.Credentials, err = credentials(cfg.Config.Labels); err != nil {
+	if d.Credentials, d.CredentialAbout, err = credentials(cfg.Config.Labels); err != nil {
 		return d, err
 	}
 	if d.Volumes, d.KeepRoot, err = imageVolumes(cfg); err != nil {
