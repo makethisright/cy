@@ -16,10 +16,14 @@ func TestBoxName(t *testing.T) {
 		{"acme", "web.acme", "web.acme", "web"},
 		{"acme", "web.default", "web", "web.default"},
 		{"acme", "web.other", "web.other", "web.other"},
+		{"acme", ".default", ".default", ".default"},
 	} {
 		t.Setenv("CYAC_TENANT", tc.tenant)
 		if got := boxName(tc.arg); got != tc.full {
 			t.Errorf("in %q: boxName(%q) = %q, want %q", tc.tenant, tc.arg, got, tc.full)
+		}
+		if tc.full == tc.arg && tc.arg[0] == '.' {
+			continue // no box name, passed on for the daemon to refuse
 		}
 		if got := shortName(tc.full); got != tc.short {
 			t.Errorf("in %q: shortName(%q) = %q, want %q", tc.tenant, tc.full, got, tc.short)
@@ -31,8 +35,8 @@ func TestContext(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("CYAC_TENANT", "")
-	if got, from := currentTenant(); got != "default" || from != "" {
-		t.Fatalf("unset: got %q from %q", got, from)
+	if got, from, err := currentTenant(); err != nil || got != "default" || from != "" {
+		t.Fatalf("unset: got %q from %q, %v", got, from, err)
 	}
 	cmd := contextCmd()
 	cmd.SetArgs([]string{"acme"})
@@ -40,12 +44,30 @@ func TestContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := filepath.Join(dir, "cyac", "tenant")
-	if got, from := currentTenant(); got != "acme" || from != f {
-		t.Fatalf("saved: got %q from %q", got, from)
+	if got, from, err := currentTenant(); err != nil || got != "acme" || from != f {
+		t.Fatalf("saved: got %q from %q, %v", got, from, err)
 	}
 	t.Setenv("CYAC_TENANT", "other")
-	if got, _ := currentTenant(); got != "other" {
-		t.Fatalf("$CYAC_TENANT: got %q", got)
+	if got, _, err := currentTenant(); err != nil || got != "other" {
+		t.Fatalf("$CYAC_TENANT: got %q, %v", got, err)
+	}
+	t.Setenv("CYAC_TENANT", "web/route?x")
+	if _, _, err := currentTenant(); err == nil {
+		t.Fatal("took a bad $CYAC_TENANT")
+	}
+	if got := boxName("web"); got != "web" {
+		t.Fatalf("bad context: boxName(web) = %q, want it as given", got)
+	}
+	t.Setenv("CYAC_TENANT", "")
+	if err := os.WriteFile(f, []byte("Bad Tenant\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := currentTenant(); err == nil {
+		t.Fatal("took a bad saved tenant")
+	}
+	cmd.SetArgs([]string{"acme"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
 	}
 	cmd.SetArgs([]string{"Not.A.Tenant"})
 	if cmd.Execute() == nil {

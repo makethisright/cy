@@ -39,7 +39,7 @@ func boxCmds() []*cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
-			return apiClient().Do("POST", "/v1/boxes/"+boxName(args[0])+"/start", nil, nil)
+			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/start", nil, nil)
 		},
 	}
 
@@ -50,7 +50,7 @@ func boxCmds() []*cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
-			return apiClient().Do("POST", "/v1/boxes/"+boxName(args[0])+"/stop", nil, nil)
+			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/stop", nil, nil)
 		},
 	}
 
@@ -93,7 +93,7 @@ image (a tag that moved), or always with --force; restarts it if it runs.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
-			return apiClient().Do("POST", "/v1/boxes/"+boxName(args[0])+"/reseed", api.Reseed{Force: force}, nil)
+			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/reseed", api.Reseed{Force: force}, nil)
 		},
 	}
 	reseed.Flags().BoolVar(&force, "force", false, "reseed even if the image is the same")
@@ -128,7 +128,7 @@ the ports given take none, without it they take one.`,
 				ports[name] = port
 			}
 			var e api.Exposed
-			if err := apiClient().Do("PUT", "/v1/boxes/"+boxName(args[0])+"/route", api.Expose{Ports: ports, Public: public}, &e); err != nil {
+			if err := apiClient().Do("PUT", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route", api.Expose{Ports: ports, Public: public}, &e); err != nil {
 				return err
 			}
 			printExposed(e)
@@ -145,7 +145,7 @@ the ports given take none, without it they take one.`,
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
 			q := url.Values{"port": args[1:]}
-			return apiClient().Do("DELETE", "/v1/boxes/"+boxName(args[0])+"/route?"+q.Encode(), nil, nil)
+			return apiClient().Do("DELETE", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route?"+q.Encode(), nil, nil)
 		},
 	}
 

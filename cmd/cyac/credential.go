@@ -49,7 +49,7 @@ image says about each.`,
 			}
 			t := tenant
 			if t == "" {
-				t, _ = currentTenant()
+				t, _, _ = currentTenant()
 			}
 			var creds []api.Credential
 			if err := c.Do("GET", "/v1/credentials?"+url.Values{"tenant": {t}}.Encode(), nil, &creds); err != nil {
