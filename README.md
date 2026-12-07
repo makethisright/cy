@@ -67,7 +67,7 @@ The full set of keys:
 | Kind | Section | Keys |
 |---|---|---|
 | cybox, cyservice | `[Box]`, `[Service]` | `Image=` (required until it has a disk; a change reseeds it), `Root=keep` or `replace` (reseed when `Image=` changes; default: what the image's `cyac.nullvoid.space/root` label says, else replace), `Exec=` (replaces the image's `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (default 1), `Memory=` (default 1G), `DiskSize=` (default 10G), `Runtime=` (box: default `cloud-hypervisor`; service: default `runsc`, or `runc`) |
-| cybox | `[Box]` | `Network=`, `Autostart=`, `Volume=/path` (repeatable; kept on the data disk, on top of the image's `VOLUME`s), `DataSize=` (default 10G, shared by all volumes) |
+| cybox | `[Box]` | `Network=`, `Autostart=`, `Volume=/path` (repeatable; kept on the data disk, on top of the image's `VOLUME`s), `DataSize=` (default: the box's `DiskSize=`; shared by all volumes) |
 | cyservice | `[Service]` | `Gateway=`, `Port=` (required), `Secret=NAME:/abs/path` (repeatable) |
 | cynetwork | `[Network]` | `Attach=gateway:<name>`, `Attach=service:<name>` (up to 7) |
 | cygateway | `[Gateway]` | `Kind=direct` or `wireguard`, `DNS=`, and `Uplink=<host interface>` (direct) or `Config=<wg-quick file>` (wireguard) |
@@ -122,8 +122,9 @@ never reseed, set `Root=keep` on the box, or label the image
 
 **Volumes outlive reseeds.** A box's volumes are its image's `VOLUME`s
 plus its `Volume=`s. They live on a second zvol, `$CYAC_ZFS/boxes/<name>.data`
-(an ext4 of `DataSize=`, made when the box first has a volume, and grown
-by the host while the box is stopped when `DataSize=` rises), as one
+(an ext4 of `DataSize=`, or of `DiskSize=` if that is unset, made when
+the box first has a volume, and grown by the host before the box starts
+when that size rises; it never shrinks), as one
 directory each, named like systemd names a path's mount unit
 (`/var/lib/docker` is `var-lib-docker`), bind-mounted at its path: by
 cyac-init from `/dev/vdb` in a VM, by the host under runc. All volumes
@@ -142,8 +143,9 @@ and its directory from the data disk. A volume can be any absolute path
 but `/`; one over `/etc` hides the network config cyac writes there on
 every start, which is the box's own problem. Services have no volumes.
 
-Raising `DiskSize=` grows the
-zvol on the next start (it never shrinks); a VM grows its own filesystem
+Raising `DiskSize=` grows the root
+zvol on the next start, and the data disk with it unless `DataSize=` is set
+(neither ever shrinks); a VM grows its own filesystem
 (exeuntu's `x-systemd.growfs`, or `resize2fs /dev/vda`), and under runc the
 host runs an online `resize2fs`.
 

@@ -155,7 +155,7 @@ type Box struct {
 	// Volumes are paths kept on the box's data disk, on top of its
 	// image's VOLUMEs: they outlive a reseed (Volume=, repeatable).
 	Volumes   []string
-	DataMB    int // the data disk's size, shared by every volume (DataSize=)
+	DataMB    int // the data disk's size, shared by every volume (DataSize=; default DiskSize=)
 	Network   string
 	Address   netip.Addr // in its network, leased (see FirstMember)
 	Autostart bool       // started with cyac.target
