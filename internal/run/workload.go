@@ -26,7 +26,6 @@ const (
 	defaultCPUs     = 1
 	defaultMemoryMB = 1024
 	defaultDiskMB   = 10 << 10
-	defaultDataMB   = 10 << 10
 )
 
 // vmRuntime is what a box runs under unless its file (Runtime=) or
@@ -55,11 +54,13 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	}
 	st := r.store(conf.KindBox)
 	st.Op = sup.op
-	img, err := image(st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
+	diskMB := cmp.Or(b.Workload.DiskMB, defaultDiskMB)
+	img, err := image(st, b.Name, b.Workload, diskMB, true)
 	if err != nil {
 		return err
 	}
-	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, defaultDataMB))<<20, func(line string) { log.Print(line) })
+	// The data disk follows DiskSize= unless DataSize= sets its own.
+	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, diskMB))<<20, func(line string) { log.Print(line) })
 	if changed {
 		err = errors.Join(err, saveImage(imagePath(st, b.Name), img))
 	}
