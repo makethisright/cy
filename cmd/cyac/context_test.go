@@ -77,3 +77,31 @@ func TestContext(t *testing.T) {
 		t.Fatalf("file holds %q", b)
 	}
 }
+
+// The host's units run without $HOME, and some with a broken context in
+// the environment; neither may stop them.
+func TestContextHostCommands(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("CYAC_TENANT", "")
+	if got, _, err := currentTenant(); err != nil || got != "default" {
+		t.Fatalf("no home: got %q, %v", got, err)
+	}
+	root := rootCmd()
+	t.Setenv("CYAC_TENANT", "Bad Tenant")
+	for _, args := range [][]string{{"daemon"}, {"proxy"}, {"run", "start", "box", "web"}, {"dns", "gw"}, {"agent-exec", "s", "c"}} {
+		cmd, _, err := root.Find(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkContext(cmd); err != nil {
+			t.Errorf("cyac %v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"ls"}, {"token", "ls"}} {
+		cmd, _, _ := root.Find(args)
+		if checkContext(cmd) == nil {
+			t.Errorf("cyac %v ran with a bad context", args)
+		}
+	}
+}

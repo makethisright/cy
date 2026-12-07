@@ -29,12 +29,13 @@ func contextFile() (string, error) {
 // currentTenant is the context's tenant and where it comes from. A
 // context that can't be read, or doesn't name a tenant, is an error
 // rather than default: bare names would then reach the default tenant's
-// boxes. checkContext reports it before a command runs.
+// boxes. checkContext reports it before a command runs. Without a home
+// (as under systemd) there is no saved context: default.
 func currentTenant() (tenant, from string, err error) {
 	tenant, from = os.Getenv("CYAC_TENANT"), "$CYAC_TENANT"
 	if tenant == "" {
 		if from, err = contextFile(); err != nil {
-			return "", "", err
+			return conf.DefaultTenant, "", nil
 		}
 		b, err := os.ReadFile(from)
 		if errors.Is(err, os.ErrNotExist) {
@@ -51,10 +52,15 @@ func currentTenant() (tenant, from string, err error) {
 	return tenant, from, nil
 }
 
-// checkContext fails a command whose context is broken.
+// checkContext fails a command whose context is broken. The commands
+// the host's units run take full names and never look at a context.
 func checkContext(cmd *cobra.Command) error {
-	if cmd.Name() == "context" {
-		return nil // which mends it
+	top := cmd
+	for top.HasParent() && top.Parent().HasParent() {
+		top = top.Parent()
+	}
+	if top.GroupID == "host" || top.Hidden || cmd.Name() == "context" {
+		return nil // context mends it
 	}
 	_, _, err := currentTenant()
 	return err
