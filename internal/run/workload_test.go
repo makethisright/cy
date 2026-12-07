@@ -135,6 +135,36 @@ func TestBox(t *testing.T) {
 	}
 }
 
+// A box's data disk is sized by DataSize=, or else by DiskSize=, or else
+// by the default.
+func TestBoxDataSize(t *testing.T) {
+	for _, tc := range []struct{ keys, want string }{
+		{"", "10737418240"},
+		{"DiskSize=20G\n", "21474836480"},
+		{"DiskSize=20G\nDataSize=30G\n", "32212254720"},
+	} {
+		r, _ := runner(t, map[string]string{
+			"lab.cynetwork": sealed,
+			"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
+		})
+		vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
+		r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", []driver.Runtime{vm}
+		zfs := fakeZFS(t, true)
+		// The ext4 already fills the zvol, so only the zvol grows.
+		dumpe2fs := "#!/bin/sh\necho 'Block count: 1099511627776'\necho 'Block size: 4096'\n"
+		if err := os.WriteFile(filepath.Join(filepath.Dir(zfs), "dumpe2fs"), []byte(dumpe2fs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		seeded(t, r.State, "a", `{"name":"a","init":["/sbin/init"],"kept_volumes":["/home"]}`)
+		if err := r.Start(context.Background(), "cybox", "a"); err != nil {
+			t.Fatal(err)
+		}
+		if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize="+tc.want+" tank/cyac/boxes/a.data\n") {
+			t.Errorf("%q: data disk not grown to %s: %s", tc.keys, tc.want, calls)
+		}
+	}
+}
+
 // A box without Image= starts from the disk it has, and can't start
 // without one.
 func TestBoxNoImage(t *testing.T) {
