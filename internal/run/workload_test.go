@@ -287,15 +287,31 @@ func TestReseedWhy(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(st.Dir, "disks"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// img:1 has moved on to sha256:new; img:offline can't be resolved.
+	resolveID = func(_ context.Context, ref string) (string, string, error) {
+		if ref == "img:offline" {
+			return "", "", errors.New("offline")
+		}
+		return "sha256:new", ref + "@sha256:pinned", nil
+	}
+	t.Cleanup(func() { resolveID = box.ResolveID })
 	old := &box.Box{Name: "a", Image: "img:1"}
 	kept := &box.Box{Name: "a", Image: "img:1", Defaults: box.Defaults{KeepRoot: true}}
+	seeded := &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:old"}
+	current := &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:new"}
+	offline := &box.Box{Name: "a", Image: "img:offline", ImageID: "sha256:old"}
 	for _, tc := range []struct {
 		name   string
 		w      conf.Workload
 		b      *box.Box
 		reseed bool
 	}{
-		{"same image", conf.Workload{Image: "img:1"}, old, false},
+		{"same image, no ID", conf.Workload{Image: "img:1"}, old, false},
+		{"tag moved", conf.Workload{Image: "img:1"}, seeded, true},
+		{"tag still there", conf.Workload{Image: "img:1"}, current, false},
+		{"registry unreachable", conf.Workload{Image: "img:offline"}, offline, false},
+		{"tag moved, Root=keep", conf.Workload{Image: "img:1", Root: "keep"}, seeded, false},
+		{"tag moved, volumes not filled yet", conf.Workload{Image: "img:1"}, &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: "a.prev"}, false},
 		{"no image", conf.Workload{}, old, false},
 		{"unknown seed image", conf.Workload{Image: "img:2"}, &box.Box{Name: "a"}, false},
 		{"changed", conf.Workload{Image: "img:2"}, old, true},
@@ -303,16 +319,20 @@ func TestReseedWhy(t *testing.T) {
 		{"label keeps", conf.Workload{Image: "img:2"}, kept, false},
 		{"Root=replace over label", conf.Workload{Image: "img:2", Root: "replace"}, kept, true},
 	} {
-		why, err := reseedWhy(st, "a", tc.w, tc.b)
-		if err != nil || (why != "") != tc.reseed {
-			t.Errorf("%s: got %q, %v, want reseed %v", tc.name, why, err, tc.reseed)
+		why, pinned, err := reseedWhy(context.Background(), st, "a", tc.w, tc.b)
+		wantPin := ""
+		if tc.reseed && tc.w.Image == tc.b.Image {
+			wantPin = tc.w.Image + "@sha256:pinned"
+		}
+		if err != nil || (why != "") != tc.reseed || pinned != wantPin {
+			t.Errorf("%s: got %q, %q, %v, want reseed %v, pinned %q", tc.name, why, pinned, err, tc.reseed, wantPin)
 		}
 	}
 	// cyac reseed --force overrides keep, even for the same image.
 	if err := os.WriteFile(reseedPath(st, "a"), []byte("force"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if why, err := reseedWhy(st, "a", conf.Workload{Image: "img:1", Root: "keep"}, kept); err != nil || why == "" {
+	if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1", Root: "keep"}, kept); err != nil || why == "" {
 		t.Errorf("forced: got %q, %v", why, err)
 	}
 }

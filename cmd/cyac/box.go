@@ -14,6 +14,7 @@ import (
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/client"
+	"github.com/makethisright/cy/internal/conf"
 )
 
 // apiClient talks to the daemon on $CYAC_SOCKET.
@@ -157,21 +158,25 @@ func listBoxes(c *client.Client) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tNETWORK\tIP\tSTATE\tIMAGE\tROUTE")
+	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTE")
 	for _, b := range boxes {
-		route := ""
-		if r := b.Route; r != nil {
-			var hosts []string
+		// One line per route; the box's own columns only on the first.
+		routes := []string{""}
+		if r := b.Route; r != nil && len(r.Hosts) > 0 {
+			routes = nil
 			for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
-				host := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
+				route := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
 				if slices.Contains(r.Public, h) {
-					host += "(public)"
+					route += " (public)"
 				}
-				hosts = append(hosts, host)
+				routes = append(routes, route)
 			}
-			route = strings.Join(hosts, " ")
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", b.Name, b.Network, b.IP, describe(b.State), b.Image, route)
+		box := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image)
+		for _, route := range routes {
+			fmt.Fprintf(w, "%s\t%s\n", box, route)
+			box = "\t\t\t\t"
+		}
 	}
 	if err := w.Flush(); err != nil {
 		return err
