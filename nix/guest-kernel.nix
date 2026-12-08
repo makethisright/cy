@@ -44,6 +44,16 @@ let
     "MEMCG"
     "BPF_SYSCALL"
     "CGROUP_BPF"
+    # Namespaces and seccomp for the Nix build sandbox, bubblewrap and
+    # rootless containers inside a box. x86_64's defconfig leaves USER_NS off.
+    "NAMESPACES"
+    "USER_NS"
+    "PID_NS"
+    "NET_NS"
+    "IPC_NS"
+    "UTS_NS"
+    "SECCOMP"
+    "SECCOMP_FILTER"
     # Tailscale and other VPNs inside a box: a TUN device, policy routing
     # (ip rule), and nftables with the xtables matches iptables-nft uses, so
     # either of tailscale's firewall modes works. Legacy iptables tables
