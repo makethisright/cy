@@ -27,7 +27,7 @@ func boxCmds() []*cobra.Command {
 	ls := &cobra.Command{
 		Use:     "ls",
 		GroupID: "box",
-		Short:   "List boxes: network, address, state, image and exposed hosts",
+		Short:   "List boxes: tenant, network, state, image and number of routes",
 		Args:    cobra.NoArgs,
 		RunE:    func(*cobra.Command, []string) error { return listBoxes(apiClient()) },
 	}
@@ -149,7 +149,51 @@ the ports given take none, without it they take one.`,
 		},
 	}
 
-	return []*cobra.Command{ls, start, stop, shell, console, reseed, expose, unexpose}
+	routes := &cobra.Command{
+		Use:               "routes [<box>]",
+		GroupID:           "access",
+		Short:             "List the hosts a box's ports are served at (default: every box's)",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			box := ""
+			if len(args) > 0 {
+				box = boxName(args[0])
+			}
+			return listRoutes(apiClient(), box)
+		},
+	}
+
+	return []*cobra.Command{ls, start, stop, shell, console, reseed, expose, unexpose, routes}
+}
+
+// listRoutes prints one line per exposed host of box, or of every box if
+// box is "".
+func listRoutes(c *client.Client, box string) error {
+	var boxes []api.Box
+	if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
+		return err
+	}
+	if box != "" && !slices.ContainsFunc(boxes, func(b api.Box) bool { return b.Name == box }) {
+		return fmt.Errorf("no box %q", box)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "BOX\tPNAME\tHOST\tPORT\tACCESS")
+	for _, b := range boxes {
+		if (box != "" && b.Name != box) || b.Route == nil {
+			continue
+		}
+		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
+			// A host is <pname>.<box>.<root domain>.
+			pname, _, _ := strings.Cut(h, ".")
+			access := "token"
+			if slices.Contains(b.Route.Public, h) {
+				access = "public"
+			}
+			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\n", b.Name, pname, h, b.Route.Hosts[h], access)
+		}
+	}
+	return w.Flush()
 }
 
 func listBoxes(c *client.Client) error {
@@ -158,25 +202,13 @@ func listBoxes(c *client.Client) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTE")
+	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTES")
 	for _, b := range boxes {
-		// One line per route; the box's own columns only on the first.
-		routes := []string{""}
-		if r := b.Route; r != nil && len(r.Hosts) > 0 {
-			routes = nil
-			for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
-				route := fmt.Sprintf("%s→:%d", h, r.Hosts[h])
-				if slices.Contains(r.Public, h) {
-					route += " (public)"
-				}
-				routes = append(routes, route)
-			}
+		routes := 0
+		if b.Route != nil {
+			routes = len(b.Route.Hosts)
 		}
-		box := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image)
-		for _, route := range routes {
-			fmt.Fprintf(w, "%s\t%s\n", box, route)
-			box = "\t\t\t\t"
-		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image, routes)
 	}
 	if err := w.Flush(); err != nil {
 		return err
