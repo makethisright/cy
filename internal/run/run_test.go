@@ -153,7 +153,7 @@ func TestCommandErrorCarriesStderr(t *testing.T) {
 	if err == nil || err.Error() != "exit status 3: no such device" {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.Contains(log.String(), "no such device") {
+	if !strings.HasSuffix(log.String(), "\nout\nno such device\n") {
 		t.Fatalf("log = %q", log.String())
 	}
 }
