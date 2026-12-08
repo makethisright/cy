@@ -103,6 +103,11 @@ func (r Runtime) Start(m *driver.Machine) error {
 		"--cmdline", cmdline,
 		"--cpus", fmt.Sprintf("boot=%d", m.CPUs),
 		"--memory", fmt.Sprintf("size=%dM", m.MemMiB),
+		// An empty balloon: the guest reports pages it has freed and the host
+		// takes them back, so an idle box doesn't keep its peak memory.
+		// deflate_on_oom lets the guest take back a balloon someone inflated
+		// by hand (ch-remote resize --balloon) before it OOMs.
+		"--balloon", "size=0,deflate_on_oom=on,free_page_reporting=on",
 		"--net", fmt.Sprintf("tap=%s,mac=%s,id=eth0", m.Link.HostIface, m.MAC),
 		"--vsock", "cid=3,socket=" + vsock(m),
 		"--serial", "tty",
