@@ -8,6 +8,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,8 @@ const Dir = "/run/cyac-run"
 type Exec func(render.Step) error
 
 // Command is the Exec that runs steps for real, logging each one to log.
+// A step's stderr goes to log once it exits, and a failed step's error
+// carries it too.
 func Command(log io.Writer) Exec {
 	return func(s render.Step) error {
 		fmt.Fprintln(log, "+", strings.Join(s.Args, " "))
@@ -43,8 +46,17 @@ func Command(log io.Writer) Exec {
 		if s.Stdin != "" {
 			cmd.Stdin = strings.NewReader(s.Stdin)
 		}
-		cmd.Stdout, cmd.Stderr = log, log
-		return cmd.Run()
+		var stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = log, &stderr
+		err := cmd.Run()
+		log.Write(stderr.Bytes())
+		if err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return fmt.Errorf("%w: %s", err, msg)
+			}
+			return err
+		}
+		return nil
 	}
 }
 

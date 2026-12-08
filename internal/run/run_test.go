@@ -146,3 +146,14 @@ func TestRejoin(t *testing.T) {
 		t.Fatalf("ran %q", got)
 	}
 }
+
+func TestCommandErrorCarriesStderr(t *testing.T) {
+	var log strings.Builder
+	err := Command(&log)(render.Step{Args: []string{"sh", "-c", "echo out; echo 'no such device' >&2; exit 3"}})
+	if err == nil || err.Error() != "exit status 3: no such device" {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.HasSuffix(log.String(), "\nout\nno such device\n") {
+		t.Fatalf("log = %q", log.String())
+	}
+}
