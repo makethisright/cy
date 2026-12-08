@@ -2,12 +2,16 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+
+	"golang.org/x/net/idna"
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
@@ -52,8 +56,20 @@ func (s *Server) renameBox(from, name string) error {
 	}
 	// Boxes and services share names (see conf.Config.check).
 	for _, kind := range []string{conf.KindBox, conf.KindService} {
-		if _, err := os.Stat(conf.Path(s.Conf, kind, to)); err == nil {
+		if _, err := os.Lstat(conf.Path(s.Conf, kind, to)); err == nil {
 			return fmt.Errorf("%s already exists", conf.Path(s.Conf, kind, to))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	// The route's hosts must still get certificates (see addRoute).
+	routes, err := proxy.LoadRoutes(s.Routes)
+	if err != nil {
+		return err
+	}
+	for h := range proxy.Hosts(to, s.Domain, routes[from]) {
+		if _, err := idna.Lookup.ToASCII(h); err != nil {
+			return fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
 	}
 	if err := s.stopped(from); err != nil {
