@@ -194,6 +194,12 @@ func (s *Store) DropPorts(box string, keep []string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// RenameBox moves box from's tokens to box to, in the same tenant.
+func (s *Store) RenameBox(from, to string) error {
+	_, err := s.db.Exec(`UPDATE tokens SET box = ? WHERE box = ?`, to, from)
+	return err
+}
+
 // Delete removes token id.
 func (s *Store) Delete(id int64) error {
 	return one(s.db.Exec(`DELETE FROM tokens WHERE id = ?`, id))

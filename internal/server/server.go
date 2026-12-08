@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("POST /v1/boxes/{name}/rename", s.rename)
 	mux.HandleFunc("GET /v1/boxes/{name}/credentials", s.credentialSlots)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
 	mux.HandleFunc("GET /v1/credentials", s.listCredentials)

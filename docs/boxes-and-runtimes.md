@@ -33,6 +33,17 @@ Unless `Root=keep` or the image label `cyac.nullvoid.space/root=keep` is set (or
 
 `Root=replace` overrides `cyac.nullvoid.space/root=keep`, and `cyac reseed` overrides both. Services reseed by the same start-time rules, but `cyac reseed` targets boxes only.
 
+## Renaming
+
+`cyac rename <box> <name>` renames a stopped box within its tenant (`<name>` takes no tenant). It moves, in this order:
+
+- the zvols `<box>`, `<box>.data` and `<box>.prev`, and `disks/<box>.json`, `.prev.json` and `.reseed`;
+- the console log and the box's address lease, so it keeps its IP;
+- its route, the tokens scoped to it, and its own credentials;
+- its file in the conf dir, last, then runs `systemctl daemon-reload`.
+
+Each step skips what the old name no longer has and fails if the new name already has it, so a rename that failed partway can run again. A `<box>.new` left by a failed reseed makes it fail; start and stop the box once to clean it up. The new name is in DNS and the box's hosts from its next start. The hostname inside the box stays as it was.
+
 ## Volumes and Disk Growth
 
 Box volumes combine image `VOLUME` entries and `Volume=` keys. Services do not have volumes.

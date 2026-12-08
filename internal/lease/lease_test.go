@@ -176,3 +176,24 @@ func TestSharedPool(t *testing.T) {
 		t.Errorf("%d addresses for 11 members: %v", len(seen), seen)
 	}
 }
+
+// Rename hands a box's lease to its new name, does nothing once that is
+// done, and refuses if both names hold one.
+func TestRename(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "on-dev"), 0o700)
+	for n, owner := range map[string]string{"5": "cybox/a", "6": "cybox/b"} {
+		os.WriteFile(filepath.Join(dir, "on-dev", n), []byte(owner), 0o600)
+	}
+	if err := Rename(dir, conf.KindBox, "a", "b"); err == nil {
+		t.Error("gave b a second lease")
+	}
+	for range 2 {
+		if err := Rename(dir, conf.KindBox, "a", "c"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if owner, _ := os.ReadFile(filepath.Join(dir, "on-dev", "5")); string(owner) != "cybox/c" {
+		t.Errorf("owner %q", owner)
+	}
+}

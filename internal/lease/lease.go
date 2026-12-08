@@ -45,21 +45,15 @@ func Read(dir string, c *conf.Config) error { return assign(dir, c, nil) }
 
 // assign is Assign, or with no live, Read.
 func assign(dir string, c *conf.Config, live Live) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	lock, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
 	how := syscall.LOCK_EX
 	if live == nil {
 		how = syscall.LOCK_SH
 	}
-	if err := syscall.Flock(int(lock.Fd()), how); err != nil {
+	unlock, err := lock(dir, how)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	type want struct {
 		pool, owner string
@@ -123,6 +117,66 @@ func assign(dir string, c *conf.Config, live Live) error {
 		}
 		if i >= 0 {
 			w.set(i)
+		}
+	}
+	return nil
+}
+
+// lock takes a flock of kind how on dir, making dir if need be.
+func lock(dir string, how int) (unlock func(), err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// Rename hands the leases of kind/from to kind/to, so a renamed object
+// keeps its numbers. It does nothing if from holds none, and fails if
+// both hold some.
+func Rename(dir, kind, from, to string) error {
+	from, to = kind+"/"+from, kind+"/"+to
+	unlock, err := lock(dir, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	pools, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var move []string
+	taken := ""
+	for _, p := range pools {
+		if !p.IsDir() {
+			continue
+		}
+		held, err := read(filepath.Join(dir, p.Name()))
+		if err != nil {
+			return err
+		}
+		for i, owner := range held {
+			switch owner {
+			case to:
+				taken = p.Name() + "/" + strconv.Itoa(i)
+			case from:
+				move = append(move, filepath.Join(dir, p.Name(), strconv.Itoa(i)))
+			}
+		}
+	}
+	if len(move) > 0 && taken != "" {
+		return fmt.Errorf("%s already holds lease %s", to, taken)
+	}
+	for _, f := range move {
+		if err := os.WriteFile(f, []byte(to), 0o600); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -112,6 +112,8 @@ To resize a box:
 2. Run `cyac stop <name>`.
 3. Run `cyac start <name>`.
 
+To rename a box, stop it and run `cyac rename <name> <new name>` (see [Renaming](boxes-and-runtimes.md#renaming)).
+
 To remove a box:
 
 1. Run `cyac unexpose <name>` if the box has exposed ports.

@@ -16,6 +16,7 @@
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
+//	POST   /v1/boxes/{name}/rename   Rename; the box must be stopped
 //	PUT    /v1/state/{kind}/{name}   State, from a workload's supervisor (root only)
 //	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
 //	POST   /v1/tokens                NewToken → Token
@@ -161,6 +162,12 @@ type Expire struct {
 // Force. It overrides Root=keep.
 type Reseed struct {
 	Force bool `json:"force,omitempty"`
+}
+
+// Rename gives a stopped box another name in its tenant: Name, without
+// a tenant.
+type Rename struct {
+	Name string `json:"name"`
 }
 
 // Exec starts a command on a pty in the box. Rows and Cols set the initial

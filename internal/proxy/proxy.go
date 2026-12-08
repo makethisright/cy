@@ -272,12 +272,15 @@ func LoadRoutes(dir string) (map[string]Route, error) {
 	return routes, nil
 }
 
+// RoutePath is where box name's route lives in dir.
+func RoutePath(dir, name string) string { return filepath.Join(dir, name+".json") }
+
 // SaveRoute stores box name's route in dir, or removes it if r is nil.
 func SaveRoute(dir, name string, r *Route) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid box name %q", name)
 	}
-	path := filepath.Join(dir, name+".json")
+	path := RoutePath(dir, name)
 	if r == nil {
 		return os.Remove(path)
 	}

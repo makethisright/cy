@@ -45,9 +45,12 @@ type Info struct {
 // Store keeps credentials under Dir.
 type Store struct{ Dir string }
 
+// BoxDir is where box of tenant keeps its own credentials.
+func (s Store) BoxDir(tenant, box string) string { return filepath.Join(s.Dir, tenant, "box", box) }
+
 func (s Store) path(sc Scope, name string) string {
 	if sc.Box != "" {
-		return filepath.Join(s.Dir, sc.Tenant, "box", sc.Box, name)
+		return filepath.Join(s.BoxDir(sc.Tenant, sc.Box), name)
 	}
 	return filepath.Join(s.Dir, sc.Tenant, "tenant", name)
 }

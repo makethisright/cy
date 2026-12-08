@@ -98,6 +98,25 @@ image (a tag that moved), or always with --force; restarts it if it runs.`,
 	}
 	reseed.Flags().BoolVar(&force, "force", false, "reseed even if the image is the same")
 
+	rename := &cobra.Command{
+		Use:     "rename <box> <name>",
+		GroupID: "box",
+		Short:   "Rename a stopped box, within its tenant",
+		Long: `Renames a stopped box, with its disks, address, routes, tokens and
+credentials. The box stays in its tenant: give <name> without one. Its
+hosts and DNS name follow the new name.`,
+		Args: cobra.ExactArgs(2),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+			if len(args) == 0 {
+				return completeBox(cmd, args, "")
+			}
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(_ *cobra.Command, args []string) error {
+			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/rename", api.Rename{Name: args[1]}, nil)
+		},
+	}
+
 	var public bool
 	expose := &cobra.Command{
 		Use:     "expose <box> [<pname>=<port>...]",
@@ -164,7 +183,7 @@ the ports given take none, without it they take one.`,
 		},
 	}
 
-	return []*cobra.Command{ls, start, stop, shell, console, reseed, expose, unexpose, routes}
+	return []*cobra.Command{ls, start, stop, shell, console, reseed, rename, expose, unexpose, routes}
 }
 
 // listRoutes prints one line per exposed host of box, or of every box if

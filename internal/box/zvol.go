@@ -73,6 +73,28 @@ func (s Store) Destroy(name string) error {
 	return sh.Run("zfs", "destroy", s.volume(name))
 }
 
+// Rename gives the zvols of workload from (its disk, data disk and the
+// disk before its last reseed) the name to. A zvol from doesn't have is
+// skipped; one that to has already fails. A <from>.new, left by a reseed
+// that died, fails too: the workload's next start cleans it up.
+func (s Store) Rename(from, to string) error {
+	if s.Exists(from + ".new") {
+		return fmt.Errorf("%s is left from a reseed that died; start and stop %s once to clean it up", s.volume(from+".new"), from)
+	}
+	for _, suffix := range []string{"", ".data", ".prev"} {
+		if !s.Exists(from + suffix) {
+			continue
+		}
+		if s.Exists(to + suffix) {
+			return fmt.Errorf("%s already exists", s.volume(to+suffix))
+		}
+		if err := rename(s.volume(from+suffix), s.volume(to+suffix)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Grow raises name's zvol to size bytes. It never shrinks one, which would
 // cut off the end of its filesystem. The filesystem grows separately: a VM
 // grows its own, and runc grows a container's on start.
