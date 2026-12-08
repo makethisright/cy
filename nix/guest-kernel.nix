@@ -44,6 +44,10 @@ let
     "MEMCG"
     "BPF_SYSCALL"
     "CGROUP_BPF"
+    # Cloud Hypervisor's balloon: free page reporting hands memory the guest
+    # has freed back to the host.
+    "VIRTIO_BALLOON"
+    "PAGE_REPORTING"
     # Tailscale and other VPNs inside a box: a TUN device, policy routing
     # (ip rule), and nftables with the xtables matches iptables-nft uses, so
     # either of tailscale's firewall modes works. Legacy iptables tables

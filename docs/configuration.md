@@ -66,6 +66,7 @@ With context `acme`, `cyac shell web` targets `web.acme`, and `web.default` targ
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
 - `Memory=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
+- Under Cloud Hypervisor, `Memory=` is a ceiling, not a reservation: the guest reports memory it frees through a virtio balloon, and the host takes it back.
 - `CYAC_RUNTIME` overrides the default runtime for boxes only.
 
 ## Systemd Units and Plans
