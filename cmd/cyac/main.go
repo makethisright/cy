@@ -278,7 +278,7 @@ func daemon(socket string, o daemonOptions) error {
 			}
 		}
 	}()
-	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
+	rn := &run.Runner{Dir: run.Dir, Leases: table.Leases, State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
 
 	ln, err := listenUnix(socket, o.Group)
 	if err != nil {
