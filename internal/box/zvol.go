@@ -78,14 +78,22 @@ func (s Store) Destroy(name string) error {
 // skipped; one that to has already fails. A <from>.new, left by a reseed
 // that died, fails too: the workload's next start cleans it up.
 func (s Store) Rename(from, to string) error {
-	if s.Exists(from + ".new") {
+	if ok, err := exists(s.volume(from + ".new")); err != nil {
+		return err
+	} else if ok {
 		return fmt.Errorf("%s is left from a reseed that died; start and stop %s once to clean it up", s.volume(from+".new"), from)
 	}
 	for _, suffix := range []string{"", ".data", ".prev"} {
-		if !s.Exists(from + suffix) {
+		ok, err := exists(s.volume(from + suffix))
+		if err != nil {
+			return err
+		}
+		if !ok {
 			continue
 		}
-		if s.Exists(to + suffix) {
+		if ok, err := exists(s.volume(to + suffix)); err != nil {
+			return err
+		} else if ok {
 			return fmt.Errorf("%s already exists", s.volume(to+suffix))
 		}
 		if err := rename(s.volume(from+suffix), s.volume(to+suffix)); err != nil {
@@ -117,6 +125,19 @@ func rename(from, to string) error {
 		return err
 	}
 	return waitDevice(to)
+}
+
+// exists reports whether vol exists. Unlike Exists, it fails when zfs
+// can't say, rather than take that for no.
+func exists(vol string) (bool, error) {
+	out, err := exec.Command("zfs", "list", "-H", "-o", "name", vol).CombinedOutput()
+	switch {
+	case err == nil:
+		return true, nil
+	case strings.Contains(string(out), "dataset does not exist"):
+		return false, nil
+	}
+	return false, fmt.Errorf("zfs list %s: %v: %s", vol, err, strings.TrimSpace(string(out)))
 }
 
 func volsize(vol string) (int64, error) {

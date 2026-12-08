@@ -22,15 +22,6 @@ func TestRename(t *testing.T) {
 	s.Run.Leases = t.TempDir()
 	h := s.Handler()
 
-	active := "active"
-	var calls [][]string
-	old := systemctl
-	systemctl = func(args ...string) (string, error) {
-		calls = append(calls, args)
-		return active, nil
-	}
-	t.Cleanup(func() { systemctl = old })
-
 	write := func(path, data string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -40,6 +31,21 @@ func TestRename(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A zfs that has no datasets.
+	bin := t.TempDir()
+	write(filepath.Join(bin, "zfs"), "#!/bin/sh\necho \"cannot open '$5': dataset does not exist\" >&2\nexit 1\n")
+	os.Chmod(filepath.Join(bin, "zfs"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	active := "active"
+	var calls [][]string
+	old := systemctl
+	systemctl = func(args ...string) (string, error) {
+		calls = append(calls, args)
+		return active, nil
+	}
+	t.Cleanup(func() { systemctl = old })
+
 	img, _ := json.Marshal(box.Box{Name: "a", Image: "i", FillFrom: "a.prev"})
 	write(filepath.Join(s.Run.State, "disks", "a.json"), string(img))
 	write(filepath.Join(s.Run.State, "logs", "a.console.log"), "boot\n")
@@ -56,7 +62,8 @@ func TestRename(t *testing.T) {
 		t.Error("renamed a running box")
 	}
 	active = "inactive"
-	for _, bad := range []string{"b", "c.other", ""} {
+	write(filepath.Join(s.Conf, "default", "svc.cyservice"), "[Service]\nImage=i\n")
+	for _, bad := range []string{"b", "svc", "c.other", ""} {
 		if code := call(t, h, "POST", "/v1/boxes/a/rename", api.Rename{Name: bad}, nil); code == 200 {
 			t.Errorf("renamed a to %q", bad)
 		}

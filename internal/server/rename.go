@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -49,8 +50,11 @@ func (s *Server) renameBox(from, name string) error {
 	if _, err := s.box(from); err != nil {
 		return err
 	}
-	if _, err := s.box(to); err == nil {
-		return fmt.Errorf("box %s already exists", to)
+	// Boxes and services share names (see conf.Config.check).
+	for _, kind := range []string{conf.KindBox, conf.KindService} {
+		if _, err := os.Stat(conf.Path(s.Conf, kind, to)); err == nil {
+			return fmt.Errorf("%s already exists", conf.Path(s.Conf, kind, to))
+		}
 	}
 	if err := s.stopped(from); err != nil {
 		return err
@@ -79,7 +83,7 @@ func (s *Server) renameBox(from, name string) error {
 	// The old unit may linger as failed, which nothing needs.
 	systemctl("reset-failed", units.Name(conf.KindBox, from))
 	if _, err := systemctl("daemon-reload"); err != nil {
-		return err
+		return fmt.Errorf("renamed %s to %s, but %w; run systemctl daemon-reload before starting it", from, to, err)
 	}
 	return s.RoutesChanged()
 }

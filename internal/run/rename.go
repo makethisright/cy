@@ -19,7 +19,8 @@ func (r *Runner) RenameBox(from, to string) error {
 	if err := st.Rename(from, to); err != nil {
 		return err
 	}
-	// The saved image names the box, and maybe its previous disk.
+	// The saved image names the box, and maybe its previous disk: it is
+	// rewritten in place, then moves like the rest.
 	if b, err := loadImage(imagePath(st, from)); err == nil {
 		if err := absent(imagePath(st, to)); err != nil {
 			return err
@@ -28,16 +29,14 @@ func (r *Runner) RenameBox(from, to string) error {
 		if b.FillFrom != "" {
 			b.FillFrom = to + ".prev"
 		}
-		if err := saveImage(imagePath(st, to), b); err != nil {
-			return err
-		}
-		if err := os.Remove(imagePath(st, from)); err != nil {
+		if err := saveImage(imagePath(st, from), b); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	for _, path := range []func(string) string{
+		func(n string) string { return imagePath(st, n) },
 		func(n string) string { return prevPath(st, n) },
 		func(n string) string { return reseedPath(st, n) },
 		st.ConsoleLog,
