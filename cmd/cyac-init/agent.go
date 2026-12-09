@@ -24,13 +24,19 @@ import (
 // serveAgent runs commands for the daemon, which reaches it through
 // the VMM's vsock device (see agent.Exec for the protocol). Commands
 // run as root; the daemon wraps them in runuser for the login user. It
-// also forwards the proxy's connections to TCP ports in the VM.
+// also forwards the proxy's connections to TCP ports in the VM, and
+// answers the daemon's requests for metrics.
 func serveAgent() error {
 	fwd, err := listenVsock(agent.ForwardPort)
 	if err != nil {
 		return err
 	}
 	go func() { fatal(serve(fwd, forward)) }()
+	mets, err := listenVsock(agent.MetricsPort)
+	if err != nil {
+		return err
+	}
+	go func() { fatal(serve(mets, metrics)) }()
 	execs, err := listenVsock(agent.Port)
 	if err != nil {
 		return err

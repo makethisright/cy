@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cy/internal/api"
 )
 
 // Machine is everything a driver needs to know about one box.
@@ -109,6 +110,9 @@ type Runtime interface {
 	// inside the box: how the proxy reaches it without being on its
 	// network.
 	Dial(m *Machine, addr netip.AddrPort) (net.Conn, error)
+	// Metrics asks the box what it measures in itself: load, memory and
+	// disks. The box's answer is untrusted.
+	Metrics(m *Machine) (api.Metrics, error)
 }
 
 // DialIn connects to addr from inside the netns at path. The socket is

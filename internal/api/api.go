@@ -16,6 +16,7 @@
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
+//	GET    /v1/boxes/{name}/metrics  → Metrics, from a running VM's agent
 //	PUT    /v1/state/{kind}/{name}   State, from a workload's supervisor (root only)
 //	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
 //	POST   /v1/tokens                NewToken → Token
@@ -76,6 +77,29 @@ const (
 type Route struct {
 	Hosts  map[string]int `json:"hosts"`            // host → port in the box
 	Public []string       `json:"public,omitempty"` // hosts that take no token
+}
+
+// Metrics is what a running VM's agent measures in it, on request. The
+// guest reports these numbers itself, so they are its word, not the
+// host's: the daemon checks only that they are consistent.
+type Metrics struct {
+	At   time.Time  `json:"at"`   // when the daemon asked
+	Load [3]float64 `json:"load"` // 1, 5 and 15 minute load averages
+	// Memory in bytes, from the guest's /proc/meminfo: MemTotal and
+	// MemAvailable, what the guest can still hand out without swapping.
+	// A balloon, if the VM ever gets one, would shrink both.
+	MemTotal     uint64 `json:"mem_total"`
+	MemAvailable uint64 `json:"mem_available"`
+	// Disks are the root disk, and the data disk if the box has volumes,
+	// by "root" and "data".
+	Disks map[string]Disk `json:"disks"`
+}
+
+// Disk is a filesystem's size and what is free on it, in bytes. Free is
+// what unprivileged users can still write: df's Avail.
+type Disk struct {
+	Size uint64 `json:"size"`
+	Free uint64 `json:"free"`
 }
 
 // BoxInfo is what a running box learns about itself, in

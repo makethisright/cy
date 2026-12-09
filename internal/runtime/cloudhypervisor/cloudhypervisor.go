@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/agent"
+	cyacapi "github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/driver"
 )
 
@@ -168,6 +169,11 @@ func (Runtime) Stop(m *driver.Machine) error {
 // Dial goes through the agent in the VM (see agent.DialTCP).
 func (Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
 	return agent.DialTCP(vsock(m), addr)
+}
+
+// Metrics come from the agent in the VM (see agent.ReadMetrics).
+func (Runtime) Metrics(m *driver.Machine) (cyacapi.Metrics, error) {
+	return agent.ReadMetrics(vsock(m))
 }
 
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {

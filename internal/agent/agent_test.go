@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"bufio"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,6 +76,48 @@ func TestVolumeOK(t *testing.T) {
 	} {
 		if got := VolumeOK(p); got != want {
 			t.Errorf("VolumeOK(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// ReadMetrics speaks the VMM's CONNECT protocol, then takes the guest's
+// one line, and turns down what doesn't add up.
+func TestReadMetrics(t *testing.T) {
+	good := `{"load":[0.5,0.25,0],"mem_total":4096,"mem_available":1024,"disks":{"root":{"size":100,"free":40}}}`
+	for answer, wantErr := range map[string]string{
+		good + "\n":                "",
+		"ERR loadavg: gone\n":      "metrics: loadavg: gone",
+		`{"load":[-1,0,0]}` + "\n": "metrics: load -1",
+		`{"mem_total":1,"mem_available":2,"disks":{"root":{}}}` + "\n": "metrics: 2 bytes available of 1",
+		`{"disks":{"root":{"size":1,"free":2}}}` + "\n":                "metrics: root disk has 2 bytes free of 1",
+		`{"disks":{"root":{},"swap":{}}}` + "\n":                       `metrics: unknown disk "swap"`,
+		`{"load":[0,0,0]}` + "\n":                                      "metrics: no root disk",
+	} {
+		uds := filepath.Join(t.TempDir(), "vsock")
+		ln, err := net.Listen("unix", uds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			if line, _ := bufio.NewReader(c).ReadString('\n'); line != "CONNECT 54\n" {
+				return
+			}
+			io.WriteString(c, "OK 54\n"+answer)
+		}()
+		m, err := ReadMetrics(uds)
+		ln.Close()
+		switch {
+		case wantErr == "" && err != nil:
+			t.Errorf("%q: %v", answer, err)
+		case wantErr != "" && (err == nil || err.Error() != wantErr):
+			t.Errorf("%q: error %v, want %q", answer, err, wantErr)
+		case wantErr == "" && (m.MemAvailable != 1024 || m.Disks["root"].Free != 40 || m.Load[0] != 0.5):
+			t.Errorf("%q: got %+v", answer, m)
 		}
 	}
 }

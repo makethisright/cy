@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -164,7 +165,78 @@ the ports given take none, without it they take one.`,
 		},
 	}
 
-	return []*cobra.Command{ls, start, stop, shell, console, reseed, expose, unexpose, routes}
+	metrics := &cobra.Command{
+		Use:               "metrics [<box>]",
+		GroupID:           "box",
+		Short:             "Show what a running box measures in itself: load, memory, disks (default: every running box)",
+		Long:              "Asks each box's agent now; only VMs have one. The numbers are the box's own.",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			box := ""
+			if len(args) > 0 {
+				box = boxName(args[0])
+			}
+			return showMetrics(apiClient(), box)
+		},
+	}
+
+	return []*cobra.Command{ls, start, stop, shell, console, reseed, metrics, expose, unexpose, routes}
+}
+
+// showMetrics prints a line of metrics for box, or for every running box
+// if box is "".
+func showMetrics(c *client.Client, box string) error {
+	names := []string{box}
+	if box == "" {
+		var boxes []api.Box
+		if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
+			return err
+		}
+		names = nil
+		for _, b := range boxes {
+			if b.State.Phase == api.Running {
+				names = append(names, b.Name)
+			}
+		}
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tLOAD\tMEM AVAILABLE\tROOT FREE\tDATA FREE")
+	errs := map[string]error{}
+	for _, name := range names {
+		var m api.Metrics
+		if err := c.Do("GET", "/v1/boxes/"+url.PathEscape(name)+"/metrics", nil, &m); err != nil {
+			if box != "" {
+				return errors.New(printable(err.Error())) // the box may have written it
+			}
+			errs[name] = err
+			fmt.Fprintf(w, "%s\t-\t-\t-\t-\n", name)
+			continue
+		}
+		data := "-"
+		if d, ok := m.Disks["data"]; ok {
+			data = free(d.Free, d.Size)
+		}
+		fmt.Fprintf(w, "%s\t%.2f %.2f %.2f\t%s\t%s\t%s\n", name, m.Load[0], m.Load[1], m.Load[2],
+			free(m.MemAvailable, m.MemTotal), free(m.Disks["root"].Free, m.Disks["root"].Size), data)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := errs[name]; err != nil {
+			fmt.Printf("\n%s: %s\n", name, printable(err.Error()))
+		}
+	}
+	return nil
+}
+
+// free says how much of size is free: "38% of 20.0 GiB".
+func free(n, size uint64) string {
+	if size == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d%% of %.1f GiB", n*100/size, float64(size)/(1<<30))
 }
 
 // listRoutes prints one line per exposed host of box, or of every box if

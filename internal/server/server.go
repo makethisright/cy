@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("GET /v1/boxes/{name}/metrics", s.metrics)
 	mux.HandleFunc("GET /v1/boxes/{name}/credentials", s.credentialSlots)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
 	mux.HandleFunc("GET /v1/credentials", s.listCredentials)
@@ -456,6 +457,25 @@ func (s *Server) command(name string, args []string, root bool, term string) (*e
 		args = append([]string{"env", "TERM=" + term}, args...)
 	}
 	return rt.Command(m, args)
+}
+
+// metrics asks the running box what it measures in itself, now: nothing
+// polls or keeps it.
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, err := s.box(name); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	rt, m := s.Run.Running(conf.KindBox, name)
+	if rt == nil {
+		reply(w, nil, fmt.Errorf("%s is not running", name))
+		return
+	}
+	at := time.Now()
+	met, err := rt.Metrics(m)
+	met.At = at
+	reply(w, met, err)
 }
 
 // exec runs a command on a pty in the box, then switches the connection to
