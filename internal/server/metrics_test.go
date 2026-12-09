@@ -78,3 +78,26 @@ func TestPollMetrics(t *testing.T) {
 		t.Errorf("hung a = %+v", a)
 	}
 }
+
+// The watchdog counts from when the supervisor says the run started, and
+// a run that stopped, or started anew, shows none of the last one's.
+func TestWatchedRun(t *testing.T) {
+	s := testServer(t)
+	s.Leases = t.TempDir()
+	s.Run.Runtimes = []driver.Runtime{&fakeVM{hung: true}}
+	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+	started := time.Now().Add(-time.Minute)
+	s.states = map[string]api.State{"cybox/a": {Phase: api.Running, Since: started}}
+
+	s.PollMetrics()
+	if _, unresp := s.watched("a", s.states["cybox/a"]); !unresp {
+		t.Error("silent for a minute since it started: not unresponsive")
+	}
+	if _, unresp := s.watched("a", api.State{Phase: api.Stopped}); unresp {
+		t.Error("stopped: unresponsive")
+	}
+	if _, unresp := s.watched("a", api.State{Phase: api.Running, Since: time.Now()}); unresp {
+		t.Error("a new run: unresponsive")
+	}
+}

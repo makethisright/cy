@@ -165,7 +165,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	for _, name := range conf.Sorted(c.Boxes) {
 		b := c.Boxes[name]
 		v := api.Box{Name: name, Image: b.Workload.Image, Network: b.Network, State: s.state(conf.KindBox, name)}
-		v.Metrics, v.Unresponsive = s.watched(name)
+		v.Metrics, v.Unresponsive = s.watched(name, v.State)
 		if b.Address.IsValid() {
 			v.IP = b.Address.String()
 		}

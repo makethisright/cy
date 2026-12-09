@@ -22,7 +22,7 @@ const (
 
 // watch is what WatchMetrics knows of one run of a box.
 type watch struct {
-	since   time.Time    // when this run was first seen running
+	since   time.Time    // when this run started running, or was first seen to
 	last    *api.Metrics // the last answer, nil until one comes
 	noAgent bool         // its runtime has nothing to ask
 	silent  bool         // logged as unresponsive
@@ -60,7 +60,10 @@ func (s *Server) PollMetrics() {
 		}
 		w := s.watches[name]
 		if w == nil || st.Since.After(w.since) { // a new run
-			w = &watch{since: now}
+			w = &watch{since: st.Since}
+			if st.Since.IsZero() { // running before its supervisor spoke
+				w.since = now
+			}
 		}
 		running[name] = w
 	}
@@ -99,12 +102,13 @@ func (s *Server) pollBox(name string, w *watch) {
 	}
 }
 
-// watched is what PollMetrics last learned of box name.
-func (s *Server) watched(name string) (last *api.Metrics, unresponsive bool) {
+// watched is what PollMetrics last learned of box name's run in state st:
+// nothing if it doesn't run, or runs anew since the last poll.
+func (s *Server) watched(name string, st api.State) (last *api.Metrics, unresponsive bool) {
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
 	w := s.watches[name]
-	if w == nil {
+	if w == nil || st.Phase != api.Running || st.Since.After(w.since) {
 		return nil, false
 	}
 	return w.last, w.unresponsive(time.Now())
