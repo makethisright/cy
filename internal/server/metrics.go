@@ -23,6 +23,7 @@ const (
 // watch is what WatchMetrics knows of one run of a box.
 type watch struct {
 	since   time.Time    // when this run started running, or was first seen to
+	guessed bool         // since is when it was first seen; its supervisor hasn't said
 	last    *api.Metrics // the last answer, nil until one comes
 	noAgent bool         // its runtime has nothing to ask
 	silent  bool         // logged as unresponsive
@@ -59,11 +60,14 @@ func (s *Server) PollMetrics() {
 			continue
 		}
 		w := s.watches[name]
-		if w == nil || st.Since.After(w.since) { // a new run
+		switch {
+		case w == nil || st.Since.After(w.since): // a new run
 			w = &watch{since: st.Since}
 			if st.Since.IsZero() { // running before its supervisor spoke
-				w.since = now
+				w.since, w.guessed = now, true
 			}
+		case w.guessed && !st.Since.IsZero(): // and now it has
+			w.since, w.guessed = st.Since, false
 		}
 		running[name] = w
 	}
@@ -83,21 +87,26 @@ func (s *Server) pollBox(name string, w *watch) {
 		return
 	}
 	met, err := rt.Metrics(m)
-	now := time.Now()
+	met.At = time.Now()
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
+	s.record(name, w, met, err)
+}
+
+// record notes box name's answer, or its failure to give one, in w; the
+// caller holds watchMu.
+func (s *Server) record(name string, w *watch, met api.Metrics, err error) {
 	switch {
 	case errors.Is(err, driver.ErrNoMetrics):
 		w.noAgent = true
 	case err == nil:
-		met.At = now
 		w.last = &met
 		if w.silent {
 			slog.Info("box answers again", "box", name)
 			w.silent = false
 		}
-	case !w.silent && w.unresponsive(now):
-		slog.Warn("box unresponsive", "box", name, "for", now.Sub(w.since).Round(time.Second), "err", err)
+	case !w.silent && w.unresponsive(met.At):
+		slog.Warn("box unresponsive", "box", name, "err", err)
 		w.silent = true
 	}
 }
@@ -107,14 +116,25 @@ func (s *Server) pollBox(name string, w *watch) {
 func (s *Server) watched(name string, st api.State) (last *api.Metrics, unresponsive bool) {
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
-	w := s.watches[name]
-	if w == nil || st.Phase != api.Running || st.Since.After(w.since) {
+	w := s.watchOf(name, st)
+	if w == nil {
 		return nil, false
 	}
 	return w.last, w.unresponsive(time.Now())
 }
 
-// metrics asks the running box what it measures in itself, now.
+// watchOf is box name's watch if it is of the run in state st; the caller
+// holds watchMu.
+func (s *Server) watchOf(name string, st api.State) *watch {
+	w := s.watches[name]
+	if w == nil || st.Phase != api.Running || st.Since.After(w.since) {
+		return nil
+	}
+	return w
+}
+
+// metrics asks the running box what it measures in itself, now. An
+// answer counts for the watchdog, as a poll's does.
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, err := s.box(name); err != nil {
@@ -126,8 +146,15 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, errors.New(name+" is not running"))
 		return
 	}
-	at := time.Now()
+	st := s.state(conf.KindBox, name)
 	met, err := rt.Metrics(m)
-	met.At = at
+	met.At = time.Now()
+	if err == nil {
+		s.watchMu.Lock()
+		if wt := s.watchOf(name, st); wt != nil {
+			s.record(name, wt, met, nil)
+		}
+		s.watchMu.Unlock()
+	}
 	reply(w, met, err)
 }

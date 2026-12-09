@@ -79,25 +79,38 @@ func TestPollMetrics(t *testing.T) {
 	}
 }
 
-// The watchdog counts from when the supervisor says the run started, and
-// a run that stopped, or started anew, shows none of the last one's.
+// The watchdog counts from when the supervisor says the run started, also
+// when it says so only after the first poll, and a run that stopped, or
+// started anew, shows none of the last one's metrics.
 func TestWatchedRun(t *testing.T) {
 	s := testServer(t)
 	s.Leases = t.TempDir()
-	s.Run.Runtimes = []driver.Runtime{&fakeVM{hung: true}}
+	vm := &fakeVM{}
+	s.Run.Runtimes = []driver.Runtime{vm}
 	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
 	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
-	started := time.Now().Add(-time.Minute)
-	s.states = map[string]api.State{"cybox/a": {Phase: api.Running, Since: started}}
 
+	s.PollMetrics() // before the supervisor spoke: a guessed start, now
+	vm.hung = true
+	started := time.Now().Add(-time.Minute)
+	run := api.State{Phase: api.Running, Since: started}
+	s.states = map[string]api.State{"cybox/a": run}
+	s.watches["a"].last.At = started // its one answer, a minute ago
 	s.PollMetrics()
-	if _, unresp := s.watched("a", s.states["cybox/a"]); !unresp {
-		t.Error("silent for a minute since it started: not unresponsive")
+	if last, unresp := s.watched("a", run); last == nil || !unresp {
+		t.Errorf("silent for a minute: %v, unresponsive %v", last, unresp)
 	}
-	if _, unresp := s.watched("a", api.State{Phase: api.Stopped}); unresp {
-		t.Error("stopped: unresponsive")
+	if last, unresp := s.watched("a", api.State{Phase: api.Stopped}); last != nil || unresp {
+		t.Errorf("stopped: %v, unresponsive %v", last, unresp)
 	}
-	if _, unresp := s.watched("a", api.State{Phase: api.Running, Since: time.Now()}); unresp {
-		t.Error("a new run: unresponsive")
+	if last, unresp := s.watched("a", api.State{Phase: api.Running, Since: time.Now()}); last != nil || unresp {
+		t.Errorf("a new run: %v, unresponsive %v", last, unresp)
+	}
+
+	// An answer to `cyac metrics` counts too.
+	vm.hung = false
+	call(t, s.Handler(), "GET", "/v1/boxes/a/metrics", nil, nil)
+	if last, unresp := s.watched("a", run); last == nil || unresp {
+		t.Errorf("after answering: %v, unresponsive %v", last, unresp)
 	}
 }
