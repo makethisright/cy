@@ -146,12 +146,17 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, errors.New(name+" is not running"))
 		return
 	}
-	st := s.state(conf.KindBox, name)
+	// The run's watch as the request starts: if a poll has replaced it by
+	// the time the answer comes, the box restarted, and the answer is the
+	// old run's.
+	s.watchMu.Lock()
+	wt := s.watchOf(name, s.state(conf.KindBox, name))
+	s.watchMu.Unlock()
 	met, err := rt.Metrics(m)
 	met.At = time.Now()
-	if err == nil {
+	if err == nil && wt != nil {
 		s.watchMu.Lock()
-		if wt := s.watchOf(name, st); wt != nil {
+		if s.watches[name] == wt {
 			s.record(name, wt, met, nil)
 		}
 		s.watchMu.Unlock()

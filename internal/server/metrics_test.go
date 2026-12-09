@@ -36,12 +36,16 @@ func TestUnresponsive(t *testing.T) {
 // fakeVM runs every box; its agent answers until it hangs.
 type fakeVM struct {
 	driver.Runtime
-	hung bool
+	hung   bool
+	during func() // runs while it answers
 }
 
 func (*fakeVM) Name() string                 { return "vm" }
 func (*fakeVM) Running(*driver.Machine) bool { return true }
 func (f *fakeVM) Metrics(*driver.Machine) (api.Metrics, error) {
+	if f.during != nil {
+		f.during()
+	}
 	if f.hung {
 		return api.Metrics{}, errors.New("no answer")
 	}
@@ -112,5 +116,16 @@ func TestWatchedRun(t *testing.T) {
 	call(t, s.Handler(), "GET", "/v1/boxes/a/metrics", nil, nil)
 	if last, unresp := s.watched("a", run); last == nil || unresp {
 		t.Errorf("after answering: %v, unresponsive %v", last, unresp)
+	}
+
+	// An answer that comes after the box restarted is the old run's.
+	vm.during = func() {
+		s.watchMu.Lock()
+		s.watches["a"] = &watch{since: time.Now()}
+		s.watchMu.Unlock()
+	}
+	call(t, s.Handler(), "GET", "/v1/boxes/a/metrics", nil, nil)
+	if s.watches["a"].last != nil {
+		t.Error("the new run took the old run's answer")
 	}
 }
