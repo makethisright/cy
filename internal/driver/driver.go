@@ -4,6 +4,7 @@
 package driver
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -111,9 +112,14 @@ type Runtime interface {
 	// network.
 	Dial(m *Machine, addr netip.AddrPort) (net.Conn, error)
 	// Metrics asks the box what it measures in itself: load, memory and
-	// disks. The box's answer is untrusted.
+	// disks. The box's answer is untrusted. A runtime that has no way to
+	// ask returns ErrNoMetrics.
 	Metrics(m *Machine) (api.Metrics, error)
 }
+
+// ErrNoMetrics is what Runtime.Metrics returns where nothing in the box
+// can answer: there is no agent to ask, so its silence says nothing.
+var ErrNoMetrics = errors.New("no metrics: only VMs have an agent to ask")
 
 // DialIn connects to addr from inside the netns at path. The socket is
 // made there and stays there; this process's other threads never see

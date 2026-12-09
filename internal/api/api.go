@@ -16,7 +16,7 @@
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
-//	GET    /v1/boxes/{name}/metrics  → Metrics, from a running VM's agent
+//	GET    /v1/boxes/{name}/metrics  → Metrics, asked of a running VM's agent now
 //	PUT    /v1/state/{kind}/{name}   State, from a workload's supervisor (root only)
 //	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
 //	POST   /v1/tokens                NewToken → Token
@@ -38,6 +38,13 @@ type Box struct {
 	IP      string `json:"ip"`
 	State   State  `json:"state"`
 	Route   *Route `json:"route,omitempty"`
+	// Metrics is what the box's agent last answered: the daemon asks every
+	// running VM every 10 seconds. Nil until the first answer of a run.
+	Metrics *Metrics `json:"metrics,omitempty"`
+	// Unresponsive is set on a running VM whose agent hasn't answered for
+	// 30 seconds: its guest hangs, or is too busy to answer. Nothing acts
+	// on it yet.
+	Unresponsive bool `json:"unresponsive,omitempty"`
 }
 
 // State is what a box or service is doing, as its supervisor (the

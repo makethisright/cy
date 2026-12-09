@@ -227,8 +227,8 @@ func (r Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) 
 }
 
 // Metrics come from cyac-init's agent, which only runs in VMs.
-func (r Runtime) Metrics(*driver.Machine) (api.Metrics, error) {
-	return api.Metrics{}, fmt.Errorf("no metrics from a box under %s yet, only from VMs", r.bin())
+func (Runtime) Metrics(*driver.Machine) (api.Metrics, error) {
+	return api.Metrics{}, driver.ErrNoMetrics
 }
 
 func (r Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {

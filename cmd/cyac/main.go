@@ -294,6 +294,12 @@ func daemon(socket string, o daemonOptions) error {
 			srv.SyncBoxFiles()
 		}
 	}()
+	// Ask running boxes how they are, and notice when they stop answering.
+	go func() {
+		for range time.Tick(server.MetricsEvery) {
+			srv.PollMetrics()
+		}
+	}()
 	slog.Info("API listening", "socket", socket)
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
 	go func() { log.Fatal(hs.Serve(ln)) }()

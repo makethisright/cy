@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -28,7 +29,7 @@ func boxCmds() []*cobra.Command {
 	ls := &cobra.Command{
 		Use:     "ls",
 		GroupID: "box",
-		Short:   "List boxes: tenant, network, state, image and number of routes",
+		Short:   "List boxes: tenant, network, state, image, number of routes and their last metrics",
 		Args:    cobra.NoArgs,
 		RunE:    func(*cobra.Command, []string) error { return listBoxes(apiClient()) },
 	}
@@ -201,7 +202,7 @@ func showMetrics(c *client.Client, box string) error {
 		}
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tLOAD\tMEM AVAILABLE\tROOT FREE\tDATA FREE")
+	fmt.Fprintln(w, "NAME\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
 	errs := map[string]error{}
 	for _, name := range names {
 		var m api.Metrics
@@ -236,7 +237,15 @@ func free(n, size uint64) string {
 	if size == 0 {
 		return "-"
 	}
-	return fmt.Sprintf("%d%% of %.1f GiB", n*100/size, float64(size)/(1<<30))
+	return fmt.Sprintf("%s of %.1f GiB", percent(n, size), float64(size)/(1<<30))
+}
+
+// percent is n of size in percent, or "-" for nothing of nothing.
+func percent(n, size uint64) string {
+	if size == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d%%", n*100/size)
 }
 
 // listRoutes prints one line per exposed host of box, or of every box if
@@ -274,13 +283,24 @@ func listBoxes(c *client.Client) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTES")
+	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTES\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
 	for _, b := range boxes {
 		routes := 0
 		if b.Route != nil {
 			routes = len(b.Route.Hosts)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", b.Name, conf.TenantOf(b.Name), b.Network, describe(b.State), b.Image, routes)
+		state := describe(b.State)
+		if b.Unresponsive {
+			state += ", unresponsive"
+		}
+		load, mem, root, data := "-", "-", "-", "-"
+		if m := b.Metrics; m != nil {
+			load = fmt.Sprintf("%.2f", m.Load[0])
+			mem = percent(m.MemAvailable, m.MemTotal)
+			root = percent(m.Disks["root"].Free, m.Disks["root"].Size)
+			data = percent(m.Disks["data"].Free, m.Disks["data"].Size)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", b.Name, conf.TenantOf(b.Name), b.Network, state, b.Image, routes, load, mem, root, data)
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -288,6 +308,13 @@ func listBoxes(c *client.Client) error {
 	for _, b := range boxes {
 		if b.State.Error != "" {
 			fmt.Printf("\n%s: %s\n", b.Name, printable(b.State.Error))
+		}
+		if b.Unresponsive {
+			last := "not since it started"
+			if b.Metrics != nil {
+				last = "last " + time.Since(b.Metrics.At).Round(time.Second).String() + " ago"
+			}
+			fmt.Printf("\n%s: its agent doesn't answer (%s): hung, or too busy\n", b.Name, last)
 		}
 	}
 	return nil

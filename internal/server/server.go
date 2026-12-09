@@ -60,6 +60,9 @@ type Server struct {
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
+	watchMu sync.Mutex
+	watches map[string]*watch // by box, as PollMetrics last saw them
+
 	// files is what SyncBoxFiles last wrote into each running box, by
 	// name and path; a box that starts or stops loses its entry.
 	files map[string]map[string]boxFileWrite
@@ -162,6 +165,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	for _, name := range conf.Sorted(c.Boxes) {
 		b := c.Boxes[name]
 		v := api.Box{Name: name, Image: b.Workload.Image, Network: b.Network, State: s.state(conf.KindBox, name)}
+		v.Metrics, v.Unresponsive = s.watched(name)
 		if b.Address.IsValid() {
 			v.IP = b.Address.String()
 		}
@@ -457,25 +461,6 @@ func (s *Server) command(name string, args []string, root bool, term string) (*e
 		args = append([]string{"env", "TERM=" + term}, args...)
 	}
 	return rt.Command(m, args)
-}
-
-// metrics asks the running box what it measures in itself, now: nothing
-// polls or keeps it.
-func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if _, err := s.box(name); err != nil {
-		reply(w, nil, err)
-		return
-	}
-	rt, m := s.Run.Running(conf.KindBox, name)
-	if rt == nil {
-		reply(w, nil, fmt.Errorf("%s is not running", name))
-		return
-	}
-	at := time.Now()
-	met, err := rt.Metrics(m)
-	met.At = at
-	reply(w, met, err)
 }
 
 // exec runs a command on a pty in the box, then switches the connection to
