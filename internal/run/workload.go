@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -53,7 +54,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		return err
 	}
 	st := r.store(conf.KindBox)
-	st.Op, st.Workload = sup.op, c.Workload
+	st.Op, st.Workload = sup.op, r.workload
 	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
 	if err != nil {
 		return err
@@ -106,7 +107,7 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 		return err
 	}
 	st := r.store(conf.KindService)
-	st.Op, st.Workload = sup.op, c.Workload
+	st.Op, st.Workload = sup.op, r.workload
 	img, err := image(ctx, st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
 	if err != nil {
 		return err
@@ -189,6 +190,17 @@ func (r *Runner) store(kind string) box.Store {
 		return box.Store{Dir: filepath.Join(r.State, "services"), Dataset: r.Dataset + "/services", Images: images}
 	}
 	return box.Store{Dir: r.State, Dataset: r.Dataset + "/boxes", Images: images}
+}
+
+// workload reports whether full has a box or service conf file, whether
+// or not that file is valid.
+func (r *Runner) workload(full string) bool {
+	for _, kind := range []string{conf.KindBox, conf.KindService} {
+		if _, err := os.Lstat(conf.Path(r.Conf, kind, full)); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // bare is kind/name's machine with only its paths filled in.

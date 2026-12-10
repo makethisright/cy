@@ -338,3 +338,18 @@ func TestReseedWhy(t *testing.T) {
 		t.Errorf("forced: got %q, %v", why, err)
 	}
 }
+
+// A conf file that doesn't load still owns its name, so the migration
+// beside it refuses to guess.
+func TestWorkloadInvalidConf(t *testing.T) {
+	r := &Runner{Conf: t.TempDir()}
+	path := conf.Path(r.Conf, conf.KindBox, "web.data")
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	os.WriteFile(path, []byte("not ini"), 0o600)
+	if !r.workload("web.data") {
+		t.Error("web.data's invalid conf doesn't count")
+	}
+	if r.workload("web") {
+		t.Error("web has no conf but counts")
+	}
+}
