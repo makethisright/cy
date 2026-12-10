@@ -24,6 +24,10 @@ func (s Store) Snapshot(name, snap string) ([]string, error) {
 	disks := []string{""}
 	for _, d := range []string{Root, Data, Prev} {
 		ok, err := exists(s.volume(name, d) + "@" + snap)
+		if err == nil && !ok && d == Root {
+			// A reseed is between its renames.
+			err = fmt.Errorf("%s has no root disk right now; try again", name)
+		}
 		if err != nil {
 			return nil, errors.Join(err, s.DropSnapshot(name, snap))
 		}
