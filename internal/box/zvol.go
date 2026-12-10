@@ -13,12 +13,37 @@ import (
 	"github.com/makethisright/cy/internal/sh"
 )
 
-// A workload's disk is a sparse zvol, <Dataset>/<name>, with volmode=dev:
-// the host never scans what the workload writes to it for partitions.
-// It is either a clone of its image's snapshot (see Images) or, if the
-// workload asked for a smaller disk than the image's, a zvol of its own.
+// A workload's disks are sparse zvols with volmode=dev, under a dataset
+// of its own (see Store): the host never scans what the workload writes
+// to them for partitions. Its root disk is either a clone of its image's
+// snapshot (see Images) or, if the workload asked for a smaller disk than
+// the image's, a zvol of its own.
 
-func (s Store) volume(name string) string { return s.Dataset + "/" + name }
+func (s Store) dataset(name string) string      { return s.Dataset + "/" + name }
+func (s Store) volume(name, disk string) string { return s.dataset(name) + "/" + disk }
+
+// Open readies name's dataset, making it if it has none, and mounting it
+// at Files(name) if it isn't. An old layout's disks and files move into
+// it first (see migrate).
+func (s Store) Open(name string) error {
+	if err := s.migrate(name); err != nil {
+		return fmt.Errorf("moving %s to the dataset layout: %w", name, err)
+	}
+	ds := s.dataset(name)
+	out, err := exec.Command("zfs", "get", "-H", "-o", "value", "mounted", ds).CombinedOutput()
+	switch {
+	case err == nil && strings.TrimSpace(string(out)) == "yes":
+		return nil
+	case err == nil:
+		return sh.Run("zfs", "mount", ds)
+	case !strings.Contains(string(out), "dataset does not exist"):
+		return fmt.Errorf("zfs get mounted %s: %v: %s", ds, err, strings.TrimSpace(string(out)))
+	}
+	if err := sh.Run("zfs", "create", "-p", path.Dir(ds)); err != nil {
+		return err
+	}
+	return sh.Run("zfs", "create", "-o", "mountpoint="+s.Files(name), ds)
+}
 
 // createVolume makes the sparse zvol vol, and its parent datasets if need
 // be, and waits for udev to link its device. It fails if vol already
@@ -59,24 +84,24 @@ func waitDevice(vol string) error {
 	return fmt.Errorf("%s did not appear", device(vol))
 }
 
-// Exists reports whether name has a zvol.
-func (s Store) Exists(name string) bool {
-	_, err := volsize(s.volume(name))
+// Exists reports whether name has the zvol disk.
+func (s Store) Exists(name, disk string) bool {
+	_, err := volsize(s.volume(name, disk))
 	return err == nil
 }
 
-// Destroy removes name's zvol, if it has one.
-func (s Store) Destroy(name string) error {
-	if !s.Exists(name) {
+// Destroy removes name's zvol disk, if it has one.
+func (s Store) Destroy(name, disk string) error {
+	if !s.Exists(name, disk) {
 		return nil
 	}
-	return sh.Run("zfs", "destroy", s.volume(name))
+	return sh.Run("zfs", "destroy", s.volume(name, disk))
 }
 
-// Grow raises name's zvol to size bytes. It never shrinks one, which would
-// cut off the end of its filesystem. The filesystem grows separately: a VM
-// grows its own, and runc grows a container's on start.
-func (s Store) Grow(name string, size int64) error { return grow(s.volume(name), size, s.op) }
+// Grow raises name's root disk to size bytes. It never shrinks one, which
+// would cut off the end of its filesystem. The filesystem grows
+// separately: a VM grows its own, and runc grows a container's on start.
+func (s Store) Grow(name string, size int64) error { return grow(s.volume(name, Root), size, s.op) }
 
 // grow raises vol to size bytes, telling op first if it has to.
 func grow(vol string, size int64, op func(string)) error {

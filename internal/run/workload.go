@@ -224,6 +224,14 @@ func (r *Runner) runtime(want string) (driver.Runtime, error) {
 // workload has volumes to fill from the old root after a reseed (boxes
 // do, services don't).
 func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int, volumes bool) (*box.Box, error) {
+	for _, d := range []string{"tmp", "run", "logs"} {
+		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if err := st.Open(name); err != nil {
+		return nil, err
+	}
 	meta := imagePath(st, name)
 	progress := func(line string) { log.Print(line) }
 	b, err := loadImage(meta)
@@ -240,7 +248,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		// A volume new with the new image is filled from the old root.
 		next := &box.Box{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
 		if volumes {
-			next.FillFrom = name + ".prev"
+			next.FillFrom = box.Prev
 		}
 		// A reseed that failed after the new disk took the name
 		// (ErrReplaced) still records it below, so the file matches the
@@ -275,14 +283,9 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	for _, d := range []string{"disks", "run", "logs"} {
-		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
-			return nil, err
-		}
-	}
 	// A disk without its defaults: a seed that died part way, or a state
 	// dir that lost its files. Either way it's not ours to throw away.
-	if st.Exists(name) {
+	if st.Exists(name, box.Root) {
 		return nil, fmt.Errorf("%s exists but %s doesn't; destroy the zvol to reseed it, or restore the file", st.DiskPath(name), meta)
 	}
 	if w.Image == "" {
@@ -343,7 +346,7 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 	case keep:
 		return "", "", nil
 	case b.FillFrom != "":
-		// The last reseed's volumes aren't filled from <name>.prev yet,
+		// The last reseed's volumes aren't filled from its prev disk yet,
 		// and another would destroy it.
 		return "", "", nil
 	}
@@ -430,15 +433,9 @@ func saveImage(path string, b *box.Box) error {
 	return os.Rename(path+".tmp", path)
 }
 
-func prevPath(st box.Store, name string) string {
-	return filepath.Join(st.Dir, "disks", name+".prev.json")
-}
-
-func reseedPath(st box.Store, name string) string {
-	return filepath.Join(st.Dir, "disks", name+".reseed")
-}
-
-func imagePath(st box.Store, name string) string { return filepath.Join(st.Dir, "disks", name+".json") }
+func prevPath(st box.Store, name string) string   { return filepath.Join(st.Files(name), "prev.json") }
+func reseedPath(st box.Store, name string) string { return filepath.Join(st.Files(name), "reseed") }
+func imagePath(st box.Store, name string) string  { return filepath.Join(st.Files(name), "image.json") }
 
 func loadImage(path string) (*box.Box, error) {
 	data, err := os.ReadFile(path)

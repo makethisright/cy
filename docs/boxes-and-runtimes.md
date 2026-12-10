@@ -2,15 +2,27 @@
 
 ## Disks and Image Seeding
 
-A box uses a persistent ext4 filesystem on a sparse ZFS zvol.
+A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS dataset of its own, `$CYAC_ZFS/boxes/<name>` (`$CYAC_ZFS/services/<name>` for services), which holds its disks and the files that go with them:
+
+| Path | What it is |
+| --- | --- |
+| `<dataset>/root` | The root disk. |
+| `<dataset>/data` | The data disk, with the box's volumes. |
+| `<dataset>/prev` | The root disk before the last reseed. |
+| `<dataset>/new` | The disk a reseed is making. |
+| `image.json` | The image's defaults, in the dataset's mount point `$CYAC_DIR/disks/<name>` (`$CYAC_DIR/services/disks/<name>` for services). |
+| `prev.json` | The same for `prev`. |
+| `reseed` | A reseed `cyac reseed` asked for. |
+
+A box or service whose disks are still in the layout from before these datasets, as zvols named `<name>`, `<name>.data` and `<name>.prev` beside the others, moves into its dataset on its next start.
 
 On a box's first start:
 
 1. `cyac` resolves `Image=` (a registry reference or an uncompressed `docker save` tarball) to the platform config digest.
 2. If the digest is not cached, `cyac` unpacks it onto `$CYAC_ZFS/images/<id>` (ext4, minimum **1 GiB**) with an empty `/etc/machine-id`.
-3. `cyac` snapshots that volume, clones it to `$CYAC_ZFS/boxes/<name>`, and grows the clone to `DiskSize=`. If `DiskSize=` is smaller than the image volume, `cyac` unpacks a separate copy instead.
+3. `cyac` snapshots that volume, clones it to `$CYAC_ZFS/boxes/<name>/root`, and grows the clone to `DiskSize=`. If `DiskSize=` is smaller than the image volume, `cyac` unpacks a separate copy instead.
 4. `cyac` records the last seed time in `$CYAC_DIR/images/<id>.json`. ZFS prevents destroying cached image snapshots while clones exist.
-5. `cyac` writes image defaults (`mode`, command, `Env`, `WorkingDir`, `USER`, login user, `expose`, `credentials`, `keep_root`, `volumes`) to `$CYAC_DIR/disks/<name>.json` (or `$CYAC_DIR/services/disks/<name>.json` for services).
+5. `cyac` writes image defaults (`mode`, command, `Env`, `WorkingDir`, `USER`, login user, `expose`, `credentials`, `keep_root`, `volumes`) to `image.json` in the box's dataset.
 
 On every start, `cyac` writes `/etc/machine-id` (kept across reseeds), `/etc/systemd/network/10-cyac.network`, and `/etc/resolv.conf`. On the first start, it writes the hostname and `/etc/hosts` if missing. All other changes persist across stops, starts, and host reboots.
 
@@ -19,12 +31,12 @@ On every start, `cyac` writes `/etc/machine-id` (kept across reseeds), `/etc/sys
 Unless `Root=keep` or the image label `cyac.nullvoid.space/root=keep` is set (or `Image=` is unset), `cyac` checks on start whether `Image=` resolves to a different digest:
 
 - On start, `cyac` checks whether `Image=` changed or its registry tag moved (with a **5-second** timeout).
-- When the digest differs, `cyac` clones the new image to `<name>.new`, copies SSH host keys from the old root, and swaps it with `zfs rename`.
-- The previous root remains at `<name>.prev` (and `disks/<name>.prev.json`) until the next reseed.
+- When the digest differs, `cyac` clones the new image to `new`, copies SSH host keys from the old root, and swaps it with `zfs rename`.
+- The previous root remains at `prev` (and `prev.json`) until the next reseed.
 - If the registry check times out or reseeding fails, the box starts on its existing disk and logs the error.
 - Removing `Image=` keeps the existing disk.
 
-`cyac reseed [--force] <name>` writes `$CYAC_DIR/disks/<name>.reseed` and calls `systemctl try-restart`:
+`cyac reseed [--force] <name>` writes `reseed` in the box's dataset and calls `systemctl try-restart`:
 
 - If the box is running, it restarts and reseeds without the **5-second** timeout, failing if the registry is unreachable.
 - If the box is stopped, the reseed occurs on its next start.
@@ -37,10 +49,10 @@ Unless `Root=keep` or the image label `cyac.nullvoid.space/root=keep` is set (or
 
 Box volumes combine image `VOLUME` entries and `Volume=` keys. Services do not have volumes.
 
-- All volumes of a box share one ext4 zvol at `$CYAC_ZFS/boxes/<name>.data`, sized to `DataSize=` (or `DiskSize=` if unset).
+- All volumes of a box share one ext4 zvol at `$CYAC_ZFS/boxes/<name>/data`, sized to `DataSize=` (or `DiskSize=` if unset).
 - Each volume uses a systemd-escaped directory name (for example, `var-lib-docker` for `/var/lib/docker`). `cyac-init` bind-mounts volumes from `/dev/vdb` in VMs; the host bind-mounts them under `runc`.
 - A new volume is copied once from the root disk at that path, or from an existing parent volume on the data disk if nested inside one. A volume added during a reseed is copied from the previous root if present there.
-- Volume lists only grow. To remove a volume, delete its path from `kept_volumes` in `$CYAC_DIR/disks/<name>.json` and remove its directory from the data disk.
+- Volume lists only grow. To remove a volume, delete its path from `kept_volumes` in `$CYAC_DIR/disks/<name>/image.json` and remove its directory from the data disk.
 - A volume path must be absolute and must not be `/`. Under `runc` and `runsc`, mounting a volume over `/etc` hides the network config written before bind-mounting. In VMs, `cyac-init` mounts volumes before writing network config.
 
 Increasing `DiskSize=` grows the root zvol on the next start, and grows the data zvol if `DataSize=` is unset. Neither disk shrinks. For the root disk, VMs grow their own filesystem (`x-systemd.growfs` or `resize2fs /dev/vda`), while `runc` runs an online `resize2fs` on the host. For the data disk, the host always runs an offline `e2fsck -fp` and `resize2fs` on start for both VMs and `runc`.

@@ -101,7 +101,7 @@ func exposes(labels map[string]string) (map[string]int, error) {
 // few seconds.
 func (s Store) Seed(b *Box, sizeBytes int64, progress func(string)) error {
 	s.op(api.OpSeeding)
-	return s.seed(b, s.volume(b.Name), sizeBytes, progress)
+	return s.seed(b, s.volume(b.Name, Root), sizeBytes, progress)
 }
 
 // seed makes vol, a new disk for b, as Seed describes.
@@ -142,7 +142,7 @@ func (s Store) seed(b *Box, vol string, sizeBytes int64, progress func(string)) 
 		}
 	} else {
 		progress(fmt.Sprintf("%s is smaller than the image's %s, unpacking it again", mib(sizeBytes), mib(imageSize)))
-		if _, err := unpack(img, filepath.Join(s.Dir, "disks"), vol, sizeBytes, progress); err != nil {
+		if _, err := unpack(img, s.tmp(), vol, sizeBytes, progress); err != nil {
 			return err
 		}
 	}

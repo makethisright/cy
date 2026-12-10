@@ -38,7 +38,7 @@ func cmpLen(x, y string) int {
 	return strings.Compare(x, y)
 }
 
-// FillVolumes readies name's data disk, <name>.data, for want (see
+// FillVolumes readies name's data disk for want (see
 // Volumes): it makes it, an empty ext4 of sizeBytes, if there is none,
 // and grows it to sizeBytes if there is. A volume b.Kept lacks gets its
 // directory there filled with what the root disk has at its path, as
@@ -61,16 +61,16 @@ func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func
 	if len(want) == 0 {
 		return false, nil
 	}
-	data := s.volume(b.Name + ".data")
-	if !s.Exists(b.Name + ".data") {
-		// Made as <name>.data.new and renamed once it has a filesystem,
-		// so a start that dies halfway leaves no unformatted data disk.
+	data := s.volume(b.Name, Data)
+	if !s.Exists(b.Name, Data) {
+		// Made as data.new and renamed once it has a filesystem, so a
+		// start that dies halfway leaves no unformatted data disk.
 		s.op(api.OpVolumes)
 		progress("making the data disk " + data)
-		if err := s.Destroy(b.Name + ".data.new"); err != nil {
+		if err := s.Destroy(b.Name, nextData); err != nil {
 			return false, err
 		}
-		next := data + ".new"
+		next := s.volume(b.Name, nextData)
 		if err := createVolume(next, sizeBytes); err != nil {
 			return false, err
 		}
@@ -96,8 +96,8 @@ func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func
 	s.op(api.OpVolumes)
 	// The data disk first, then the roots to fill from, in order.
 	ms := []mount{{device(data), "rw"}}
-	if b.FillFrom != "" && s.Exists(b.FillFrom) {
-		ms = append(ms, mount{s.DiskPath(b.FillFrom), "ro"})
+	if b.FillFrom != "" && s.Exists(b.Name, b.FillFrom) {
+		ms = append(ms, mount{device(s.volume(b.Name, b.FillFrom)), "ro"})
 	}
 	ms = append(ms, mount{s.DiskPath(b.Name), "ro"})
 	err := s.mounted(b.Name, func(dirs []string) error {
