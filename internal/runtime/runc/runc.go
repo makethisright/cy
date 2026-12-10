@@ -23,6 +23,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/sh"
 )
@@ -223,6 +224,11 @@ func (r Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) 
 		return nil, errors.New("a box under runsc can't be reached from the host")
 	}
 	return driver.DialIn(m.Link.Netns, addr)
+}
+
+// Metrics come from cyac-init's agent, which only runs in VMs.
+func (Runtime) Metrics(*driver.Machine) (api.Metrics, error) {
+	return api.Metrics{}, driver.ErrNoMetrics
 }
 
 func (r Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {

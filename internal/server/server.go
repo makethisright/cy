@@ -60,6 +60,9 @@ type Server struct {
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
+	watchMu sync.Mutex
+	watches map[string]*watch // by box, as PollMetrics last saw them
+
 	// files is what SyncBoxFiles last wrote into each running box, by
 	// name and path; a box that starts or stops loses its entry.
 	files map[string]map[string]boxFileWrite
@@ -75,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("GET /v1/boxes/{name}/metrics", s.metrics)
 	mux.HandleFunc("GET /v1/boxes/{name}/credentials", s.credentialSlots)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
 	mux.HandleFunc("GET /v1/credentials", s.listCredentials)
@@ -161,6 +165,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	for _, name := range conf.Sorted(c.Boxes) {
 		b := c.Boxes[name]
 		v := api.Box{Name: name, Image: b.Workload.Image, Network: b.Network, State: s.state(conf.KindBox, name)}
+		v.Metrics, v.Unresponsive = s.watched(name, v.State)
 		if b.Address.IsValid() {
 			v.IP = b.Address.String()
 		}

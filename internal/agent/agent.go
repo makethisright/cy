@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/term"
+
+	"github.com/makethisright/cy/internal/api"
 )
 
 // Config tells cyac-init what to run.
@@ -152,6 +154,10 @@ const Port = 52
 // TCP ports in the VM, for the proxy (see DialTCP).
 const ForwardPort = 53
 
+// MetricsPort is the vsock port where the agent answers with one line:
+// api.Metrics as JSON, or "ERR <reason>" (see ReadMetrics).
+const MetricsPort = 54
+
 // Exec starts an exec stream, as one line of JSON. After it the host
 // sends raw terminal input and the guest sends frames: a type byte, a
 // big-endian uint32 length, and that many bytes.
@@ -246,6 +252,54 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 	}
 	conn.SetDeadline(time.Time{})
 	return conn, nil
+}
+
+// ReadMetrics asks the agent in the VM behind uds what it measures there
+// (see MetricsPort). The guest is untrusted: its answer is cut at 64 KiB
+// and rejected if it doesn't add up.
+func ReadMetrics(uds string) (api.Metrics, error) {
+	var m api.Metrics
+	conn, err := dialPort(uds, MetricsPort)
+	if err != nil {
+		return m, fmt.Errorf("%w; a box started before cyac had metrics needs a restart", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	line, err := bufio.NewReader(io.LimitReader(conn, 64<<10)).ReadBytes('\n')
+	if err != nil {
+		return m, fmt.Errorf("metrics: %w", err)
+	}
+	if reason, ok := strings.CutPrefix(string(line), "ERR "); ok {
+		return m, fmt.Errorf("metrics: %s", strings.TrimSpace(reason))
+	}
+	if err := json.Unmarshal(line, &m); err != nil {
+		return m, fmt.Errorf("metrics: %w", err)
+	}
+	return m, CheckMetrics(m)
+}
+
+// CheckMetrics reports what doesn't add up in m.
+func CheckMetrics(m api.Metrics) error {
+	for _, l := range m.Load {
+		if !(l >= 0 && l < 1e6) { // NaN fails too
+			return fmt.Errorf("metrics: load %v", l)
+		}
+	}
+	if m.MemAvailable > m.MemTotal {
+		return fmt.Errorf("metrics: %d bytes available of %d", m.MemAvailable, m.MemTotal)
+	}
+	for name, d := range m.Disks {
+		if name != "root" && name != "data" {
+			return fmt.Errorf("metrics: unknown disk %q", name)
+		}
+		if d.Free > d.Size {
+			return fmt.Errorf("metrics: %s disk has %d bytes free of %d", name, d.Free, d.Size)
+		}
+	}
+	if _, ok := m.Disks["root"]; !ok {
+		return errors.New("metrics: no root disk")
+	}
+	return nil
 }
 
 // Run runs args in the VM behind uds with this process's terminal, and
