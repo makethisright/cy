@@ -127,6 +127,12 @@ func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
 // new SSH host keys.
 func (s *Server) importBox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	for _, k := range []string{"machine_id", "host_keys"} {
+		if v := q.Get(k); v != "" && v != "keep" && v != "new" {
+			reply(w, nil, fmt.Errorf("%s=%q: want keep or new", k, v))
+			return
+		}
+	}
 	id := run.Identity{NewMachineID: q.Get("machine_id") == "new", NewHostKeys: q.Get("host_keys") == "new"}
 	s.importMu.Lock()
 	defer s.importMu.Unlock()

@@ -14,7 +14,7 @@ A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS
 | `prev.json` | The same for `prev`. |
 | `reseed` | A reseed `cyac reseed` asked for. |
 
-A box or service whose disks are still in the layout from before these datasets, as zvols named `<name>`, `<name>.data` and `<name>.prev` beside the others, moves into its dataset on its next start. Until then, `cyac reseed` and the credentials pushed into a running box don't find its files. If another box or service is named like one of its disks, such as `<name>.data` in tenant `data`, the start fails and the disks have to be moved by hand.
+A box or service whose disks are still in the layout from before these datasets, as zvols named `<name>`, `<name>.data` and `<name>.prev` beside the others, moves into its dataset on its next start. Until then, `cyac reseed` and the credentials pushed into a running box don't find its files, and `cyac export` refuses it. If another box or service is named like one of its disks, such as `<name>.data` in tenant `data`, the start fails and the disks have to be moved by hand.
 
 On a box's first start:
 
