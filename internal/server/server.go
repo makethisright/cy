@@ -53,7 +53,8 @@ type Server struct {
 	// Credentials are what boxes can ask for (see SyncBoxFiles).
 	Credentials credential.Store
 
-	mu sync.Mutex // serializes route changes
+	mu       sync.Mutex // serializes route changes
+	importMu sync.Mutex // serializes imports
 
 	syncMu   sync.Mutex        // serializes SyncBoxFiles
 	fileErrs map[string]string // its last error by box:path, under syncMu
@@ -78,6 +79,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("GET /v1/boxes/{name}/export", s.export)
+	mux.HandleFunc("POST /v1/boxes/import", s.importBox)
 	mux.HandleFunc("GET /v1/boxes/{name}/metrics", s.metrics)
 	mux.HandleFunc("GET /v1/boxes/{name}/credentials", s.credentialSlots)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
@@ -342,20 +345,8 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if len(ports) == 0 {
 		return nil, errors.New("no ports given, and the image exposes none")
 	}
-	for n, p := range ports {
-		if !conf.ValidName(n) {
-			return nil, fmt.Errorf("invalid port name %q", n)
-		}
-		if p < 1 || p > 65535 {
-			return nil, fmt.Errorf("%s: need a port between 1 and 65535", n)
-		}
-	}
-	// autocert only serves hosts that pass the same check (no "--" in
-	// positions 3 and 4, no trailing hyphen).
-	for h := range proxy.Hosts(name, s.Domain, proxy.Route{Ports: ports}) {
-		if _, err := idna.Lookup.ToASCII(h); err != nil {
-			return nil, fmt.Errorf("%s can't get a certificate: %w", h, err)
-		}
+	if err := s.checkPorts(name, ports); err != nil {
+		return nil, err
 	}
 	public := map[string]bool{}
 	maps.Copy(public, old.Public)
@@ -373,6 +364,26 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)))
 	go s.SyncBoxFiles()
 	return route, s.RoutesChanged()
+}
+
+// checkPorts fails unless box name can expose ports.
+func (s *Server) checkPorts(name string, ports map[string]int) error {
+	for n, p := range ports {
+		if !conf.ValidName(n) {
+			return fmt.Errorf("invalid port name %q", n)
+		}
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("%s: need a port between 1 and 65535", n)
+		}
+	}
+	// autocert only serves hosts that pass the same check (no "--" in
+	// positions 3 and 4, no trailing hyphen).
+	for h := range proxy.Hosts(name, s.Domain, proxy.Route{Ports: ports}) {
+		if _, err := idna.Lookup.ToASCII(h); err != nil {
+			return fmt.Errorf("%s can't get a certificate: %w", h, err)
+		}
+	}
+	return nil
 }
 
 // exposed is what expose answers: every host, with how many live tokens

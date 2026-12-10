@@ -59,6 +59,25 @@ func (c *Client) Do(method, path string, in, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+// Stream sends body (if non-nil) as it is and returns the reply's body,
+// for requests whose bodies aren't JSON, such as export files. The
+// caller closes it.
+func (c *Client) Stream(method, path string, body io.Reader) (io.ReadCloser, error) {
+	req, err := http.NewRequest(method, "http://cyac"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		defer resp.Body.Close()
+		return nil, apiError(resp)
+	}
+	return resp.Body, nil
+}
+
 // Exec runs args in the box with the local terminal attached.
 func (c *Client) Exec(name string, args []string, root bool) error {
 	req := api.Exec{Args: args, Root: root}

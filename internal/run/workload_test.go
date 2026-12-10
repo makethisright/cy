@@ -53,10 +53,10 @@ func seeded(t *testing.T, dir, name, meta string) {
 	if !strings.Contains(meta, "machine_id") {
 		meta = strings.Replace(meta, "{", `{"machine_id":"`+testMachineID+`",`, 1)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "disks"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "disks", name), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "disks", name+".json"), []byte(meta), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "disks", name, "image.json"), []byte(meta), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -69,7 +69,7 @@ func fakeZFS(t *testing.T, zvols bool) string {
 	log := filepath.Join(bin, "log")
 	get := "echo 1073741824"
 	if !zvols {
-		get = "exit 1"
+		get = "{ echo dataset does not exist >&2; exit 1; }"
 	}
 	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n[ \"$1\" = get ] && " + get + "\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "zfs"), []byte(script), 0o755); err != nil {
@@ -116,10 +116,10 @@ func TestBox(t *testing.T) {
 		t.Errorf("cpus %d, mem %d", m.CPUs, m.MemMiB)
 	}
 	// The 1 GiB zvol grows to the default 10 GiB DiskSize.
-	if m.Disk != "/dev/zvol/tank/cyac/boxes/a" {
+	if m.Disk != "/dev/zvol/tank/cyac/boxes/a/root" {
 		t.Errorf("disk %s", m.Disk)
 	}
-	if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize=10737418240 tank/cyac/boxes/a\n") {
+	if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize=10737418240 tank/cyac/boxes/a/root\n") {
 		t.Errorf("zvol not grown: %s", calls)
 	}
 	if f.ran[0] != "ip tuntap add dev cyb0-3 mode tap" {
@@ -161,7 +161,7 @@ func TestBoxDataSize(t *testing.T) {
 		if err := r.Start(context.Background(), "cybox", "a"); err != nil {
 			t.Fatal(err)
 		}
-		if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize="+tc.want+" tank/cyac/boxes/a.data\n") {
+		if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize="+tc.want+" tank/cyac/boxes/a/data\n") {
 			t.Errorf("%q: data disk not grown to %s: %s", tc.keys, tc.want, calls)
 		}
 	}
@@ -210,7 +210,7 @@ func TestService(t *testing.T) {
 	if !reflect.DeepEqual(m.Link, want) || m.Secrets != "/run/credentials/cyservice@proxy.service" || m.Init.DNS != "10.42.255.0" { // its gateway end
 		t.Errorf("link %+v, secrets %q, dns %q", m.Link, m.Secrets, m.Init.DNS)
 	}
-	if m.Disk != "/dev/zvol/tank/cyac/services/proxy" {
+	if m.Disk != "/dev/zvol/tank/cyac/services/proxy/root" {
 		t.Errorf("service disk %s is outside the services dataset", m.Disk)
 	}
 }
@@ -286,7 +286,7 @@ func TestServiceRuntime(t *testing.T) {
 
 func TestReseedWhy(t *testing.T) {
 	st := box.Store{Dir: t.TempDir()}
-	if err := os.MkdirAll(filepath.Join(st.Dir, "disks"), 0o700); err != nil {
+	if err := os.MkdirAll(st.Files("a"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// img:1 has moved on to sha256:new; img:offline can't be resolved.
@@ -336,5 +336,20 @@ func TestReseedWhy(t *testing.T) {
 	}
 	if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1", Root: "keep"}, kept); err != nil || why == "" {
 		t.Errorf("forced: got %q, %v", why, err)
+	}
+}
+
+// A conf file that doesn't load still owns its name, so the migration
+// beside it refuses to guess.
+func TestWorkloadInvalidConf(t *testing.T) {
+	r := &Runner{Conf: t.TempDir()}
+	path := conf.Path(r.Conf, conf.KindBox, "web.data")
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	os.WriteFile(path, []byte("not ini"), 0o600)
+	if !r.workload("web.data") {
+		t.Error("web.data's invalid conf doesn't count")
+	}
+	if r.workload("web") {
+		t.Error("web has no conf but counts")
 	}
 }

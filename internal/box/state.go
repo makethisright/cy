@@ -26,7 +26,7 @@ type Box struct {
 	// when it first appeared (see FillVolumes). A volume stays mounted
 	// even if the image and the file stop naming it.
 	Kept []string `json:"kept_volumes,omitempty"`
-	// FillFrom names the disk a reseed just replaced (<name>.prev). A
+	// FillFrom names the disk a reseed just replaced (Prev). A
 	// volume new since then is filled from it first, so data a box kept
 	// on its root moves to the data disk instead of being lost; the next
 	// FillVolumes clears it.
@@ -67,17 +67,23 @@ type Defaults struct {
 }
 
 // Store is where a kind of workload keeps its files, and its disks as
-// ZFS zvols:
+// ZFS zvols. Each workload has a dataset of its own, which holds its
+// disks and the files that go with them, so they move, snapshot and
+// send as one:
 //
-//	<dataset>/<name>               disk, at /dev/zvol/<dataset>/<name>,
+//	<dataset>/<name>               mounted at <dir>/disks/<name> (Files)
+//	<dataset>/<name>/root          root disk, at /dev/zvol/<dataset>/<name>/root,
 //	                               usually a clone of an image (see Images)
-//	<dataset>/<name>.new           the disk a reseed is making (see Reseed)
-//	<dataset>/<name>.prev          the disk before the last reseed
-//	<dataset>/<name>.data          a box's data disk: its volumes, which
+//	<dataset>/<name>/new           the disk a reseed is making (see Reseed)
+//	<dataset>/<name>/prev          the root disk before the last reseed
+//	<dataset>/<name>/data          a box's data disk: its volumes, which
 //	                               outlive reseeds (see FillVolumes)
-//	<dir>/disks/<name>.json        what seeding learned from the image (Box)
+//	<dir>/disks/<name>/image.json  what seeding learned from the image (Box)
+//	<dir>/disks/<name>/prev.json   the same for the prev disk
+//	<dir>/disks/<name>/reseed      a reseed `cyac reseed` asked for
 //	<dir>/run/<name>/              runtime files while running (bundle, sockets)
 //	<dir>/logs/<name>.console.log  console, across runs
+//	<dir>/tmp/                     scratch: unpacked images, disks mounted on the host
 type Store struct {
 	Dir     string
 	Dataset string
@@ -85,6 +91,9 @@ type Store struct {
 	// Op, if set, hears of each long step as it begins (api.OpSeeding,
 	// OpReseeding, OpResizing, OpVolumes), for the workload's state.
 	Op func(op string)
+	// Workload, if set, reports whether a full name is a box's or a
+	// service's in the conf, for migrate.
+	Workload func(full string) bool
 }
 
 func (s Store) op(op string) {
@@ -93,8 +102,19 @@ func (s Store) op(op string) {
 	}
 }
 
-func (s Store) DiskPath(name string) string { return device(s.volume(name)) }
-func (s Store) DataPath(name string) string { return device(s.volume(name + ".data")) }
+// A workload's disks, by their names in its dataset.
+const (
+	Root     = "root"
+	Data     = "data"
+	Prev     = "prev"
+	next     = "new"
+	nextData = "data.new"
+)
+
+func (s Store) Files(name string) string    { return filepath.Join(s.Dir, "disks", name) }
+func (s Store) tmp() string                 { return filepath.Join(s.Dir, "tmp") }
+func (s Store) DiskPath(name string) string { return device(s.volume(name, Root)) }
+func (s Store) DataPath(name string) string { return device(s.volume(name, Data)) }
 func (s Store) RunDir(name string) string   { return filepath.Join(s.Dir, "run", name) }
 func (s Store) ConsoleLog(name string) string {
 	return filepath.Join(s.Dir, "logs", name+".console.log")

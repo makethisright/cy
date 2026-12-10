@@ -118,5 +118,4 @@ To remove a box:
 2. Run `cyac stop <name>`.
 3. Delete the `.cybox` file.
 4. Run `systemctl daemon-reload`.
-5. Destroy `$CYAC_ZFS/boxes/<name>` with `zfs destroy` (plus `.data` and `.prev` if present).
-6. Delete `$CYAC_DIR/disks/<name>.json` (plus `<name>.prev.json` and `<name>.reseed` if present).
+5. Destroy the box's dataset, with its disks and files, with `zfs destroy -r $CYAC_ZFS/boxes/<name>`. A box that hasn't started since the dataset layout came in still has its disks as `$CYAC_ZFS/boxes/<name>`, `<name>.data` and `<name>.prev`, and its files as `$CYAC_DIR/disks/<name>.json`, `<name>.prev.json` and `<name>.reseed`: remove each that is there. If a workload named `<name>.data`, `<name>.prev` or `<name>.root` exists (such as `<name>` in tenant `data`), those names may be its disk and files instead: leave them.

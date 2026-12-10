@@ -250,8 +250,8 @@ func TestCredentialSlots(t *testing.T) {
 		CredentialAbout: map[string]string{"token": "joins the tailnet"},
 	}}
 	data, _ := json.Marshal(img)
-	os.MkdirAll(filepath.Join(s.Run.State, "disks"), 0o755)
-	if err := os.WriteFile(filepath.Join(s.Run.State, "disks", "a.json"), data, 0o644); err != nil {
+	os.MkdirAll(filepath.Join(s.Run.State, "disks", "a"), 0o755)
+	if err := os.WriteFile(filepath.Join(s.Run.State, "disks", "a", "image.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s.Credentials.Set(credential.Scope{Tenant: "default"}, "key", []byte("all"))

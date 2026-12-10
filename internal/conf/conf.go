@@ -15,8 +15,10 @@
 package conf
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -321,13 +323,39 @@ var sections = map[string]string{
 	KindBox:     "Box",
 }
 
+// CheckNew reports whether data, as the file of kind/full, would load
+// beside the objects in dir, which must not have one by that name yet.
+func CheckNew(dir, kind, full string, data []byte) error {
+	name, tenant, ok := SplitName(full)
+	if !ok {
+		return fmt.Errorf("invalid name %q", full)
+	}
+	c, _, err := Load(dir)
+	if err != nil {
+		return err
+	}
+	if err := c.parse(bytes.NewReader(data), kind, name, tenant); err != nil {
+		return err
+	}
+	for _, p := range c.check() {
+		if p.Kind == kind && p.Name == full {
+			return p.Err
+		}
+	}
+	return nil
+}
+
 func (c *Config) parseFile(path, kind, name, tenant string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	secs, err := parseINI(f)
+	return c.parse(f, kind, name, tenant)
+}
+
+func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
+	secs, err := parseINI(r)
 	if err != nil {
 		return err
 	}

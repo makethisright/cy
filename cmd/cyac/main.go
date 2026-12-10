@@ -82,6 +82,7 @@ CYAC_RUNTIME=cloud-hypervisor, runc or runsc forces a runtime.`,
 		&cobra.Group{ID: "host", Title: "Run by the host's units:"},
 	)
 	root.AddCommand(boxCmds()...)
+	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
 	root.AddCommand(tokenCmd(), credentialCmd())
 	root.AddCommand(hostCmds()...)

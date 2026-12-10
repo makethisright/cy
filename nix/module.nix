@@ -50,9 +50,10 @@ in
       type = lib.types.str;
       example = "rpool/cyac";
       description = ''
-        ZFS dataset that box and service disks live under, as sparse zvols
-        (<dataset>/boxes/<name>, <dataset>/services/<name>; CYAC_ZFS). Its
-        pool must exist; cyac creates the datasets below it as needed.
+        ZFS dataset that boxes and services live under, each in a dataset
+        of its own with its disks as sparse zvols (<dataset>/boxes/<name>,
+        <dataset>/services/<name>; CYAC_ZFS). Its pool must exist; cyac
+        creates the datasets below it as needed.
       '';
     };
 
@@ -203,6 +204,10 @@ in
     systemd.services.cyac = {
       description = "cyac daemon";
       wantedBy = [ "multi-user.target" ];
+      # Export and import run zfs send and receive.
+      path = [ config.boot.zfs.package ];
+      wants = [ "zfs.target" ];
+      after = [ "zfs.target" ];
       environment.CYAC_DIR = cfg.stateDir;
       environment.CYAC_ZFS = cfg.dataset;
       serviceConfig = {

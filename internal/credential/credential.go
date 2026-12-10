@@ -70,6 +70,14 @@ func (s Store) Set(sc Scope, name string, data []byte) error {
 	return os.Rename(p+".new", p)
 }
 
+// Get returns credential name of sc.
+func (s Store) Get(sc Scope, name string) ([]byte, error) {
+	if !ValidName(name) {
+		return nil, fmt.Errorf("invalid credential name %q", name)
+	}
+	return os.ReadFile(s.path(sc, name))
+}
+
 // Remove deletes credential name of sc.
 func (s Store) Remove(sc Scope, name string) error {
 	if !ValidName(name) {

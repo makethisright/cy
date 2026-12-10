@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -53,7 +54,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		return err
 	}
 	st := r.store(conf.KindBox)
-	st.Op = sup.op
+	st.Op, st.Workload = sup.op, r.workload
 	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
 	if err != nil {
 		return err
@@ -106,7 +107,7 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 		return err
 	}
 	st := r.store(conf.KindService)
-	st.Op = sup.op
+	st.Op, st.Workload = sup.op, r.workload
 	img, err := image(ctx, st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
 	if err != nil {
 		return err
@@ -191,6 +192,17 @@ func (r *Runner) store(kind string) box.Store {
 	return box.Store{Dir: r.State, Dataset: r.Dataset + "/boxes", Images: images}
 }
 
+// workload reports whether full has a box or service conf file, whether
+// or not that file is valid.
+func (r *Runner) workload(full string) bool {
+	for _, kind := range []string{conf.KindBox, conf.KindService} {
+		if _, err := os.Lstat(conf.Path(r.Conf, kind, full)); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
 // bare is kind/name's machine with only its paths filled in.
 func (r *Runner) bare(kind, name string) *driver.Machine {
 	st := r.store(kind)
@@ -224,6 +236,14 @@ func (r *Runner) runtime(want string) (driver.Runtime, error) {
 // workload has volumes to fill from the old root after a reseed (boxes
 // do, services don't).
 func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int, volumes bool) (*box.Box, error) {
+	for _, d := range []string{"tmp", "run", "logs"} {
+		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if err := st.Open(name); err != nil {
+		return nil, err
+	}
 	meta := imagePath(st, name)
 	progress := func(line string) { log.Print(line) }
 	b, err := loadImage(meta)
@@ -240,7 +260,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		// A volume new with the new image is filled from the old root.
 		next := &box.Box{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
 		if volumes {
-			next.FillFrom = name + ".prev"
+			next.FillFrom = box.Prev
 		}
 		// A reseed that failed after the new disk took the name
 		// (ErrReplaced) still records it below, so the file matches the
@@ -275,14 +295,9 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	for _, d := range []string{"disks", "run", "logs"} {
-		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
-			return nil, err
-		}
-	}
 	// A disk without its defaults: a seed that died part way, or a state
 	// dir that lost its files. Either way it's not ours to throw away.
-	if st.Exists(name) {
+	if st.Exists(name, box.Root) {
 		return nil, fmt.Errorf("%s exists but %s doesn't; destroy the zvol to reseed it, or restore the file", st.DiskPath(name), meta)
 	}
 	if w.Image == "" {
@@ -343,7 +358,7 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 	case keep:
 		return "", "", nil
 	case b.FillFrom != "":
-		// The last reseed's volumes aren't filled from <name>.prev yet,
+		// The last reseed's volumes aren't filled from its prev disk yet,
 		// and another would destroy it.
 		return "", "", nil
 	}
@@ -424,21 +439,32 @@ func saveImage(path string, b *box.Box) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+	return writeAtomic(path, data)
+}
+
+// writeAtomic replaces path with data. The temporary file is made anew,
+// so a symlink left in its place, as an imported dataset might hold, is
+// never followed.
+func writeAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Rename(path+".tmp", path)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
-func prevPath(st box.Store, name string) string {
-	return filepath.Join(st.Dir, "disks", name+".prev.json")
-}
-
-func reseedPath(st box.Store, name string) string {
-	return filepath.Join(st.Dir, "disks", name+".reseed")
-}
-
-func imagePath(st box.Store, name string) string { return filepath.Join(st.Dir, "disks", name+".json") }
+func prevPath(st box.Store, name string) string   { return filepath.Join(st.Files(name), "prev.json") }
+func reseedPath(st box.Store, name string) string { return filepath.Join(st.Files(name), "reseed") }
+func imagePath(st box.Store, name string) string  { return filepath.Join(st.Files(name), "image.json") }
 
 func loadImage(path string) (*box.Box, error) {
 	data, err := os.ReadFile(path)
