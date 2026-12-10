@@ -114,14 +114,18 @@ func (i *Import) Finish(snap string, id Identity) error {
 	if err := st.Mount(name); err != nil {
 		return err
 	}
-	// The dataset came from elsewhere: its files are taken as they are,
-	// but not followed.
-	path := imagePath(st, name)
-	if fi, err := os.Lstat(path); err != nil {
+	// The dataset came from elsewhere: the host later writes and reads
+	// its files as root, so none may be a link or anything but a file.
+	entries, err := os.ReadDir(st.Files(name))
+	if err != nil {
 		return err
-	} else if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s isn't a regular file", path)
 	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			return fmt.Errorf("the export's %s isn't a regular file", e.Name())
+		}
+	}
+	path := imagePath(st, name)
 	b, err := loadImage(path)
 	if err != nil {
 		return err
