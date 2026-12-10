@@ -17,6 +17,8 @@
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
 //	GET    /v1/boxes/{name}/metrics  → Metrics, asked of a running VM's agent now
+//	GET    /v1/boxes/{name}/export[?credentials=yes]  → the box as an export file (package archive)
+//	POST   /v1/boxes/import[?name=<n>][&machine_id=new][&host_keys=new]  an export file → Imported
 //	PUT    /v1/state/{kind}/{name}   State, from a workload's supervisor (root only)
 //	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
 //	POST   /v1/tokens                NewToken → Token
@@ -192,6 +194,11 @@ type Expire struct {
 // Force. It overrides Root=keep.
 type Reseed struct {
 	Force bool `json:"force,omitempty"`
+}
+
+// Imported names the box an import made.
+type Imported struct {
+	Name string `json:"name"`
 }
 
 // Exec starts a command on a pty in the box. Rows and Cols set the initial

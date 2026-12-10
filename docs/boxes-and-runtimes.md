@@ -57,6 +57,28 @@ Box volumes combine image `VOLUME` entries and `Volume=` keys. Services do not h
 
 Increasing `DiskSize=` grows the root zvol on the next start, and grows the data zvol if `DataSize=` is unset. Neither disk shrinks. For the root disk, VMs grow their own filesystem (`x-systemd.growfs` or `resize2fs /dev/vda`), while `runc` runs an online `resize2fs` on the host. For the data disk, the host always runs an offline `e2fsck -fp` and `resize2fs` on start for both VMs and `runc`.
 
+## Export, Import, Clone, and Rename
+
+`cyac export <box> -o <file>` writes a box to a tar file. `cyac import <file>` makes a box from that file again, on the same host or another one. The file holds:
+
+| Entry | What it is |
+| --- | --- |
+| `manifest.json` | The format (`cyac-box/1`), the box's full name, and the snapshot it was sent from. |
+| `box.cybox` | The box's file. |
+| `route.json` | Its exposed ports, if it has any. |
+| `credentials/<name>` | Its own credentials, unencrypted, only with `cyac export --credentials`. |
+| `box/00000000`, ... | Its dataset as `zfs send -R`, in chunks of 4 MiB. `cat box/*` puts the stream back together. |
+
+The box's tokens and address do not go in the file. An imported box gets an address on its first start, and its tokens are created again. A running box can be exported: its disks are snapshotted together, as if its power was cut at that moment. Every disk goes in the file in full, including one cloned from an image.
+
+`cyac import` names the box `--name`, or by default the name it was exported under. The name can be in any tenant that exists on the host. The import refuses a name that a box or service already uses, or that still has a route or credentials. It refuses a box file that would not load on this host, for example one whose `Network=` the tenant doesn't have, before it receives the disks. `--machine-id` and `--host-keys` take `keep` (the default) or `new`. `new` gives the box its own machine ID, or removes its SSH host keys from `/etc/ssh` so that sshd creates new ones on the next boot. If the box's `/etc/hostname` still holds its old name, the import removes it and `/etc/hosts`, and the next start writes both for the new name.
+
+`cyac clone <box> <name>` is an export piped into an import. It defaults to `new` for the machine ID and host keys, and copies credentials only with `--credentials`.
+
+When run from a terminal, `export`, `import` and `clone` ask for any choice their flags leave out. `import` can only ask when it reads the export from a file.
+
+To rename a box, export it, import the file under the new name, and then remove the old box (see [Configuration](configuration.md)). This copies every disk.
+
 ## Execution Modes
 
 `cyac` selects a mode from `Exec=` or the image `ENTRYPOINT`+`CMD`:
