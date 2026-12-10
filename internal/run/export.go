@@ -110,7 +110,8 @@ func (i *Import) Finish(snap string, id Identity) error {
 	if err := st.DropSnapshot(name, snap); err != nil {
 		return err
 	}
-	if err := st.Open(name); err != nil {
+	// Not Open: the old layout's disks beside it aren't the import's.
+	if err := st.Mount(name); err != nil {
 		return err
 	}
 	// The dataset came from elsewhere: its files are taken as they are,

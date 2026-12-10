@@ -29,6 +29,12 @@ func (s Store) Open(name string) error {
 	if err := s.migrate(name); err != nil {
 		return fmt.Errorf("moving %s to the dataset layout: %w", name, err)
 	}
+	return s.Mount(name)
+}
+
+// Mount mounts name's dataset at Files(name) if it isn't, making it if
+// it has none.
+func (s Store) Mount(name string) error {
 	ds := s.dataset(name)
 	out, err := exec.Command("zfs", "get", "-H", "-o", "value", "mounted", ds).CombinedOutput()
 	switch {

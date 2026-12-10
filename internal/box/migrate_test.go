@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,11 +47,14 @@ func TestMigrateFiles(t *testing.T) {
 // A name whose old disks could also be another workload's is left for
 // a person to move.
 func TestMigrateAmbiguous(t *testing.T) {
-	fakeZFS(t, true)
+	log := fakeZFS(t, true)
 	s := Store{Dir: t.TempDir(), Dataset: "tank/boxes", Workload: func(full string) bool { return full == "a.data" }}
 	os.MkdirAll(filepath.Join(s.Dir, "disks"), 0o700)
 	os.WriteFile(filepath.Join(s.Dir, "disks", "a.json"), []byte("{}"), 0o600)
-	if err := s.migrate("a"); err == nil {
-		t.Error("migrated a beside workload a.data")
+	if err := s.migrate("a"); err == nil || !strings.Contains(err.Error(), "move it by hand") {
+		t.Errorf("migrated a beside workload a.data: %v", err)
+	}
+	if calls, _ := os.ReadFile(log); strings.TrimSpace(string(calls)) != "list -H -o name,type -d 1 tank/boxes" {
+		t.Errorf("zfs calls:\n%s", calls)
 	}
 }
