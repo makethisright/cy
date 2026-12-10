@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,6 +96,43 @@ func shortName(full string) string {
 		return name + "." + conf.DefaultTenant
 	}
 	return full
+}
+
+// tenants is which tenants' boxes a listing shows: --tenant's, every
+// one's with -A, else the context's, as kubectl -n and -A pick namespaces.
+type tenants struct {
+	tenant string
+	all    bool
+}
+
+func (t *tenants) flags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&t.tenant, "tenant", "", "list this tenant's boxes instead of the context's")
+	cmd.Flags().BoolVarP(&t.all, "all-tenants", "A", false, "list every tenant's boxes")
+	cmd.MarkFlagsMutuallyExclusive("tenant", "all-tenants")
+	cmd.RegisterFlagCompletionFunc("tenant", completeTenant)
+}
+
+// query is the query to /v1/boxes that picks the boxes.
+func (t *tenants) query() (string, error) {
+	switch {
+	case t.all:
+		return "", nil
+	case t.tenant != "":
+		if !conf.ValidName(t.tenant) {
+			return "", fmt.Errorf("%q can't name a tenant", t.tenant)
+		}
+		return url.Values{"tenant": {t.tenant}}.Encode(), nil
+	}
+	tenant, _, err := currentTenant()
+	return url.Values{"tenant": {tenant}}.Encode(), err
+}
+
+// orBox takes one box or none, and with a box no tenant to list.
+func (t *tenants) orBox(_ *cobra.Command, args []string) error {
+	if len(args) > 1 || len(args) == 1 && (t.tenant != "" || t.all) {
+		return errors.New("give --tenant, -A or a box, not more")
+	}
+	return nil
 }
 
 // contextCmd is `cyac context`.

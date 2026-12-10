@@ -66,6 +66,33 @@ func call(t *testing.T, h http.Handler, method, path string, in, out any) int {
 
 // Tokens are made for a scope, listed with their secret, their login
 // link and the hosts they open, and expire or go away.
+// GET /v1/boxes lists every tenant's boxes, or with ?tenant= one's.
+func TestListTenant(t *testing.T) {
+	s := testServer(t)
+	s.Leases = t.TempDir()
+	os.MkdirAll(filepath.Join(s.Conf, "acme"), 0o755)
+	os.WriteFile(filepath.Join(s.Conf, "acme", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
+	os.WriteFile(filepath.Join(s.Conf, "acme", "a.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
+	for q, want := range map[string][]string{
+		"":                {"a", "a.acme", "b"},
+		"?tenant=acme":    {"a.acme"},
+		"?tenant=default": {"a", "b"},
+		"?tenant=none":    nil,
+	} {
+		var boxes []api.Box
+		if code := call(t, s.Handler(), "GET", "/v1/boxes"+q, nil, &boxes); code != 200 {
+			t.Fatalf("%q: %d", q, code)
+		}
+		var got []string
+		for _, b := range boxes {
+			got = append(got, b.Name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: %v, want %v", q, got, want)
+		}
+	}
+}
+
 func TestTokens(t *testing.T) {
 	s := testServer(t)
 	h := s.Handler()

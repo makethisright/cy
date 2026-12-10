@@ -105,3 +105,24 @@ func TestContextHostCommands(t *testing.T) {
 		}
 	}
 }
+
+// A listing picks the context's boxes, --tenant's, or with -A every one's.
+func TestTenantsQuery(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CYAC_TENANT", "acme")
+	for _, tc := range []struct {
+		in   tenants
+		want string
+	}{
+		{tenants{}, "tenant=acme"},
+		{tenants{tenant: "default"}, "tenant=default"},
+		{tenants{all: true}, ""},
+	} {
+		if got, err := tc.in.query(); err != nil || got != tc.want {
+			t.Errorf("%+v: %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+	if _, err := (&tenants{tenant: "a.b"}).query(); err == nil {
+		t.Error("--tenant a.b: no error")
+	}
+}

@@ -52,7 +52,7 @@ Each subdirectory of `/var/lib/cyac/conf` is a tenant. `cyac` ignores files plac
 2. `$XDG_CONFIG_HOME/cyac/tenant` (default `~/.config/cyac/tenant`), set via `cyac context <tenant>`.
 3. `default`.
 
-With context `acme`, `cyac shell web` targets `web.acme`, and `web.default` targets the default tenant's `web`. Run `cyac context` to print the active tenant. Invalid or unreadable context files cause CLI commands to fail instead of falling back to `default`. Host unit commands ignore context.
+With context `acme`, `cyac shell web` targets `web.acme`, and `web.default` targets the default tenant's `web`. Run `cyac context` to print the active tenant. `cyac ls`, `routes` and `metrics` list the context's boxes; `--tenant <tenant>` lists another tenant's and `-A` (`--all-tenants`) every tenant's, with a `TENANT` column in `ls`. Invalid or unreadable context files cause CLI commands to fail instead of falling back to `default`. Host unit commands ignore context.
 
 ## Configuration Keys
 
