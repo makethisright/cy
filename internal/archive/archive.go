@@ -116,7 +116,11 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if name != "manifest.json" {
 		return nil, fmt.Errorf("not a box export: starts with %s", name)
 	}
-	if err := json.NewDecoder(body).Decode(&a.Manifest); err != nil {
+	data, err := ReadFile(body)
+	if err == nil {
+		err = json.Unmarshal(data, &a.Manifest)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("manifest.json: %w", err)
 	}
 	if a.Manifest.Format != Format {

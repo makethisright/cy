@@ -78,7 +78,10 @@ func cloneVolume(snap, vol string) error {
 	return waitDevice(vol)
 }
 
-func device(vol string) string { return "/dev/zvol/" + vol }
+// DevDir is where udev links zvols by name.
+var DevDir = "/dev/zvol"
+
+func device(vol string) string { return DevDir + "/" + vol }
 
 func waitDevice(vol string) error {
 	for range 100 {

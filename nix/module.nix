@@ -204,6 +204,10 @@ in
     systemd.services.cyac = {
       description = "cyac daemon";
       wantedBy = [ "multi-user.target" ];
+      # Export and import run zfs send and receive.
+      path = [ config.boot.zfs.package ];
+      wants = [ "zfs.target" ];
+      after = [ "zfs.target" ];
       environment.CYAC_DIR = cfg.stateDir;
       environment.CYAC_ZFS = cfg.dataset;
       serviceConfig = {

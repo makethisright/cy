@@ -18,24 +18,33 @@ import (
 // fakeHost puts a zfs on PATH whose only datasets are root disks, which
 // sends a box's image record as its dataset's files and receives it into
 // the new dataset's mount point, and a mount and umount that do nothing.
-// It returns zfs's log.
+// Received disks appear under box.DevDir. It returns zfs's log.
 func fakeHost(t *testing.T, imageRecord string) string {
 	t.Helper()
 	bin := t.TempDir()
+	old := box.DevDir
+	box.DevDir = t.TempDir()
+	t.Cleanup(func() { box.DevDir = old })
 	log := filepath.Join(bin, "log")
 	zfs := `#!/bin/sh
 echo "$*" >> ` + log + `
 for a; do last="$a"; done
 case "$1" in
-get) echo yes ;;
+get) case "$*" in *volsize*) echo 1073741824 ;; *) echo yes ;; esac ;;
 list)
-	case "$last" in */root) echo "$last" ;; *) echo "dataset does not exist" >&2; exit 1 ;; esac ;;
+	case "$*,$last" in
+	*-r*,*/root) printf '%s\tvolume\n' "$last" ;;
+	*-r*) printf '%s\tfilesystem\n' "$last" ;;
+	*,*/root*) echo "$last" ;;
+	*) echo "dataset does not exist" >&2; exit 1 ;;
+	esac ;;
 send)
 	case "$last" in */root@*) echo disk ;; *) cat ` + imageRecord + ` ;; esac ;;
 receive)
 	mp=
 	for a; do case "$a" in mountpoint=*) mp="${a#mountpoint=}" ;; esac; done
-	if [ -n "$mp" ]; then mkdir -p "$mp" && cat > "$mp/image.json"; else cat > /dev/null; fi ;;
+	if [ -n "$mp" ]; then mkdir -p "$mp" && cat > "$mp/image.json"
+	else cat > /dev/null; mkdir -p "` + box.DevDir + `/$last"; fi ;;
 esac
 `
 	for name, script := range map[string]string{"zfs": zfs, "mount": "#!/bin/sh\n", "umount": "#!/bin/sh\n"} {
@@ -53,6 +62,7 @@ esac
 func TestExportImport(t *testing.T) {
 	s := testServer(t)
 	s.Credentials = credential.Store{Dir: t.TempDir()}
+	s.Run.Dataset = "tank"
 	h := s.Handler()
 	var reloads int
 	old := systemctl
@@ -106,12 +116,12 @@ func TestExportImport(t *testing.T) {
 	}
 	calls, _ := os.ReadFile(log)
 	for _, want := range []string{
-		"snapshot -r /boxes/a@cyac-export-",
-		"send /boxes/a/root@cyac-export-",
-		"receive -u -o mountpoint=" + filepath.Join(s.Run.State, "disks", "c") + " /boxes/c\n",
-		"receive -o volmode=dev /boxes/c/root\n",
-		"destroy -r /boxes/c@cyac-export-",
-		"destroy -r /boxes/a@cyac-export-",
+		"snapshot -r tank/boxes/a@cyac-export-",
+		"send tank/boxes/a/root@cyac-export-",
+		"receive -u -o mountpoint=" + filepath.Join(s.Run.State, "disks", "c") + " tank/boxes/c\n",
+		"receive -u -o volmode=dev tank/boxes/c/root\n",
+		"destroy -r tank/boxes/c@cyac-export-",
+		"destroy -r tank/boxes/a@cyac-export-",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("zfs not called with %q:\n%s", want, calls)

@@ -168,11 +168,17 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 				}
 			case entry == "route.json":
 				route = &proxy.Route{}
-				if err = json.NewDecoder(r).Decode(route); err == nil {
-					err = s.checkPorts(name, route.Ports)
+				var data []byte
+				if data, err = archive.ReadFile(r); err == nil {
+					err = json.Unmarshal(data, route)
+				}
+				if err == nil {
+					err = s.checkRoute(name, route)
 				}
 			case isCred && credential.ValidName(cred):
-				creds[cred], err = archive.ReadFile(r)
+				if creds[cred], err = archive.ReadFile(r); err == nil && len(creds[cred]) > credential.MaxSize {
+					err = fmt.Errorf("%d bytes, more than %d", len(creds[cred]), credential.MaxSize)
+				}
 			case entry == "box" && cybox != nil:
 				// The rest is checked: the disks come last.
 				if imp, err = s.Run.ImportBox(name); err == nil {
@@ -208,6 +214,20 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 
 // importable fails unless a box can be imported as name: nothing on the
 // host has that name yet.
+// checkRoute checks an export's route as expose would have made it: at
+// least one port, and public ones only among them.
+func (s *Server) checkRoute(name string, route *proxy.Route) error {
+	if len(route.Ports) == 0 {
+		return errors.New("no ports")
+	}
+	for n, public := range route.Public {
+		if _, ok := route.Ports[n]; !ok || !public {
+			return fmt.Errorf("public port %q isn't exposed", n)
+		}
+	}
+	return s.checkPorts(name, route.Ports)
+}
+
 func (s *Server) importable(name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)

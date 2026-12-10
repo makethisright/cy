@@ -45,16 +45,18 @@ func TestMigrateFiles(t *testing.T) {
 }
 
 // A name whose old disks could also be another workload's is left for
-// a person to move.
+// a person to move, whichever of the two starts first.
 func TestMigrateAmbiguous(t *testing.T) {
-	log := fakeZFS(t, true)
-	s := Store{Dir: t.TempDir(), Dataset: "tank/boxes", Workload: func(full string) bool { return full == "a.data" }}
-	os.MkdirAll(filepath.Join(s.Dir, "disks"), 0o700)
-	os.WriteFile(filepath.Join(s.Dir, "disks", "a.json"), []byte("{}"), 0o600)
-	if err := s.migrate("a"); err == nil || !strings.Contains(err.Error(), "move it by hand") {
-		t.Errorf("migrated a beside workload a.data: %v", err)
-	}
-	if calls, _ := os.ReadFile(log); strings.TrimSpace(string(calls)) != "list -H -o name,type -d 1 tank/boxes" {
-		t.Errorf("zfs calls:\n%s", calls)
+	for name, other := range map[string]string{"a": "a.data", "a.data": "a"} {
+		log := fakeZFS(t, true)
+		s := Store{Dir: t.TempDir(), Dataset: "tank/boxes", Workload: func(full string) bool { return full == other }}
+		os.MkdirAll(filepath.Join(s.Dir, "disks"), 0o700)
+		os.WriteFile(filepath.Join(s.Dir, "disks", name+".json"), []byte("{}"), 0o600)
+		if err := s.migrate(name); err == nil || !strings.Contains(err.Error(), "move it by hand") {
+			t.Errorf("migrated %s beside workload %s: %v", name, other, err)
+		}
+		if calls, _ := os.ReadFile(log); strings.TrimSpace(string(calls)) != "list -H -o name,type -d 1 tank/boxes" {
+			t.Errorf("%s: zfs calls:\n%s", name, calls)
+		}
 	}
 }

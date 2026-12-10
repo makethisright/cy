@@ -24,6 +24,9 @@ type Export struct {
 // ExportBox snapshots box name's dataset (its disks, image record and
 // reseed state) for sending. Close destroys the snapshot.
 func (r *Runner) ExportBox(name string) (*Export, error) {
+	if r.Dataset == "" {
+		return nil, errNoDataset
+	}
 	st := r.store(conf.KindBox)
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
@@ -57,6 +60,8 @@ func (e *Export) Each(fn func(stream string, r io.Reader) error) error {
 
 func (e *Export) Close() error { return e.st.DropSnapshot(e.name, e.Snap) }
 
+var errNoDataset = errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
+
 // Identity is what an imported box keeps of the box it was exported as.
 type Identity struct {
 	// From is the box's full name where it was exported.
@@ -77,6 +82,9 @@ type Import struct {
 }
 
 func (r *Runner) ImportBox(name string) (*Import, error) {
+	if r.Dataset == "" {
+		return nil, errNoDataset
+	}
 	st := r.store(conf.KindBox)
 	if ok, err := st.HasDataset(name); err != nil {
 		return nil, err
@@ -125,6 +133,9 @@ func (i *Import) Finish(snap string, id Identity) error {
 			return fmt.Errorf("the export's %s isn't a regular file", e.Name())
 		}
 	}
+	if !st.Exists(name, box.Root) {
+		return fmt.Errorf("the export has no root disk for %s", name)
+	}
 	path := imagePath(st, name)
 	b, err := loadImage(path)
 	if err != nil {
@@ -137,10 +148,14 @@ func (i *Import) Finish(snap string, id Identity) error {
 	if err := saveImage(path, b); err != nil {
 		return err
 	}
-	if !id.NewHostKeys && conf.NameOf(id.From) == conf.NameOf(name) {
+	oldHost := conf.NameOf(id.From)
+	if oldHost == conf.NameOf(name) {
+		oldHost = ""
+	}
+	if !id.NewHostKeys && oldHost == "" {
 		return nil
 	}
-	return st.Reidentify(name, conf.NameOf(id.From), id.NewHostKeys)
+	return st.Reidentify(name, oldHost, id.NewHostKeys)
 }
 
 // Abort destroys what the import made, if anything.

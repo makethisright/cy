@@ -59,6 +59,9 @@ func (s Store) migrate(name string) error {
 		if s.Workload != nil && s.Workload(name+suffix) {
 			return fmt.Errorf("%s%s may be %s's or workload %s%s's; move it by hand", s.dataset(name), suffix, name, name, suffix)
 		}
+		if base, ok := strings.CutSuffix(name, suffix); ok && s.Workload != nil && s.Workload(base) {
+			return fmt.Errorf("%s may be %s's or workload %s's; move it by hand", s.dataset(name), name, base)
+		}
 	}
 
 	// The root disk has the dataset's name: it steps aside first.
