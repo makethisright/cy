@@ -26,7 +26,8 @@ import (
 //	box.cybox        the box's file from the conf
 //	route.json       its exposed ports, if it has any (proxy.Route)
 //	credentials/<n>  its own credentials, if asked for
-//	box/             its dataset, as zfs send -R (see run.Runner.SendBox)
+//	box/             its dataset's own files, as zfs send (see run.Export)
+//	disk/<disk>/     each of its disks (root, data, prev), as zfs send
 //
 // Its tokens and its address stay on the host: an import gets an address
 // on its first start, and tokens are made anew.
@@ -46,14 +47,14 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	stream, snap, err := s.Run.SendBox(name)
+	exp, err := s.Run.ExportBox(name)
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	err = func() error {
-		a, err := archive.NewWriter(w, archive.Manifest{Name: name, Snapshot: snap})
+		a, err := archive.NewWriter(w, archive.Manifest{Name: name, Snapshot: exp.Snap})
 		if err != nil {
 			return err
 		}
@@ -62,12 +63,12 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := a.Stream("box", stream); err != nil {
+		if err := exp.Each(a.Stream); err != nil {
 			return err
 		}
 		return a.Close()
 	}()
-	err = errors.Join(err, stream.Close())
+	err = errors.Join(err, exp.Close())
 	if err != nil {
 		// The client sees the file end early, which import refuses.
 		slog.Error("export failed", "box", name, "error", err)
@@ -144,47 +145,59 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 		return "", err
 	}
 	var (
-		cybox    []byte
-		route    *proxy.Route
-		creds    = map[string][]byte{}
-		received bool
+		cybox []byte
+		route *proxy.Route
+		creds = map[string][]byte{}
+		imp   *run.Import
 	)
-	for !received {
-		entry, r, err := a.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		switch cred, isCred := strings.CutPrefix(entry, "credentials/"); {
-		case entry == "box.cybox":
-			if cybox, err = archive.ReadFile(r); err == nil {
-				err = conf.CheckNew(s.Conf, conf.KindBox, name, cybox)
+	err = func() error {
+		for {
+			entry, r, err := a.Next()
+			if err == io.EOF {
+				break
 			}
-		case entry == "route.json":
-			route = &proxy.Route{}
-			if err = json.NewDecoder(r).Decode(route); err == nil {
-				err = s.checkPorts(name, route.Ports)
+			if err != nil {
+				return err
 			}
-		case isCred && credential.ValidName(cred):
-			creds[cred], err = archive.ReadFile(r)
-		case entry == "box" && cybox != nil:
-			// The rest is checked: the disks come last.
-			err = s.Run.ImportBox(name, a.Manifest.Snapshot, r, id)
-			received = err == nil
-		default:
-			err = fmt.Errorf("unexpected %s in the export", entry)
+			switch cred, isCred := strings.CutPrefix(entry, "credentials/"); {
+			case imp != nil:
+				err = imp.Receive(entry, r)
+			case entry == "box.cybox":
+				if cybox, err = archive.ReadFile(r); err == nil {
+					err = conf.CheckNew(s.Conf, conf.KindBox, name, cybox)
+				}
+			case entry == "route.json":
+				route = &proxy.Route{}
+				if err = json.NewDecoder(r).Decode(route); err == nil {
+					err = s.checkPorts(name, route.Ports)
+				}
+			case isCred && credential.ValidName(cred):
+				creds[cred], err = archive.ReadFile(r)
+			case entry == "box" && cybox != nil:
+				// The rest is checked: the disks come last.
+				if imp, err = s.Run.ImportBox(name); err == nil {
+					err = imp.Receive(entry, r)
+				}
+			default:
+				err = fmt.Errorf("unexpected %s in the export", entry)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", entry, err)
+			}
 		}
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", entry, err)
+		if imp == nil {
+			return errors.New("the export has no box dataset")
 		}
-	}
-	if !received {
-		return "", errors.New("the export has no box dataset")
-	}
-	if err := s.adoptFiles(name, cybox, route, creds); err != nil {
-		return "", errors.Join(err, s.Run.DestroyBox(name))
+		if err := imp.Finish(a.Manifest.Snapshot, id); err != nil {
+			return err
+		}
+		return s.adoptFiles(name, cybox, route, creds)
+	}()
+	if err != nil {
+		if imp != nil {
+			err = errors.Join(err, imp.Abort())
+		}
+		return "", err
 	}
 	slog.Info("imported box", "box", name, "from", id.From, "new_machine_id", id.NewMachineID, "new_host_keys", id.NewHostKeys)
 	if err := systemctl("daemon-reload"); err != nil {

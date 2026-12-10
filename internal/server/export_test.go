@@ -15,21 +15,27 @@ import (
 	"github.com/makethisright/cy/internal/credential"
 )
 
-// fakeHost puts a zfs on PATH that sends a box's image record as its
-// dataset and receives it into the new dataset's mount point, and a
-// mount and umount that do nothing. It returns zfs's log.
+// fakeHost puts a zfs on PATH whose only datasets are root disks, which
+// sends a box's image record as its dataset's files and receives it into
+// the new dataset's mount point, and a mount and umount that do nothing.
+// It returns zfs's log.
 func fakeHost(t *testing.T, imageRecord string) string {
 	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
 	zfs := `#!/bin/sh
 echo "$*" >> ` + log + `
+for a; do last="$a"; done
 case "$1" in
 get) echo yes ;;
-send) cat ` + imageRecord + ` ;;
+list)
+	case "$last" in */root) echo "$last" ;; *) echo "dataset does not exist" >&2; exit 1 ;; esac ;;
+send)
+	case "$last" in */root@*) echo disk ;; *) cat ` + imageRecord + ` ;; esac ;;
 receive)
+	mp=
 	for a; do case "$a" in mountpoint=*) mp="${a#mountpoint=}" ;; esac; done
-	mkdir -p "$mp" && cat > "$mp/image.json" ;;
+	if [ -n "$mp" ]; then mkdir -p "$mp" && cat > "$mp/image.json"; else cat > /dev/null; fi ;;
 esac
 `
 	for name, script := range map[string]string{"zfs": zfs, "mount": "#!/bin/sh\n", "umount": "#!/bin/sh\n"} {
@@ -99,7 +105,14 @@ func TestExportImport(t *testing.T) {
 		t.Errorf("%d daemon-reloads", reloads)
 	}
 	calls, _ := os.ReadFile(log)
-	for _, want := range []string{"snapshot -r /boxes/a@cyac-export-", "receive -u -o mountpoint=" + filepath.Join(s.Run.State, "disks", "c") + " /boxes/c", "destroy -r /boxes/c@cyac-export-"} {
+	for _, want := range []string{
+		"snapshot -r /boxes/a@cyac-export-",
+		"send /boxes/a/root@cyac-export-",
+		"receive -u -o mountpoint=" + filepath.Join(s.Run.State, "disks", "c") + " /boxes/c\n",
+		"receive -o volmode=dev /boxes/c/root\n",
+		"destroy -r /boxes/c@cyac-export-",
+		"destroy -r /boxes/a@cyac-export-",
+	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("zfs not called with %q:\n%s", want, calls)
 		}

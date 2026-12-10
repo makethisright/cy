@@ -1,27 +1,61 @@
 package run
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/makethisright/cy/internal/box"
 	"github.com/makethisright/cy/internal/conf"
 )
 
-// SendBox returns box name's dataset (its disks, image record and reseed
-// state) as a stream for ImportBox, sent from a snapshot it names snap.
-// Closing it destroys the snapshot.
-func (r *Runner) SendBox(name string) (stream io.ReadCloser, snap string, err error) {
+// Export is a box's dataset, snapshotted for sending.
+type Export struct {
+	st    box.Store
+	name  string
+	Snap  string
+	disks []string
+}
+
+// ExportBox snapshots box name's dataset (its disks, image record and
+// reseed state) for sending. Close destroys the snapshot.
+func (r *Runner) ExportBox(name string) (*Export, error) {
 	st := r.store(conf.KindBox)
 	if _, err := loadImage(imagePath(st, name)); err != nil {
-		return nil, "", fmt.Errorf("%s has no disk yet: %w", name, err)
+		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
 	}
-	snap = "cyac-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	stream, err = st.Send(name, snap)
-	return stream, snap, err
+	snap := "cyac-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	disks, err := st.Snapshot(name, snap)
+	if err != nil {
+		return nil, err
+	}
+	return &Export{st: st, name: name, Snap: snap, disks: disks}, nil
 }
+
+// Each calls fn with each stream of the export, in the order ImportBox
+// takes them: "box" for the dataset's own files, then "disk/<disk>".
+func (e *Export) Each(fn func(stream string, r io.Reader) error) error {
+	for _, d := range e.disks {
+		rc, err := e.st.Send(e.name, d, e.Snap)
+		if err != nil {
+			return err
+		}
+		name := "box"
+		if d != "" {
+			name = "disk/" + d
+		}
+		if err := errors.Join(fn(name, rc), rc.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Export) Close() error { return e.st.DropSnapshot(e.name, e.Snap) }
 
 // Identity is what an imported box keeps of the box it was exported as.
 type Identity struct {
@@ -33,29 +67,61 @@ type Identity struct {
 	NewHostKeys bool
 }
 
-// ImportBox makes box name's dataset from a SendBox stream, sent from
-// snap, and makes it name's: its image record takes the name, and as id
-// says, a new machine ID and new host keys. Its hostname follows the new
-// name if it still had the old one. A failed import leaves no dataset.
-func (r *Runner) ImportBox(name, snap string, stream io.Reader, id Identity) error {
-	st := r.store(conf.KindBox)
-	if err := st.Receive(name, snap, stream); err != nil {
-		return err
-	}
-	if err := r.adopt(st, name, id); err != nil {
-		if derr := st.DestroyAll(name); derr != nil {
-			return fmt.Errorf("%w; and the received dataset is left: %w", err, derr)
-		}
-		return err
-	}
-	return nil
+// Import receives an export's streams into box name's dataset, which
+// must not exist yet. If anything fails once it was made, Abort destroys
+// it.
+type Import struct {
+	st      box.Store
+	name    string
+	created bool
 }
 
-func (r *Runner) adopt(st box.Store, name string, id Identity) error {
+func (r *Runner) ImportBox(name string) (*Import, error) {
+	st := r.store(conf.KindBox)
+	if ok, err := st.HasDataset(name); err != nil {
+		return nil, err
+	} else if ok {
+		return nil, fmt.Errorf("%s already has a dataset", name)
+	}
+	return &Import{st: st, name: name}, nil
+}
+
+// Receive takes one of the streams Export.Each gave.
+func (i *Import) Receive(stream string, r io.Reader) error {
+	switch disk, ok := strings.CutPrefix(stream, "disk/"); {
+	case stream == "box" && !i.created:
+		i.created = true // even a failed receive may have made some
+		return i.st.Receive(i.name, "", r)
+	case ok && i.created:
+		return i.st.Receive(i.name, disk, r)
+	}
+	return fmt.Errorf("unexpected stream %s", stream)
+}
+
+// Finish drops the snapshot the streams were sent from and makes the
+// box name's: its image record takes the name, and as id says, a new
+// machine ID and new host keys. Its hostname follows the new name if it
+// still had the old one.
+func (i *Import) Finish(snap string, id Identity) error {
+	if !i.created {
+		return fmt.Errorf("the export has no dataset for %s", i.name)
+	}
+	st, name := i.st, i.name
+	if err := st.DropSnapshot(name, snap); err != nil {
+		return err
+	}
 	if err := st.Open(name); err != nil {
 		return err
 	}
-	b, err := loadImage(imagePath(st, name))
+	// The dataset came from elsewhere: its files are taken as they are,
+	// but not followed.
+	path := imagePath(st, name)
+	if fi, err := os.Lstat(path); err != nil {
+		return err
+	} else if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s isn't a regular file", path)
+	}
+	b, err := loadImage(path)
 	if err != nil {
 		return err
 	}
@@ -63,7 +129,7 @@ func (r *Runner) adopt(st box.Store, name string, id Identity) error {
 	if id.NewMachineID {
 		b.MachineID = box.NewMachineID()
 	}
-	if err := saveImage(imagePath(st, name), b); err != nil {
+	if err := saveImage(path, b); err != nil {
 		return err
 	}
 	if !id.NewHostKeys && conf.NameOf(id.From) == conf.NameOf(name) {
@@ -72,6 +138,13 @@ func (r *Runner) adopt(st box.Store, name string, id Identity) error {
 	return st.Reidentify(name, conf.NameOf(id.From), id.NewHostKeys)
 }
 
-// DestroyBox destroys box name's dataset, for an import that failed after
-// ImportBox.
-func (r *Runner) DestroyBox(name string) error { return r.store(conf.KindBox).DestroyAll(name) }
+// Abort destroys what the import made, if anything.
+func (i *Import) Abort() error {
+	if !i.created {
+		return nil
+	}
+	if ok, err := i.st.HasDataset(i.name); err != nil || !ok {
+		return err
+	}
+	return i.st.DestroyAll(i.name)
+}

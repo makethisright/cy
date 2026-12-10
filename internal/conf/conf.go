@@ -671,6 +671,9 @@ func (c *Config) check() []Problem {
 	return probs
 }
 
+// Workload reports whether full is a box's or a service's full name.
+func (c *Config) Workload(full string) bool { return c.Boxes[full] != nil || c.Services[full] != nil }
+
 // AttachedBy lists the networks that attach service s, sorted.
 func (c *Config) AttachedBy(s string) []string {
 	var out []string

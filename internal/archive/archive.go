@@ -203,6 +203,11 @@ func (s *stream) Read(p []byte) (int, error) {
 // ReadFile reads a whole file that Next returned.
 func ReadFile(body io.Reader) ([]byte, error) {
 	var b bytes.Buffer
-	_, err := io.Copy(&b, io.LimitReader(body, MaxFile+1))
-	return b.Bytes(), err
+	if _, err := io.Copy(&b, io.LimitReader(body, MaxFile+1)); err != nil {
+		return nil, err
+	}
+	if b.Len() > MaxFile {
+		return nil, fmt.Errorf("more than %d bytes", MaxFile)
+	}
+	return b.Bytes(), nil
 }

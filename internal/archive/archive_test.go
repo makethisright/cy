@@ -64,3 +64,23 @@ func TestNotAnExport(t *testing.T) {
 		}
 	}
 }
+
+// A file that came as a stream, and is too long for one, is refused
+// rather than cut short.
+func TestReadFileTooLong(t *testing.T) {
+	var buf bytes.Buffer
+	w, _ := NewWriter(&buf, Manifest{Name: "a", Snapshot: "s"})
+	w.Stream("box.cybox", bytes.NewReader(make([]byte, MaxFile+1)))
+	w.Close()
+	r, err := NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(body); err == nil {
+		t.Error("read a file longer than MaxFile")
+	}
+}

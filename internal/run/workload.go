@@ -53,7 +53,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		return err
 	}
 	st := r.store(conf.KindBox)
-	st.Op = sup.op
+	st.Op, st.Workload = sup.op, c.Workload
 	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
 	if err != nil {
 		return err
@@ -106,7 +106,7 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 		return err
 	}
 	st := r.store(conf.KindService)
-	st.Op = sup.op
+	st.Op, st.Workload = sup.op, c.Workload
 	img, err := image(ctx, st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
 	if err != nil {
 		return err
@@ -427,10 +427,27 @@ func saveImage(path string, b *box.Box) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+	return writeAtomic(path, data)
+}
+
+// writeAtomic replaces path with data. The temporary file is made anew,
+// so a symlink left in its place, as an imported dataset might hold, is
+// never followed.
+func writeAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Rename(path+".tmp", path)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func prevPath(st box.Store, name string) string   { return filepath.Join(st.Files(name), "prev.json") }

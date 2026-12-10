@@ -42,3 +42,15 @@ func TestMigrateFiles(t *testing.T) {
 		t.Error("moved another box's file")
 	}
 }
+
+// A name whose old disks could also be another workload's is left for
+// a person to move.
+func TestMigrateAmbiguous(t *testing.T) {
+	fakeZFS(t, true)
+	s := Store{Dir: t.TempDir(), Dataset: "tank/boxes", Workload: func(full string) bool { return full == "a.data" }}
+	os.MkdirAll(filepath.Join(s.Dir, "disks"), 0o700)
+	os.WriteFile(filepath.Join(s.Dir, "disks", "a.json"), []byte("{}"), 0o600)
+	if err := s.migrate("a"); err == nil {
+		t.Error("migrated a beside workload a.data")
+	}
+}

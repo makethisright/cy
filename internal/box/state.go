@@ -91,6 +91,9 @@ type Store struct {
 	// Op, if set, hears of each long step as it begins (api.OpSeeding,
 	// OpReseeding, OpResizing, OpVolumes), for the workload's state.
 	Op func(op string)
+	// Workload, if set, reports whether a full name is a box's or a
+	// service's in the conf, for migrate.
+	Workload func(full string) bool
 }
 
 func (s Store) op(op string) {

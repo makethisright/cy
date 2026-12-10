@@ -7,22 +7,45 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"strings"
 
 	"github.com/makethisright/cy/internal/sh"
 )
 
-// Send snapshots name's dataset and everything under it as snap, and
-// returns a zfs send -R of that, which Receive takes. Closing it waits
-// for zfs send and destroys the snapshots. The disks of a running
-// workload are snapshotted together, at one instant, as if its power was
-// cut then.
-func (s Store) Send(name, snap string) (io.ReadCloser, error) {
-	at := s.dataset(name) + "@" + snap
-	if err := sh.Run("zfs", "snapshot", "-r", at); err != nil {
+// Snapshot snapshots name's dataset and its disks as snap, all at one
+// instant: a running workload's disks as if its power was cut then. It
+// returns the disks there are to send (see Send), the dataset's own files
+// as "" first.
+func (s Store) Snapshot(name, snap string) ([]string, error) {
+	if err := sh.Run("zfs", "snapshot", "-r", s.dataset(name)+"@"+snap); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("zfs", "send", "-R", at)
+	disks := []string{""}
+	for _, d := range []string{Root, Data, Prev} {
+		ok, err := exists(s.volume(name, d))
+		if err != nil {
+			return nil, errors.Join(err, s.DropSnapshot(name, snap))
+		}
+		if ok {
+			disks = append(disks, d)
+		}
+	}
+	return disks, nil
+}
+
+// DropSnapshot destroys what Snapshot or Receive left of snap.
+func (s Store) DropSnapshot(name, snap string) error {
+	return sh.Run("zfs", "destroy", "-r", s.dataset(name)+"@"+snap)
+}
+
+// Send returns a zfs send of disk of name as at snap, or of the dataset's
+// own files for "": a full stream, even of a disk cloned from an image,
+// so a host without that image can receive it. Closing it waits for zfs
+// send.
+func (s Store) Send(name, disk, snap string) (io.ReadCloser, error) {
+	at := s.of(name, disk) + "@" + snap
+	cmd := exec.Command("zfs", "send", at)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -30,7 +53,6 @@ func (s Store) Send(name, snap string) (io.ReadCloser, error) {
 		err = cmd.Start()
 	}
 	if err != nil {
-		sh.Run("zfs", "destroy", "-r", at)
 		return nil, err
 	}
 	return &send{ReadCloser: out, cmd: cmd, stderr: &stderr, at: at}, nil
@@ -45,29 +67,63 @@ type send struct {
 
 func (s *send) Close() error {
 	s.ReadCloser.Close()
-	err := s.cmd.Wait()
-	if err != nil {
-		err = fmt.Errorf("zfs send -R %s: %v: %s", s.at, err, strings.TrimSpace(s.stderr.String()))
+	if err := s.cmd.Wait(); err != nil {
+		return fmt.Errorf("zfs send %s: %v: %s", s.at, err, strings.TrimSpace(s.stderr.String()))
 	}
-	return errors.Join(err, sh.Run("zfs", "destroy", "-r", s.at))
+	return nil
 }
 
-// Receive makes name's dataset, which must not exist, from what r reads:
-// a stream that Send made, of this or another workload, on this host or
-// another. snap is the snapshot the stream was sent from, which goes once
-// it has been received. The dataset is left unmounted; Open mounts it.
-func (s Store) Receive(name, snap string, r io.Reader) error {
-	cmd := exec.Command("zfs", "receive", "-u", "-o", "mountpoint="+s.Files(name), s.dataset(name))
+// of is name's dataset, or its zvol disk.
+func (s Store) of(name, disk string) string {
+	if disk == "" {
+		return s.dataset(name)
+	}
+	return s.volume(name, disk)
+}
+
+// Receive makes disk of name, or its dataset for "", from a stream Send
+// made, of this or another workload, on this host or another. The
+// dataset comes first, and must not exist yet; it is left unmounted, for
+// Open to mount.
+func (s Store) Receive(name, disk string, r io.Reader) error {
+	args := []string{"receive", "-o", "volmode=dev", s.volume(name, disk)}
+	switch {
+	case disk == "":
+		if err := sh.Run("zfs", "create", "-p", path.Dir(s.dataset(name))); err != nil {
+			return err
+		}
+		args = []string{"receive", "-u", "-o", "mountpoint=" + s.Files(name), s.dataset(name)}
+	case disk != Root && disk != Data && disk != Prev:
+		return fmt.Errorf("no disk %q", disk)
+	}
+	cmd := exec.Command("zfs", args...)
 	cmd.Stdin = r
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("zfs receive %s: %v: %s", s.dataset(name), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("zfs receive %s: %v: %s", s.of(name, disk), err, strings.TrimSpace(string(out)))
 	}
-	return sh.Run("zfs", "destroy", "-r", s.dataset(name)+"@"+snap)
+	return nil
 }
+
+// HasDataset reports whether name has a dataset, failing when zfs can't
+// say.
+func (s Store) HasDataset(name string) (bool, error) { return exists(s.dataset(name)) }
 
 // DestroyAll destroys name's dataset, with its disks and files.
 func (s Store) DestroyAll(name string) error {
 	return sh.Run("zfs", "destroy", "-r", s.dataset(name))
+}
+
+// exists reports whether ds exists. Unlike Exists, it fails when zfs
+// can't say, rather than take that for no.
+func exists(ds string) (bool, error) {
+	out, err := exec.Command("zfs", "list", "-H", "-o", "name", ds).CombinedOutput()
+	switch {
+	case err == nil:
+		return true, nil
+	case strings.Contains(string(out), "dataset does not exist"):
+		return false, nil
+	}
+	return false, fmt.Errorf("zfs list %s: %v: %s", ds, err, strings.TrimSpace(string(out)))
 }
 
 // Reidentify changes what the workload's root disk says about who it is,

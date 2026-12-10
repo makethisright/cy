@@ -4,7 +4,7 @@ package box
 // zvols beside every other workload's and its files lay in <dir>/disks,
 // into a dataset of its own (see Store). It runs once per workload, on
 // its first start after the change, and can go once every host has
-// started each of its workloads.
+// started each of its workloads. Store.Workload goes with it.
 
 import (
 	"encoding/json"
@@ -45,13 +45,20 @@ func (s Store) migrate(name string) error {
 		case suffix == "":
 			old[suffix] = typ
 			legacy = legacy || typ == "volume"
-		case typ == "volume" && slices.Contains([]string{".root", ".data", ".prev", ".new", ".data.new"}, suffix):
+		case typ == "volume" && slices.Contains(suffixes, suffix):
 			old[suffix] = typ
 			legacy = true
 		}
 	}
 	if !legacy {
 		return nil
+	}
+	// <name>.data can also be workload name of tenant data, with its
+	// <name>.data.json: only the conf tells them apart.
+	for _, suffix := range suffixes {
+		if s.Workload != nil && s.Workload(name+suffix) {
+			return fmt.Errorf("%s%s may be %s's or workload %s%s's; move it by hand", s.dataset(name), suffix, name, name, suffix)
+		}
 	}
 
 	// The root disk has the dataset's name: it steps aside first.
@@ -78,15 +85,6 @@ func (s Store) migrate(name string) error {
 			return err
 		}
 	}
-	// What a reseed or a data disk left half made goes, as Recover and
-	// FillVolumes would throw it away.
-	for _, suffix := range []string{".new", ".data.new"} {
-		if old[suffix] == "volume" {
-			if err := sh.Run("zfs", "destroy", s.dataset(name)+suffix); err != nil {
-				return err
-			}
-		}
-	}
 	if err := sh.Run("zfs", "mount", s.dataset(name)); err != nil && !strings.Contains(err.Error(), "already mounted") {
 		return err
 	}
@@ -97,6 +95,10 @@ func (s Store) migrate(name string) error {
 	}
 	return nil
 }
+
+// suffixes name the old layout's disks of a workload, after its name.
+// A <name>.new or <name>.data.new, left half made, stays where it is.
+var suffixes = []string{".root", ".data", ".prev"}
 
 // oldFiles are name's files in the old layout that are still there, by
 // where each goes in Files(name).
@@ -113,18 +115,19 @@ func (s Store) oldFiles(name string) (map[string]string, error) {
 	return files, nil
 }
 
-// moveOldFile moves from to to. An image record's FillFrom named the
-// old disk <name>.prev, which is now Prev. A record is written to to
-// before from goes, so if both are there, from is the stale one.
+// moveOldFile moves from to to, which is on another filesystem: it
+// writes to anew, then removes from, so if both are there, from is the
+// stale one. An image record's FillFrom named the old disk <name>.prev,
+// which is now Prev.
 func (s Store) moveOldFile(name, from, to string) error {
 	if _, err := os.Lstat(to); err == nil {
 		return os.Remove(from)
 	}
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
 	if strings.HasSuffix(to, ".json") {
-		data, err := os.ReadFile(from)
-		if err != nil {
-			return err
-		}
 		var b Box
 		if err := json.Unmarshal(data, &b); err != nil {
 			return fmt.Errorf("%s: %w", from, err)
@@ -135,10 +138,12 @@ func (s Store) moveOldFile(name, from, to string) error {
 		if data, err = json.MarshalIndent(b, "", "  "); err != nil {
 			return err
 		}
-		if err := os.WriteFile(to, data, 0o600); err != nil {
-			return err
-		}
-		return os.Remove(from)
 	}
-	return os.Rename(from, to)
+	if err := os.WriteFile(to+".tmp", data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(to+".tmp", to); err != nil {
+		return err
+	}
+	return os.Remove(from)
 }

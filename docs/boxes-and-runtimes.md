@@ -14,7 +14,7 @@ A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS
 | `prev.json` | The same for `prev`. |
 | `reseed` | A reseed `cyac reseed` asked for. |
 
-A box or service whose disks are still in the layout from before these datasets, as zvols named `<name>`, `<name>.data` and `<name>.prev` beside the others, moves into its dataset on its next start.
+A box or service whose disks are still in the layout from before these datasets, as zvols named `<name>`, `<name>.data` and `<name>.prev` beside the others, moves into its dataset on its next start. Until then, `cyac reseed` and the credentials pushed into a running box don't find its files. If another box or service is named like one of its disks, such as `<name>.data` in tenant `data`, the start fails and the disks have to be moved by hand.
 
 On a box's first start:
 
@@ -67,7 +67,8 @@ Increasing `DiskSize=` grows the root zvol on the next start, and grows the data
 | `box.cybox` | The box's file. |
 | `route.json` | Its exposed ports, if it has any. |
 | `credentials/<name>` | Its own credentials, unencrypted, only with `cyac export --credentials`. |
-| `box/00000000`, ... | Its dataset as `zfs send -R`, in chunks of 4 MiB. `cat box/*` puts the stream back together. |
+| `box/00000000`, ... | Its dataset's own files (`image.json` and the rest) as `zfs send`, in chunks of 4 MiB. `cat box/*` puts the stream back together. |
+| `disk/<disk>/00000000`, ... | Each of its disks (`root`, `data`, `prev`) as a full `zfs send`, chunked the same way. |
 
 The box's tokens and address do not go in the file. An imported box gets an address on its first start, and its tokens are created again. A running box can be exported: its disks are snapshotted together, as if its power was cut at that moment. Every disk goes in the file in full, including one cloned from an image.
 
