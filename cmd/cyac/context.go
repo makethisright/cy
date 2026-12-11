@@ -103,6 +103,7 @@ func shortName(full string) string {
 type tenants struct {
 	tenant string
 	all    bool
+	cmd    *cobra.Command
 }
 
 func (t *tenants) flags(cmd *cobra.Command) {
@@ -110,6 +111,7 @@ func (t *tenants) flags(cmd *cobra.Command) {
 	cmd.Flags().BoolVarP(&t.all, "all-tenants", "A", false, "list every tenant's boxes")
 	cmd.MarkFlagsMutuallyExclusive("tenant", "all-tenants")
 	cmd.RegisterFlagCompletionFunc("tenant", completeTenant)
+	t.cmd = cmd
 }
 
 // query is the query to /v1/boxes that picks the boxes.
@@ -117,7 +119,7 @@ func (t *tenants) query() (string, error) {
 	switch {
 	case t.all:
 		return "", nil
-	case t.tenant != "":
+	case t.cmd.Flags().Changed("tenant"): // even if empty
 		if !conf.ValidName(t.tenant) {
 			return "", fmt.Errorf("%q can't name a tenant", t.tenant)
 		}
@@ -129,7 +131,7 @@ func (t *tenants) query() (string, error) {
 
 // orBox takes one box or none, and with a box no tenant to list.
 func (t *tenants) orBox(_ *cobra.Command, args []string) error {
-	if len(args) > 1 || len(args) == 1 && (t.tenant != "" || t.all) {
+	if len(args) > 1 || len(args) == 1 && (t.cmd.Flags().Changed("tenant") || t.all) {
 		return errors.New("give --tenant, -A or a box, not more")
 	}
 	return nil

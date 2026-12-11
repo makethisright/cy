@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestBoxName(t *testing.T) {
@@ -106,23 +108,33 @@ func TestContextHostCommands(t *testing.T) {
 	}
 }
 
-// A listing picks the context's boxes, --tenant's, or with -A every one's.
+// A listing picks the context's boxes, --tenant's, or with -A every one's;
+// a --tenant that names no tenant, even an empty one, is an error.
 func TestTenantsQuery(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("CYAC_TENANT", "acme")
 	for _, tc := range []struct {
-		in   tenants
-		want string
+		args []string
+		want string // "!": an error
 	}{
-		{tenants{}, "tenant=acme"},
-		{tenants{tenant: "default"}, "tenant=default"},
-		{tenants{all: true}, ""},
+		{nil, "tenant=acme"},
+		{[]string{"--tenant", "default"}, "tenant=default"},
+		{[]string{"-A"}, ""},
+		{[]string{"--tenant="}, "!"},
+		{[]string{"--tenant", "a.b"}, "!"},
 	} {
-		if got, err := tc.in.query(); err != nil || got != tc.want {
-			t.Errorf("%+v: %q, %v; want %q", tc.in, got, err, tc.want)
+		var in tenants
+		cmd := &cobra.Command{}
+		in.flags(cmd)
+		if err := cmd.ParseFlags(tc.args); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := (&tenants{tenant: "a.b"}).query(); err == nil {
-		t.Error("--tenant a.b: no error")
+		got, err := in.query()
+		if err != nil {
+			got = "!"
+		}
+		if got != tc.want {
+			t.Errorf("%q: %q, %v; want %q", tc.args, got, err, tc.want)
+		}
 	}
 }
