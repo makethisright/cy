@@ -164,8 +164,12 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
+	tenant := r.URL.Query().Get("tenant") // "": every tenant's
 	out := []api.Box{}
 	for _, name := range conf.Sorted(c.Boxes) {
+		if tenant != "" && conf.TenantOf(name) != tenant {
+			continue
+		}
 		b := c.Boxes[name]
 		v := api.Box{Name: name, Image: b.Workload.Image, Network: b.Network, State: s.state(conf.KindBox, name)}
 		v.Metrics, v.Unresponsive = s.watched(name, v.State)

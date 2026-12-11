@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestBoxName(t *testing.T) {
@@ -102,6 +104,37 @@ func TestContextHostCommands(t *testing.T) {
 		cmd, _, _ := root.Find(args)
 		if checkContext(cmd) == nil {
 			t.Errorf("cyac %v ran with a bad context", args)
+		}
+	}
+}
+
+// A listing picks the context's boxes, --tenant's, or with -A every one's;
+// a --tenant that names no tenant, even an empty one, is an error.
+func TestTenantsQuery(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CYAC_TENANT", "acme")
+	for _, tc := range []struct {
+		args []string
+		want string // "!": an error
+	}{
+		{nil, "tenant=acme"},
+		{[]string{"--tenant", "default"}, "tenant=default"},
+		{[]string{"-A"}, ""},
+		{[]string{"--tenant="}, "!"},
+		{[]string{"--tenant", "a.b"}, "!"},
+	} {
+		var in tenants
+		cmd := &cobra.Command{}
+		in.flags(cmd)
+		if err := cmd.ParseFlags(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		got, err := in.query()
+		if err != nil {
+			got = "!"
+		}
+		if got != tc.want {
+			t.Errorf("%q: %q, %v; want %q", tc.args, got, err, tc.want)
 		}
 	}
 }

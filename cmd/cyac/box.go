@@ -26,13 +26,21 @@ func apiClient() *client.Client {
 
 // boxCmds are the commands on boxes, and on their exposed ports.
 func boxCmds() []*cobra.Command {
+	var lsIn tenants
 	ls := &cobra.Command{
-		Use:     "ls",
+		Use:     "ls [--tenant <tenant> | -A]",
 		GroupID: "box",
-		Short:   "List boxes: tenant, network, state, image, number of routes and their last metrics",
+		Short:   "List boxes (default: the context's): network, state, image, number of routes and their last metrics",
 		Args:    cobra.NoArgs,
-		RunE:    func(*cobra.Command, []string) error { return listBoxes(apiClient()) },
+		RunE: func(*cobra.Command, []string) error {
+			q, err := lsIn.query()
+			if err != nil {
+				return err
+			}
+			return listBoxes(apiClient(), q, lsIn.all)
+		},
 	}
+	lsIn.flags(ls)
 
 	start := &cobra.Command{
 		Use:               "start <box>",
@@ -151,47 +159,57 @@ the ports given take none, without it they take one.`,
 		},
 	}
 
+	var routesIn tenants
 	routes := &cobra.Command{
-		Use:               "routes [<box>]",
+		Use:               "routes [--tenant <tenant> | -A | <box>]",
 		GroupID:           "access",
-		Short:             "List the hosts a box's ports are served at (default: every box's)",
-		Args:              cobra.MaximumNArgs(1),
+		Short:             "List the hosts a box's ports are served at (default: the context's boxes')",
+		Args:              routesIn.orBox,
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
-			box := ""
 			if len(args) > 0 {
-				box = boxName(args[0])
+				return listRoutes(apiClient(), "", boxName(args[0]))
 			}
-			return listRoutes(apiClient(), box)
+			q, err := routesIn.query()
+			if err != nil {
+				return err
+			}
+			return listRoutes(apiClient(), q, "")
 		},
 	}
+	routesIn.flags(routes)
 
+	var metricsIn tenants
 	metrics := &cobra.Command{
-		Use:               "metrics [<box>]",
+		Use:               "metrics [--tenant <tenant> | -A | <box>]",
 		GroupID:           "box",
-		Short:             "Show what a running box measures in itself: load, memory, disks (default: every running box)",
+		Short:             "Show what a running box measures in itself: load, memory, disks (default: the context's running boxes)",
 		Long:              "Asks each box's agent now; only VMs have one. The numbers are the box's own.",
-		Args:              cobra.MaximumNArgs(1),
+		Args:              metricsIn.orBox,
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
-			box := ""
 			if len(args) > 0 {
-				box = boxName(args[0])
+				return showMetrics(apiClient(), "", boxName(args[0]))
 			}
-			return showMetrics(apiClient(), box)
+			q, err := metricsIn.query()
+			if err != nil {
+				return err
+			}
+			return showMetrics(apiClient(), q, "")
 		},
 	}
+	metricsIn.flags(metrics)
 
 	return []*cobra.Command{ls, start, stop, shell, console, reseed, metrics, expose, unexpose, routes}
 }
 
-// showMetrics prints a line of metrics for box, or for every running box
-// if box is "".
-func showMetrics(c *client.Client, box string) error {
+// showMetrics prints a line of metrics for box, or if box is "", for
+// every running box the query q to /v1/boxes picks.
+func showMetrics(c *client.Client, q, box string) error {
 	names := []string{box}
 	if box == "" {
 		var boxes []api.Box
-		if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
+		if err := c.Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
 			return err
 		}
 		names = nil
@@ -211,14 +229,14 @@ func showMetrics(c *client.Client, box string) error {
 				return errors.New(printable(err.Error())) // the box may have written it
 			}
 			errs[name] = err
-			fmt.Fprintf(w, "%s\t-\t-\t-\t-\n", name)
+			fmt.Fprintf(w, "%s\t-\t-\t-\t-\n", shortName(name))
 			continue
 		}
 		data := "-"
 		if d, ok := m.Disks["data"]; ok {
 			data = free(d.Free, d.Size)
 		}
-		fmt.Fprintf(w, "%s\t%.2f %.2f %.2f\t%s\t%s\t%s\n", name, m.Load[0], m.Load[1], m.Load[2],
+		fmt.Fprintf(w, "%s\t%.2f %.2f %.2f\t%s\t%s\t%s\n", shortName(name), m.Load[0], m.Load[1], m.Load[2],
 			free(m.MemAvailable, m.MemTotal), free(m.Disks["root"].Free, m.Disks["root"].Size), data)
 	}
 	if err := w.Flush(); err != nil {
@@ -226,7 +244,7 @@ func showMetrics(c *client.Client, box string) error {
 	}
 	for _, name := range names {
 		if err := errs[name]; err != nil {
-			fmt.Printf("\n%s: %s\n", name, printable(err.Error()))
+			fmt.Printf("\n%s: %s\n", shortName(name), printable(err.Error()))
 		}
 	}
 	return nil
@@ -248,11 +266,11 @@ func percent(n, size uint64) string {
 	return fmt.Sprintf("%d%%", n*100/size)
 }
 
-// listRoutes prints one line per exposed host of box, or of every box if
-// box is "".
-func listRoutes(c *client.Client, box string) error {
+// listRoutes prints one line per exposed host of box, or if box is "",
+// of every box the query q to /v1/boxes picks.
+func listRoutes(c *client.Client, q, box string) error {
 	var boxes []api.Box
-	if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
+	if err := c.Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
 		return err
 	}
 	if box != "" && !slices.ContainsFunc(boxes, func(b api.Box) bool { return b.Name == box }) {
@@ -271,19 +289,24 @@ func listRoutes(c *client.Client, box string) error {
 			if slices.Contains(b.Route.Public, h) {
 				access = "public"
 			}
-			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\n", b.Name, pname, h, b.Route.Hosts[h], access)
+			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\n", shortName(b.Name), pname, h, b.Route.Hosts[h], access)
 		}
 	}
 	return w.Flush()
 }
 
-func listBoxes(c *client.Client) error {
+// listBoxes prints the boxes the query q to /v1/boxes picks, with their
+// tenants if they can be of more than one.
+func listBoxes(c *client.Client, q string, withTenant bool) error {
 	var boxes []api.Box
-	if err := c.Do("GET", "/v1/boxes", nil, &boxes); err != nil {
+	if err := c.Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTENANT\tNETWORK\tSTATE\tIMAGE\tROUTES\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
+	if withTenant {
+		fmt.Fprint(w, "TENANT\t")
+	}
+	fmt.Fprintln(w, "NAME\tNETWORK\tSTATE\tIMAGE\tROUTES\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
 	for _, b := range boxes {
 		routes := 0
 		if b.Route != nil {
@@ -300,21 +323,24 @@ func listBoxes(c *client.Client) error {
 			root = percent(m.Disks["root"].Free, m.Disks["root"].Size)
 			data = percent(m.Disks["data"].Free, m.Disks["data"].Size)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", b.Name, conf.TenantOf(b.Name), b.Network, state, b.Image, routes, load, mem, root, data)
+		if withTenant {
+			fmt.Fprintf(w, "%s\t", conf.TenantOf(b.Name))
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", shortName(b.Name), b.Network, state, b.Image, routes, load, mem, root, data)
 	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
 	for _, b := range boxes {
 		if b.State.Error != "" {
-			fmt.Printf("\n%s: %s\n", b.Name, printable(b.State.Error))
+			fmt.Printf("\n%s: %s\n", shortName(b.Name), printable(b.State.Error))
 		}
 		if b.Unresponsive {
 			last := "not since it started"
 			if b.Metrics != nil {
 				last = "last " + time.Since(b.Metrics.At).Round(time.Second).String() + " ago"
 			}
-			fmt.Printf("\n%s: its agent doesn't answer (%s): hung, or too busy\n", b.Name, last)
+			fmt.Printf("\n%s: its agent doesn't answer (%s): hung, or too busy\n", shortName(b.Name), last)
 		}
 	}
 	return nil
