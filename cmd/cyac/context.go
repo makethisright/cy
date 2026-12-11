@@ -60,7 +60,7 @@ func checkContext(cmd *cobra.Command) error {
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()
 	}
-	if top.GroupID == "host" || top.Hidden || cmd.Name() == "context" {
+	if top.GroupID == "host" || cmd.Name() == "context" {
 		return nil // context mends it
 	}
 	_, _, err := currentTenant()

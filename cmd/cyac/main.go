@@ -152,6 +152,7 @@ the daemon.`,
 	}, {
 		// The daemon runs this on a pty to exec into a VM.
 		Use:                "agent-exec <vsock socket> <cmd>...",
+		GroupID:            "host",
 		Hidden:             true,
 		DisableFlagParsing: true,
 		Args:               cobra.MinimumNArgs(2),
