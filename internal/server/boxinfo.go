@@ -93,7 +93,7 @@ func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
 	}
 	for _, c := range img.Credentials {
 		// Read every time, so a credential set or replaced reaches the box.
-		data, ok, err := s.Credentials.For(s.tenant(name), name, c)
+		data, ok, err := s.Credentials.For(conf.TenantOf(name), name, c)
 		if err != nil {
 			slog.Error("credential", "box", name, "name", c, "err", err)
 		}

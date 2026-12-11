@@ -100,13 +100,8 @@ image (a tag that moved), or always with --force; restarts it if it runs.`,
 with the image's cyac.nullvoid.space/expose.<pname>=<port> labels; ports
 exposed before stay. A host takes any token that covers it; with --public,
 the ports given take none, without it they take one.`,
-		Args: cobra.MinimumNArgs(1),
-		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
-			if len(args) == 0 {
-				return completeBox(cmd, args, "")
-			}
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		},
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
 			ports := map[string]int{}
 			for _, a := range args[1:] {

@@ -239,14 +239,14 @@ func readLine(conn net.Conn) string {
 func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 	conn, err := dialPort(uds, ForwardPort)
 	if err != nil {
-		return nil, fmt.Errorf("%w; a box started before cyac could forward needs a restart", err)
+		return nil, err
 	}
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	fmt.Fprintf(conn, "%s\n", addr)
 	if line := readLine(conn); line != "OK" {
 		conn.Close()
 		if line == "" {
-			line = "no answer (a cyac-init without forwarding? restart the box)"
+			line = "no answer"
 		}
 		return nil, fmt.Errorf("dial %s in the box: %s", addr, strings.TrimPrefix(line, "ERR "))
 	}
@@ -261,7 +261,7 @@ func ReadMetrics(uds string) (api.Metrics, error) {
 	var m api.Metrics
 	conn, err := dialPort(uds, MetricsPort)
 	if err != nil {
-		return m, fmt.Errorf("%w; a box started before cyac had metrics needs a restart", err)
+		return m, err
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(5 * time.Second))

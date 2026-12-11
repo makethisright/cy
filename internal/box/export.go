@@ -146,10 +146,10 @@ func exists(ds string) (bool, error) {
 
 // Reidentify changes what the workload's root disk says about who it is,
 // for a copy that should be told apart from the workload it came from:
-// with hostKeys, it removes its SSH host keys, which sshd makes anew on
+// with newKeys, it removes its SSH host keys, which sshd makes anew on
 // the next boot; and if oldHost is set and its hostname is still that, it
 // removes it and /etc/hosts, which the next start writes for the new name.
-func (s Store) Reidentify(name, oldHost string, hostKeys bool) error {
+func (s Store) Reidentify(name, oldHost string, newKeys bool) error {
 	return s.mounted(name, func(dirs []string) error {
 		root, err := os.OpenRoot(dirs[0])
 		if err != nil {
@@ -157,15 +157,9 @@ func (s Store) Reidentify(name, oldHost string, hostKeys bool) error {
 		}
 		defer root.Close()
 		var drop []string
-		if hostKeys {
-			keys, err := fs.ReadDir(root.FS(), "etc/ssh")
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if newKeys {
+			if drop, err = hostKeys(root); err != nil {
 				return err
-			}
-			for _, k := range keys {
-				if strings.HasPrefix(k.Name(), "ssh_host_") {
-					drop = append(drop, "etc/ssh/"+k.Name())
-				}
 			}
 		}
 		if host, err := fs.ReadFile(root.FS(), "etc/hostname"); err == nil && oldHost != "" && strings.TrimSpace(string(host)) == oldHost {

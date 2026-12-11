@@ -156,19 +156,12 @@ func carryFiles(src, dst string) error {
 		return err
 	}
 	defer to.Close()
-	var names []string
-	if keys, err := fs.ReadDir(from.FS(), "etc/ssh"); err == nil {
-		for _, k := range keys {
-			if strings.HasPrefix(k.Name(), "ssh_host_") {
-				names = append(names, "etc/ssh/"+k.Name())
-			}
-		}
+	names, err := hostKeys(from)
+	if err != nil {
+		return err
 	}
 	for _, name := range names {
 		fi, err := from.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -186,6 +179,21 @@ func carryFiles(src, dst string) error {
 		}
 	}
 	return nil
+}
+
+// hostKeys lists the SSH host keys in the tree at root.
+func hostKeys(root *os.Root) ([]string, error) {
+	keys, err := fs.ReadDir(root.FS(), "etc/ssh")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var names []string
+	for _, k := range keys {
+		if strings.HasPrefix(k.Name(), "ssh_host_") {
+			names = append(names, "etc/ssh/"+k.Name())
+		}
+	}
+	return names, err
 }
 
 // copyFile copies name from one tree to the other, where it must not exist.
