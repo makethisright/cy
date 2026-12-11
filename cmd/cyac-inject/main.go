@@ -22,7 +22,7 @@ import (
 )
 
 func main() {
-	listen := flag.String("listen", ":8080", "address to serve on; match the service's Port=")
+	listen := flag.String("listen", ":8080", "address to serve on")
 	upstream := flag.String("upstream", "", "URL to forward to; the request's path is appended to its path")
 	header := flag.String("header", "Authorization", "header to set on every request")
 	file := flag.String("value-file", "", "file holding the header's value, e.g. /run/secrets/<name>")

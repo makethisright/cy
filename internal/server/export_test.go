@@ -71,7 +71,7 @@ func TestExportImport(t *testing.T) {
 
 	files := filepath.Join(s.Run.State, "disks", "a")
 	os.MkdirAll(files, 0o700)
-	rec, _ := json.Marshal(box.Box{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
+	rec, _ := json.Marshal(box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
 	os.WriteFile(filepath.Join(files, "image.json"), rec, 0o600)
 	log := fakeHost(t, filepath.Join(files, "image.json"))
 	if _, err := s.addRoute("a", api.Expose{Ports: map[string]int{"web": 80}, Public: true}); err != nil {

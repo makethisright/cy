@@ -46,7 +46,7 @@ func (r *Runner) Dial(name string, addr netip.AddrPort) (net.Conn, error) {
 
 // Image returns the image defaults saved when kind/name's disk was
 // seeded, or nil before the first start.
-func (r *Runner) Image(kind, name string) *box.Box {
+func (r *Runner) Image(kind, name string) *box.Record {
 	b, err := loadImage(imagePath(r.store(kind), name))
 	if err != nil {
 		return nil

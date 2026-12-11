@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -169,6 +170,37 @@ func TestImagesUsed(t *testing.T) {
 	var got Image
 	if err := json.Unmarshal(data, &got); err != nil || got.LastUsed.IsZero() || got.Init[0] != "/sbin/init" {
 		t.Errorf("got %s, %v", data, err)
+	}
+}
+
+// Prune destroys an image only if it is old and nothing is cloned from it.
+func TestImagesPrune(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n" +
+		"[ \"$1\" = get ] && { [ \"$6\" = tank/images/held@base ] && echo tank/boxes/a/root || echo -; }\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "zfs"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	i := Images{Dir: t.TempDir(), Dataset: "tank/images"}
+	now := time.Now()
+	for hex, used := range map[string]time.Time{"old": now.Add(-48 * time.Hour), "new": now, "held": now.Add(-48 * time.Hour)} {
+		data, _ := json.Marshal(Image{LastUsed: used})
+		os.WriteFile(filepath.Join(i.Dir, hex+".json"), data, 0o600)
+	}
+	pruned, err := i.Prune(now.Add(-24 * time.Hour))
+	if err != nil || !slices.Equal(pruned, []string{"sha256:old"}) {
+		t.Fatalf("pruned %q, %v", pruned, err)
+	}
+	if calls, _ := os.ReadFile(log); strings.Count(string(calls), "destroy") != 1 || !strings.Contains(string(calls), "destroy -r tank/images/old\n") {
+		t.Errorf("zfs calls: %s", calls)
+	}
+	for hex, want := range map[string]bool{"old": false, "new": true, "held": true} {
+		if _, err := os.Stat(filepath.Join(i.Dir, hex+".json")); (err == nil) != want {
+			t.Errorf("%s.json kept: %v, want %v", hex, err == nil, want)
+		}
 	}
 }
 

@@ -5,9 +5,9 @@ package box
 
 import "path/filepath"
 
-// Box is what seeding learned from the image, saved next to the disk so
-// later starts don't need the registry.
-type Box struct {
+// Record is what seeding learned from the image, saved next to the disk
+// so later starts don't need the registry.
+type Record struct {
 	Name  string `json:"name"`
 	Image string `json:"image"`
 	// ImageID is the ID of the image Image resolved to when the disk was
@@ -46,7 +46,7 @@ type Defaults struct {
 	Env   []string `json:"env,omitempty"`
 	Cwd   string   `json:"cwd,omitempty"`
 	RunAs string   `json:"run_as,omitempty"`
-	// User is who `cyac shell` runs as, from the image's login-user label;
+	// User is who `cyac exec` runs as, from the image's login-user label;
 	// empty means root.
 	User string `json:"user,omitempty"`
 	// Expose is what `cyac expose` serves by default, from the image's
@@ -78,7 +78,7 @@ type Defaults struct {
 //	<dataset>/<name>/prev          the root disk before the last reseed
 //	<dataset>/<name>/data          a box's data disk: its volumes, which
 //	                               outlive reseeds (see FillVolumes)
-//	<dir>/disks/<name>/image.json  what seeding learned from the image (Box)
+//	<dir>/disks/<name>/image.json  what seeding learned from the image (Record)
 //	<dir>/disks/<name>/prev.json   the same for the prev disk
 //	<dir>/disks/<name>/reseed      a reseed `cyac reseed` asked for
 //	<dir>/run/<name>/              runtime files while running (bundle, sockets)
@@ -91,9 +91,6 @@ type Store struct {
 	// Op, if set, hears of each long step as it begins (api.OpSeeding,
 	// OpReseeding, OpResizing, OpVolumes), for the workload's state.
 	Op func(op string)
-	// Workload, if set, reports whether a full name is a box's or a
-	// service's in the conf, for migrate.
-	Workload func(full string) bool
 }
 
 func (s Store) op(op string) {

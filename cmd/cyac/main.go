@@ -61,12 +61,13 @@ func rootCmd() *cobra.Command {
 		Short: "Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy",
 		Long: `Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy.
 
-Boxes, networks, gateways and services are files in /var/lib/cyac/conf/<tenant>,
-default/ for the default tenant (see cyac-generator); write them by hand for now, then systemctl daemon-reload.
+Boxes, networks, gateways and services are files in $CYAC_CONF/<tenant>
+(default /var/lib/cyac/conf), default/ for the default tenant (see cyac-generator);
+write them by hand for now, then systemctl daemon-reload.
 
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
-The daemon keeps state in $CYAC_DIR (default /var/lib/cyac), and box and
-service disks as zvols under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).
+The daemon keeps state in /var/lib/cyac, and box and service disks as zvols
+under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).
 CYAC_RUNTIME=cloud-hypervisor, runc or runsc forces a runtime.`,
 		SilenceErrors: true,
 		// Arguments and flags are checked before this runs: past it, an
@@ -163,21 +164,26 @@ the daemon.`,
 	}}
 }
 
+// stateDir is where the daemon and the units keep their state.
+const stateDir = "/var/lib/cyac"
+
+var errNoDataset = errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
+
 // runUnit is ExecStart/ExecStop of a generated unit.
 func runUnit(args []string) error {
 	if len(args) != 3 || (args[0] != "start" && args[0] != "stop") {
 		return errors.New("usage: cyac run start|stop <kind> <name>")
 	}
-	dir := env("CYAC_DIR", "/var/lib/cyac")
+	dir := stateDir
 	rts, err := runtimes(dir)
 	if err != nil {
 		return err
 	}
 	ds := os.Getenv("CYAC_ZFS")
 	if ds == "" && (args[1] == conf.KindBox || args[1] == conf.KindService) {
-		return errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
+		return errNoDataset
 	}
-	r := &run.Runner{Conf: conf.Dir, Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
+	r := &run.Runner{Conf: conf.Dir(), Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
 	c := apiClient().WithTimeout(5 * time.Second)
 	r.Report = func(kind, name string, st api.State) error {
 		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
@@ -252,8 +258,12 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	setupLog()
+	ds := os.Getenv("CYAC_ZFS")
+	if ds == "" {
+		return errNoDataset
+	}
 
-	dir := env("CYAC_DIR", "/var/lib/cyac")
+	dir, confDir := stateDir, conf.Dir()
 	rts, err := runtimes(dir)
 	if err != nil {
 		return err
@@ -261,13 +271,13 @@ func daemon(socket string, o daemonOptions) error {
 	if err := lock(dir); err != nil {
 		return err
 	}
-	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "conf", conf.Dir, "socket", socket)
+	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "conf", confDir, "socket", socket)
 	routes := filepath.Join(dir, "routes")
 	tokens, err := token.Open(filepath.Join(dir, "tokens.db"))
 	if err != nil {
 		return err
 	}
-	table := &proxy.Table{Conf: conf.Dir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain}
+	table := &proxy.Table{Conf: confDir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain}
 	if err := table.Reload(); err != nil {
 		return err
 	}
@@ -279,14 +289,14 @@ func daemon(socket string, o daemonOptions) error {
 			}
 		}
 	}()
-	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: os.Getenv("CYAC_ZFS"), Runtimes: rts}
+	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: ds, Runtimes: rts}
 
 	ln, err := listenUnix(socket, o.Group)
 	if err != nil {
 		return err
 	}
 	srv := &server.Server{
-		Conf: conf.Dir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
+		Conf: confDir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
 		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
 	}
 	// Boxes get their files once they run, and again when they change.

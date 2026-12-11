@@ -2,12 +2,12 @@
 
 ## Daemon and CLI
 
-`cyac daemon` serves the HTTP-over-Unix-socket API (`internal/api`), manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes. It locks `$CYAC_DIR` (default `/var/lib/cyac`) and leaves kernel state and conf files untouched, so boxes stay running across daemon restarts.
+`cyac daemon` serves the HTTP-over-Unix-socket API (`internal/api`), manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes. It locks `/var/lib/cyac` (default `/var/lib/cyac`) and leaves kernel state and conf files untouched, so boxes stay running across daemon restarts.
 
 - **Daemon flags**: `--domain` (required), `--group` (API socket group), `--proxy-group` (broker socket group), `--broker` (default `/run/cyac/proxy.sock`).
 - **CLI commands**: `cyac ls`, `start`, `stop`, `shell`, `console`, `reseed`, `context`, `expose`, `unexpose`, `routes`, `token`, `credential`, `version`, and `completion` talk to `$CYAC_SOCKET` (default `/run/cyac/cyac.sock`).
 - `cyac start` and `cyac stop` call `systemctl start|stop cybox@<name>`.
-- `cyac shell` and `cyac console` upgrade the HTTP connection to a raw terminal stream.
+- `cyac exec` and `cyac console` upgrade the HTTP connection to a raw terminal stream.
 - Unit logs appear in `journalctl -u cybox@<name>`; daemon API logs appear in `journalctl -u cyac`.
 - `cyac completion bash|zsh|fish|powershell` queries the daemon socket for live completions.
 
@@ -23,7 +23,7 @@ The API socket is created with mode **0600** (root only). Passing `--group <g>` 
 - It polls the daemon over `--broker` every **5 seconds** (dropping cached state after **15 seconds** of failure) to fetch exposed hosts and SHA-256 hashes of active tokens.
 - For each new backend connection (pooled up to **16** idle connections per host, **90s** idle timeout), the daemon opens the target socket inside the box (vsock in VMs or box netns under `runc`) and passes the file descriptor over `SCM_RIGHTS`.
 - Boxes under `runsc` cannot be exposed because gVisor terminates `eth0` in user space.
-- Routes are stored in `$CYAC_DIR/routes` (root-readable only).
+- Routes are stored in `/var/lib/cyac/routes` (root-readable only).
 
 ### Exposing Ports
 
@@ -62,7 +62,7 @@ cyac token expire <id> [<in>]
 cyac token rm <id>
 ```
 
-- Tokens are stored in SQLite at `$CYAC_DIR/tokens.db` (root, mode **0600**); the proxy receives only SHA-256 hashes.
+- Tokens are stored in SQLite at `/var/lib/cyac/tokens.db` (root, mode **0600**); the proxy receives only SHA-256 hashes.
 - `unexpose` deletes port-scoped tokens for removed ports; box and tenant tokens remain.
 - Requests may authenticate via `X-Cyac-Authorization` (`Bearer <token>` or bare `<token>`), `X-Exedev-Authorization` (`Bearer <token>` or bare `<token>`), `Authorization: Bearer`, HTTP Basic password, or cookie. An `Authorization` header that is not a valid cyac token is forwarded to the box.
 

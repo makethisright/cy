@@ -1,6 +1,6 @@
 # Configuration and Lifecycle
 
-`cyac` stores its configuration as INI files under `/var/lib/cyac/conf/<tenant>`. Each file is named `<name>.<kind>` and defines one object.
+`cyac` stores its configuration as INI files under `/var/lib/cyac/conf/<tenant>`. Each file is named `<name>.<kind>` and defines one object. To keep them elsewhere, such as `/etc/cyac`, set `CYAC_CONF` for the CLI and the daemon, and for `cyac-generator` with `ManagerEnvironment=CYAC_CONF=/etc/cyac` in a drop-in under `/etc/systemd/system.conf.d/`. The generator passes it to the units it writes. On NixOS, set `services.cyac.confDir`.
 
 ## Object Kinds
 
@@ -52,15 +52,15 @@ Each subdirectory of `/var/lib/cyac/conf` is a tenant. `cyac` ignores files plac
 2. `$XDG_CONFIG_HOME/cyac/tenant` (default `~/.config/cyac/tenant`), set via `cyac context <tenant>`.
 3. `default`.
 
-With context `acme`, `cyac shell web` targets `web.acme`, and `web.default` targets the default tenant's `web`. Run `cyac context` to print the active tenant. `cyac ls`, `routes` and `metrics` list the context's boxes; `--tenant <tenant>` lists another tenant's and `-A` (`--all-tenants`) every tenant's, with a `TENANT` column in `ls`. Invalid or unreadable context files cause CLI commands to fail instead of falling back to `default`. Host unit commands ignore context.
+With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targets the default tenant's `web`. Run `cyac context` to print the active tenant. `cyac ls` and `routes` list the context's boxes; `--tenant <tenant>` lists another tenant's and `-A` (`--all-tenants`) every tenant's, with a `TENANT` column in `ls`. Invalid or unreadable context files cause CLI commands to fail instead of falling back to `default`. Host unit commands ignore context.
 
 ## Configuration Keys
 
 | Kind | Section | Keys |
 | :--- | :--- | :--- |
-| `cybox`, `cyservice` | `[Box]`, `[Service]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **10G**), `Runtime=` (box: `cloud-hypervisor`, `runc`, or `runsc`, default **cloud-hypervisor**; service: `runsc` or `runc`, default **runsc**) |
+| `cybox`, `cyservice` | `[Box]`, `[Service]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Runtime=` (box: `cloud-hypervisor`, `runc`, or `runsc`, default **cloud-hypervisor**; service: `runsc` or `runc`, default **runsc**) |
 | `cybox` | `[Box]` | `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
-| `cyservice` | `[Service]` | `Gateway=` (required), `Port=` (**1**–**65535**, required), `Secret=NAME:/abs/path` (repeatable; mounted read-only at `/run/secrets/<NAME>`) |
+| `cyservice` | `[Service]` | `Gateway=` (required), `Secret=NAME:/abs/path` (repeatable; mounted read-only at `/run/secrets/<NAME>`) |
 | `cynetwork` | `[Network]` | `Attach=gateway:<name>` (at most **1**), `Attach=service:<name>` (repeatable) |
 | `cygateway` | `[Gateway]` | `Kind=` (`direct` or `wireguard`, required), `DNS=` (IP address; defaults to **1.1.1.1** and **1.0.0.1**), `Uplink=<host interface>` (`direct`), `Config=<wg-quick abs path>` (required for `wireguard`) |
 
@@ -118,4 +118,4 @@ To remove a box:
 2. Run `cyac stop <name>`.
 3. Delete the `.cybox` file.
 4. Run `systemctl daemon-reload`.
-5. Destroy the box's dataset, with its disks and files, with `zfs destroy -r $CYAC_ZFS/boxes/<name>`. A box that hasn't started since the dataset layout came in still has its disks as `$CYAC_ZFS/boxes/<name>`, `<name>.data` and `<name>.prev`, and its files as `$CYAC_DIR/disks/<name>.json`, `<name>.prev.json` and `<name>.reseed`: remove each that is there. If a workload named `<name>.data`, `<name>.prev` or `<name>.root` exists (such as `<name>` in tenant `data`), those names may be its disk and files instead: leave them.
+5. Destroy the box's dataset, with its disks and files, with `zfs destroy -r $CYAC_ZFS/boxes/<name>`.

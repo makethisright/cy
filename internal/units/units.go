@@ -23,8 +23,10 @@ package units
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/makethisright/cy/internal/conf"
@@ -32,7 +34,7 @@ import (
 )
 
 // Paths says where the binaries and the conf dir are, as the units should
-// refer to them.
+// refer to them. Every unit that reads the conf dir gets it as $CYAC_CONF.
 type Paths struct {
 	Cyac      string // the cyac binary
 	Generator string // this generator, for -check
@@ -57,18 +59,18 @@ func Generate(c *conf.Config, probs []conf.Problem, p Paths) Output {
 	out.Files[Target] = "[Unit]\nDescription=cyac boxes and services\n"
 	out.Symlinks["multi-user.target.wants/"+Target] = "../" + Target
 
-	for _, name := range conf.Sorted(c.Gateways) {
+	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
 		out.Files[Name(conf.KindGateway, name)] = gateway(c.Gateways[name], p)
 		out.Files["cydns@"+name+".service"] = dnsService(c.Gateways[name], p)
 	}
-	for _, name := range conf.Sorted(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		n := c.Networks[name]
 		out.Files[Name(conf.KindNetwork, name)] = network(n, p)
 	}
-	for _, name := range conf.Sorted(c.Services) {
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		out.Files[Name(conf.KindService, name)] = service(c, c.Services[name], p)
 	}
-	for _, name := range conf.Sorted(c.Boxes) {
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		b := c.Boxes[name]
 		out.Files[Name(conf.KindBox, name)] = box(c, b, p)
 		if b.Autostart {
@@ -125,6 +127,7 @@ func oneshot(u *unit, p Paths, kind, name string) string {
 	u.section("Service")
 	u.set("Type", "oneshot")
 	u.set("RemainAfterExit", "yes")
+	u.set("Environment", "CYAC_CONF="+p.ConfDir)
 	u.set("ExecStart", run(p, "start", kind, name))
 	u.set("ExecStop", run(p, "stop", kind, name))
 	return u.b.String()
@@ -194,6 +197,7 @@ func dnsService(g *conf.Gateway, p Paths) string {
 func workload(u *unit, p Paths, kind, name string, creds []conf.Secret) string {
 	u.section("Service")
 	u.set("Type", "simple")
+	u.set("Environment", "CYAC_CONF="+p.ConfDir)
 	for _, s := range creds {
 		u.set("LoadCredential", s.Name+":"+s.Path)
 	}
@@ -226,6 +230,7 @@ func broken(pr conf.Problem, p Paths) string {
 	u := header(pr.Kind, pr.Name, p, "cyac "+strings.TrimPrefix(pr.Kind, "cy")+" "+pr.Name+" (invalid, see its status)")
 	u.section("Service")
 	u.set("Type", "oneshot")
+	u.set("Environment", "CYAC_CONF="+p.ConfDir)
 	u.set("ExecStart", fmt.Sprintf("%s -check %s %s", p.Generator, pr.Kind, pr.Name))
 	return u.b.String()
 }

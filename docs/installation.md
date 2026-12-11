@@ -5,7 +5,7 @@
 - Linux with systemd, root privileges, and a ZFS pool (`$CYAC_ZFS`, for example `rpool/cyac`).
 - Tools on `PATH`: `ip` (`iproute2`), `nft`, `mount`, `zfs`, `mkfs.ext4`, `e2fsck`, `resize2fs`, GNU `tar`, `sysctl` (`procps`), and `wg` (for WireGuard gateways).
 - Runtime dependencies:
-  - **Cloud Hypervisor**: `/dev/kvm`, `cloud-hypervisor`, `$CYAC_DIR/vmlinux`, and `cyac-init`.
+  - **Cloud Hypervisor**: `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, and `cyac-init`.
   - **runc**: `runc` on a cgroup v2 host.
   - **runsc**: `runsc` (default for services).
 - `cyac` loads `cyac-init` from `$CYAC_INIT`, or from the directory containing `cyac`. `cyac-generator` loads `cyac` from its own directory.
@@ -25,8 +25,8 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 
 The module configures the host for `cyac`:
 
-- Sets `CYAC_DIR` (`services.cyac.stateDir`, default `"/var/lib/cyac"`), `CYAC_ZFS`, ZFS, `tun`/`bridge` modules, and IP forwarding.
-- Creates `/var/lib/cyac/conf/default`, links `stateDir/images/cyac-inject.tar`, and creates the `cyac` group.
+- Sets `CYAC_CONF` (`services.cyac.confDir`, default `"/var/lib/cyac/conf"`) for the CLI, the daemon and, through systemd's `ManagerEnvironment=`, `cyac-generator`; sets `CYAC_ZFS`, ZFS, `tun`/`bridge` modules, and IP forwarding.
+- Creates `confDir/default`, links `/var/lib/cyac/images/cyac-inject.tar`, and creates the `cyac` group.
 - Installs `cyac-generator`, `cyac.service`, `cyac-proxy.service` (user `cyac-proxy`, `CAP_NET_BIND_SERVICE` only, state in `/var/lib/cyac-proxy`), and the guest kernel.
 - Adds systemd drop-ins for `cybox@` and `cyservice@` to add host `zfs` to `PATH` and order after `zfs.target`.
 - Exposes `services.cyac.package` to override the package.
@@ -103,7 +103,7 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 
 - CLI commands to write conf files (`cyac new`, etc.) and destroy box disks.
 - API socket authentication (beyond the `SO_PEERCRED` root check on state updates).
-- Terminal resize forwarding and exit status propagation in `cyac shell`.
+- Terminal resize forwarding and exit status propagation in `cyac exec`.
 - SSH front door.
 - Cloud Hypervisor `--landlock` confinement.
 - Auto-starting stopped boxes on proxy request.

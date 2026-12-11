@@ -30,7 +30,7 @@ func load(t *testing.T, files map[string]string) *conf.Config {
 var base = map[string]string{
 	"default/out.cygateway":   "[Gateway]\nKind=direct\n",
 	"default/dev.cynetwork":   "[Network]\nAttach=gateway:out\nAttach=service:proxy\n",
-	"default/proxy.cyservice": "[Service]\nImage=i\nGateway=out\nPort=80\n",
+	"default/proxy.cyservice": "[Service]\nImage=i\nGateway=out\n",
 	"default/a.cybox":         "[Box]\nImage=i\nNetwork=dev\n",
 }
 

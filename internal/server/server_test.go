@@ -272,7 +272,7 @@ func TestCredentialSlots(t *testing.T) {
 	if code := call(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots); code == 200 {
 		t.Error("listed the slots of a box that was never seeded")
 	}
-	img := box.Box{Name: "a", Defaults: box.Defaults{
+	img := box.Record{Name: "a", Defaults: box.Defaults{
 		Credentials:     []string{"key", "ssh", "token"},
 		CredentialAbout: map[string]string{"token": "joins the tailnet"},
 	}}

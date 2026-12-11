@@ -8,7 +8,7 @@ import (
 )
 
 func TestVolumes(t *testing.T) {
-	b := &Box{Kept: []string{"/old"}, Defaults: Defaults{Volumes: []string{"/var/lib/docker", "/home", "../../etc", "/"}}}
+	b := &Record{Kept: []string{"/old"}, Defaults: Defaults{Volumes: []string{"/var/lib/docker", "/home", "../../etc", "/"}}}
 	got := Volumes(b, []string{"/home/", "/srv"})
 	want := []string{"/old", "/srv", "/home", "/var/lib/docker"}
 	if !slices.Equal(got, want) {

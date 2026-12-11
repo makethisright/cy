@@ -3,6 +3,7 @@ package render
 import (
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,16 +77,16 @@ func tunnel(t *testing.T, g *conf.Gateway) *Tunnel {
 func TestPlans(t *testing.T) {
 	c := load(t)
 	var b strings.Builder
-	for _, name := range conf.Sorted(c.Gateways) {
+	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
 		dump(&b, "cygateway "+name, Gateway(c, c.Gateways[name], tunnel(t, c.Gateways[name])))
 	}
-	for _, name := range conf.Sorted(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		dump(&b, "cynetwork "+name, Network(c, c.Networks[name]))
 	}
-	for _, name := range conf.Sorted(c.Services) {
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		dump(&b, "cyservice "+name, Service(c, c.Services[name]))
 	}
-	for _, name := range conf.Sorted(c.Boxes) {
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		dump(&b, "cybox "+name+" (VM)", Box(c, c.Boxes[name], true))
 		dump(&b, "cybox "+name+" (runc)", Box(c, c.Boxes[name], false))
 		fmt.Fprintf(&b, "==> cybox %s networkd <==\n%s\n", name, Networkd(c, c.Boxes[name]))

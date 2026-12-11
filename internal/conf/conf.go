@@ -16,9 +16,11 @@ package conf
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -30,9 +32,11 @@ import (
 	"github.com/makethisright/cy/internal/agent"
 )
 
-// Dir is where the files live. It is under /var, not /etc, so the CLI can
-// write it on hosts where /etc is read-only (NixOS).
-const Dir = "/var/lib/cyac/conf"
+// Dir is where the files live: $CYAC_CONF, or else /var/lib/cyac/conf,
+// under /var so the CLI can write it on hosts where /etc is read-only
+// (NixOS). cyac-generator gets $CYAC_CONF from systemd's
+// ManagerEnvironment= and hands it to the units it writes.
+func Dir() string { return cmp.Or(os.Getenv("CYAC_CONF"), "/var/lib/cyac/conf") }
 
 // The primitives, which are also the file extensions and unit prefixes.
 const (
@@ -100,9 +104,9 @@ type Gateway struct {
 	Kind   string // "direct" or "wireguard"
 	Config string // wireguard: path to its wg-quick file, read at start
 	DNS    string // upstream resolver for its networks; may be empty
-	// Out is a direct gateway's Uplink=: the host interface its traffic
-	// may leave by. Empty means any interface the host routes to.
-	Out string
+	// Uplink is a direct gateway's Uplink=: the host interface its
+	// traffic may leave by. Empty means any interface the host routes to.
+	Uplink string
 }
 
 // Workload is what cybox and cyservice share, under the same keys: an OCI
@@ -136,7 +140,6 @@ type Service struct {
 	Octets   map[string]byte // network -> last octet there, leased (see FirstMember)
 	Workload Workload
 	Gateway  string
-	Port     int
 	Secrets  []Secret
 }
 
@@ -150,9 +153,9 @@ type Secret struct {
 // AddressIn is the service's address on network n, which must attach it.
 func (s *Service) AddressIn(n *Network) netip.Addr { return n.Addr(s.Octets[n.Name]) }
 
-// Uplink is a direct gateway's /31 to the host: the host end, then the
+// UplinkNet is a direct gateway's /31 to the host: the host end, then the
 // gateway's.
-func (g *Gateway) Uplink() (host, gw netip.Prefix) { return link(254, g.Index) }
+func (g *Gateway) UplinkNet() (host, gw netip.Prefix) { return link(254, g.Index) }
 
 // Link is a service's /31 to its gateway: the gateway's end, then the
 // service's.
@@ -427,7 +430,7 @@ func (c *Config) parseGateway(name, tenant string, f *fields) error {
 	for _, kv := range []struct {
 		key string
 		dst *string
-	}{{"Kind", &g.Kind}, {"Config", &g.Config}, {"DNS", &g.DNS}, {"Uplink", &g.Out}} {
+	}{{"Kind", &g.Kind}, {"Config", &g.Config}, {"DNS", &g.DNS}, {"Uplink", &g.Uplink}} {
 		if *kv.dst, err = f.one(kv.key); err != nil {
 			return err
 		}
@@ -440,11 +443,11 @@ func (c *Config) parseGateway(name, tenant string, f *fields) error {
 		if g.Config != "" {
 			return fmt.Errorf("[Gateway] Config= only applies to Kind=wireguard")
 		}
-		if g.Out != "" && !ifname.MatchString(g.Out) {
-			return bad("Uplink", g.Out, "want a host interface name")
+		if g.Uplink != "" && !ifname.MatchString(g.Uplink) {
+			return bad("Uplink", g.Uplink, "want a host interface name")
 		}
 	case "wireguard":
-		if g.Out != "" {
+		if g.Uplink != "" {
 			return fmt.Errorf("[Gateway] Uplink= only applies to Kind=direct; a wireguard gateway leaves by its tunnel")
 		}
 		if !filepath.IsAbs(g.Config) {
@@ -482,13 +485,6 @@ func (c *Config) parseService(name, tenant string, ref func(string) string, f *f
 		return fmt.Errorf("[Service] needs Gateway=<name>")
 	}
 	s.Gateway = ref(s.Gateway)
-	port, err := f.one("Port")
-	if err != nil {
-		return err
-	}
-	if s.Port, err = intIn(port, "Port", 1, 65535, true); err != nil {
-		return err
-	}
 	for _, v := range f.all("Secret") {
 		n, p, _ := strings.Cut(v, ":")
 		if !secretName.MatchString(n) || !filepath.IsAbs(p) {
@@ -578,7 +574,7 @@ func parseWorkload(f *fields) (Workload, error) {
 	if err != nil {
 		return w, err
 	}
-	if w.CPUs, err = intIn(cpus, "CPU", 1, 256, false); err != nil {
+	if w.CPUs, err = intIn(cpus, "CPU", 1, 256); err != nil {
 		return w, err
 	}
 	mem, err := f.one("Memory")
@@ -629,7 +625,7 @@ func (c *Config) check() []Problem {
 	// Checks between objects of the same kind first; they don't cascade.
 	// Boxes and services are both workloads, named alike in DNS and on
 	// the host (container, run dir), so a name can only be one of them.
-	for _, name := range Sorted(c.Boxes) {
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		if c.Services[name] != nil {
 			drop(KindBox, name, fmt.Errorf("name already used by %s %s", KindService, name))
 		}
@@ -637,21 +633,21 @@ func (c *Config) check() []Problem {
 
 	for changed := true; changed; {
 		changed = false
-		for _, name := range Sorted(c.Networks) {
+		for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 			n := c.Networks[name]
 			if n.Gateway != "" && c.Gateways[n.Gateway] == nil {
 				drop(KindNetwork, name, fmt.Errorf("gateway %s: not usable", n.Gateway))
 				changed = true
 			}
 		}
-		for _, name := range Sorted(c.Services) {
+		for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 			s := c.Services[name]
 			if c.Gateways[s.Gateway] == nil {
 				drop(KindService, name, fmt.Errorf("gateway %s: not usable", s.Gateway))
 				changed = true
 			}
 		}
-		for _, name := range Sorted(c.Networks) {
+		for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 			for _, s := range c.Networks[name].Services {
 				if c.Services[s] == nil {
 					drop(KindNetwork, name, fmt.Errorf("service %s: not usable", s))
@@ -660,7 +656,7 @@ func (c *Config) check() []Problem {
 				}
 			}
 		}
-		for _, name := range Sorted(c.Boxes) {
+		for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 			if c.Networks[c.Boxes[name].Network] == nil {
 				drop(KindBox, name, fmt.Errorf("network %s: not usable", c.Boxes[name].Network))
 				changed = true
@@ -674,7 +670,7 @@ func (c *Config) check() []Problem {
 // AttachedBy lists the networks that attach service s, sorted.
 func (c *Config) AttachedBy(s string) []string {
 	var out []string
-	for _, name := range Sorted(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		if slices.Contains(c.Networks[name].Services, s) {
 			out = append(out, name)
 		}
@@ -682,24 +678,11 @@ func (c *Config) AttachedBy(s string) []string {
 	return out
 }
 
-// Sorted returns m's keys in order, for callers that need stable output.
-func Sorted[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
 // bad is the error for a key whose value can't be used.
 func bad(key, value, why string) error { return fmt.Errorf("%s=%s: %s", key, value, why) }
 
-func intIn(s, key string, lo, hi int, required bool) (int, error) {
+func intIn(s, key string, lo, hi int) (int, error) {
 	if s == "" {
-		if required {
-			return 0, fmt.Errorf("%s= is required", key)
-		}
 		return 0, nil
 	}
 	v, err := strconv.Atoi(s)

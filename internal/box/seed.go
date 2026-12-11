@@ -26,7 +26,7 @@ import (
 	"github.com/makethisright/cy/internal/sh"
 )
 
-// loginUserLabels name the user `cyac shell` logs in as, in order of
+// loginUserLabels name the user `cyac exec` logs in as, in order of
 // precedence. exe.dev's label makes exeuntu land as exedev, as it does there.
 var loginUserLabels = []string{"cyac.nullvoid.space/login-user", "exe.dev/login-user"}
 
@@ -94,18 +94,17 @@ func exposes(labels map[string]string) (map[string]int, error) {
 // Seed gives a box its disk from an OCI image. The image is resolved to
 // its ID and unpacked once per ID (see Images); the box's disk is a clone
 // of that, grown to sizeBytes, and the box takes the image's defaults.
-// Only a box that asks for a smaller disk than the image's gets one of
-// its own, unpacked again, since a clone can't shrink. Either way it runs
-// once per box; afterwards the disk is the box and the image is no longer
+// A clone can't shrink, so sizeBytes under the image's disk is an error.
+// It runs once per box; afterwards the disk is the box and the image is no longer
 // consulted. progress gets a line per step and, while unpacking, every
 // few seconds.
-func (s Store) Seed(b *Box, sizeBytes int64, progress func(string)) error {
+func (s Store) Seed(b *Record, sizeBytes int64, progress func(string)) error {
 	s.op(api.OpSeeding)
 	return s.seed(b, s.volume(b.Name, Root), sizeBytes, progress)
 }
 
 // seed makes vol, a new disk for b, as Seed describes.
-func (s Store) seed(b *Box, vol string, sizeBytes int64, progress func(string)) error {
+func (s Store) seed(b *Record, vol string, sizeBytes int64, progress func(string)) error {
 	ref := cmp.Or(b.Pinned, b.Image)
 	progress("resolving " + ref)
 	img, err := pull(ref)
@@ -132,28 +131,24 @@ func (s Store) seed(b *Box, vol string, sizeBytes int64, progress func(string)) 
 	if err != nil {
 		return err
 	}
-	if sizeBytes >= imageSize {
-		progress("cloning " + s.Images.snapshot(id) + " to " + vol)
-		if err := cloneVolume(s.Images.snapshot(id), vol); err != nil {
-			return err
-		}
-		if err := grow(vol, sizeBytes, func(string) {}); err != nil {
-			return err
-		}
-	} else {
-		progress(fmt.Sprintf("%s is smaller than the image's %s, unpacking it again", mib(sizeBytes), mib(imageSize)))
-		if _, err := unpack(img, s.tmp(), vol, sizeBytes, progress); err != nil {
-			return err
-		}
+	if sizeBytes < imageSize {
+		return fmt.Errorf("DiskSize= is smaller than the image needs (%s)", mib(imageSize))
+	}
+	progress("cloning " + s.Images.snapshot(id) + " to " + vol)
+	if err := cloneVolume(s.Images.snapshot(id), vol); err != nil {
+		return err
+	}
+	if err := grow(vol, sizeBytes, func(string) {}); err != nil {
+		return err
 	}
 	return s.Images.used(id, rec)
 }
 
-// unpack writes img's filesystem to vol, a new zvol of size bytes, or of
-// the size the tree needs if size is 0: pull, flatten, unpack into a
-// scratch dir under tmp, drop in a few config files, pick PID 1, and
-// mkfs.ext4 -d it onto the zvol. It returns the image's defaults.
-func unpack(img v1.Image, tmp, vol string, size int64, progress func(string)) (Defaults, error) {
+// unpack writes img's filesystem to vol, a new zvol of the size the tree
+// needs: pull, flatten, unpack into a scratch dir under tmp, drop in a
+// few config files, pick PID 1, and mkfs.ext4 -d it onto the zvol. It
+// returns the image's defaults.
+func unpack(img v1.Image, tmp, vol string, progress func(string)) (Defaults, error) {
 	var d Defaults
 	cfg, err := img.ConfigFile()
 	if err != nil {
@@ -224,10 +219,9 @@ func unpack(img v1.Image, tmp, vol string, size int64, progress func(string)) (D
 	if err := prepare(scratch, &d); err != nil {
 		return d, err
 	}
-	if size == 0 {
-		if size, err = treeSize(scratch); err != nil {
-			return d, err
-		}
+	size, err := treeSize(scratch)
+	if err != nil {
+		return d, err
 	}
 
 	progress("writing a " + mib(size) + " ext4 disk to " + vol)

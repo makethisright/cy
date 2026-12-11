@@ -15,22 +15,11 @@ import (
 
 // A workload's disks are sparse zvols with volmode=dev, under a dataset
 // of its own (see Store): the host never scans what the workload writes
-// to them for partitions. Its root disk is either a clone of its image's
-// snapshot (see Images) or, if the workload asked for a smaller disk than
-// the image's, a zvol of its own.
+// to them for partitions. Its root disk is a clone of its image's
+// snapshot (see Images).
 
 func (s Store) dataset(name string) string      { return s.Dataset + "/" + name }
 func (s Store) volume(name, disk string) string { return s.dataset(name) + "/" + disk }
-
-// Open readies name's dataset, making it if it has none, and mounting it
-// at Files(name) if it isn't. An old layout's disks and files move into
-// it first (see migrate).
-func (s Store) Open(name string) error {
-	if err := s.migrate(name); err != nil {
-		return fmt.Errorf("moving %s to the dataset layout: %w", name, err)
-	}
-	return s.Mount(name)
-}
 
 // Mount mounts name's dataset at Files(name) if it isn't, making it if
 // it has none.

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -64,25 +63,9 @@ func boxCmds() []*cobra.Command {
 		},
 	}
 
-	var root bool
-	shell := &cobra.Command{
-		Use:               "shell <box> [<cmd>...]",
-		GroupID:           "box",
-		Short:             "Run a command in a box, with this terminal attached",
-		Long:              "Runs <cmd> in the box (default: bash -l), as the image's login user or, with --root, as root.",
-		Args:              cobra.MinimumNArgs(1),
-		ValidArgsFunction: completeBox,
-		RunE: func(_ *cobra.Command, args []string) error {
-			command := args[1:]
-			if len(command) == 0 {
-				command = []string{"/bin/bash", "-l"}
-			}
-			return apiClient().Exec(boxName(args[0]), command, root)
-		},
-	}
-	// Flags go before the box; the command's own are passed through as is.
-	shell.Flags().SetInterspersed(false)
-	shell.Flags().BoolVar(&root, "root", false, "run as root instead of the image's login user")
+	// shell is exec's old name, kept working but out of the help.
+	exec, shell := execCmd("exec"), execCmd("shell")
+	shell.Hidden = true
 
 	console := &cobra.Command{
 		Use:               "console <box>",
@@ -179,83 +162,59 @@ the ports given take none, without it they take one.`,
 	}
 	routesIn.flags(routes)
 
-	var metricsIn tenants
-	metrics := &cobra.Command{
-		Use:               "metrics [--tenant <tenant> | -A | <box>]",
-		GroupID:           "box",
-		Short:             "Show what a running box measures in itself: load, memory, disks (default: the context's running boxes)",
-		Long:              "Asks each box's agent now; only VMs have one. The numbers are the box's own.",
-		Args:              metricsIn.orBox,
-		ValidArgsFunction: completeBox,
+	prune := &cobra.Command{
+		Use:     "prune [<unused for>]",
+		GroupID: "box",
+		Short:   "Destroy the unpacked images no disk needs (default: unused for 30d)",
+		Long: `Destroys each unpacked image that no box or service was seeded from in
+<unused for> (<n>d or <n>h, default 30d) and that no disk is cloned from.
+A box keeps the image of its last reseed's previous disk until its next
+reseed. A workload that names a pruned image again unpacks it again.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				return showMetrics(apiClient(), "", boxName(args[0]))
+			s := "30d"
+			if len(args) == 1 {
+				s = args[0]
 			}
-			q, err := metricsIn.query()
+			unused, err := days(s)
 			if err != nil {
 				return err
 			}
-			return showMetrics(apiClient(), q, "")
+			var out api.Pruned
+			if err := apiClient().Do("POST", "/v1/images/prune", api.Prune{Before: time.Now().Add(-unused)}, &out); err != nil {
+				return err
+			}
+			for _, id := range out.Images {
+				fmt.Println(id)
+			}
+			return nil
 		},
 	}
-	metricsIn.flags(metrics)
 
-	return []*cobra.Command{ls, start, stop, shell, console, reseed, metrics, expose, unexpose, routes}
+	return []*cobra.Command{ls, start, stop, exec, shell, console, reseed, prune, expose, unexpose, routes}
 }
 
-// showMetrics prints a line of metrics for box, or if box is "", for
-// every running box the query q to /v1/boxes picks.
-func showMetrics(c *client.Client, q, box string) error {
-	names := []string{box}
-	if box == "" {
-		var boxes []api.Box
-		if err := c.Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
-			return err
-		}
-		names = nil
-		for _, b := range boxes {
-			if b.State.Phase == api.Running {
-				names = append(names, b.Name)
+func execCmd(name string) *cobra.Command {
+	var root bool
+	cmd := &cobra.Command{
+		Use:               name + " <box> [<cmd>...]",
+		GroupID:           "box",
+		Short:             "Run a command in a box, with this terminal attached",
+		Long:              "Runs <cmd> in the box (default: bash -l), as the image's login user or, with --root, as root.",
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE: func(_ *cobra.Command, args []string) error {
+			command := args[1:]
+			if len(command) == 0 {
+				command = []string{"/bin/bash", "-l"}
 			}
-		}
+			return apiClient().Exec(boxName(args[0]), command, root)
+		},
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
-	errs := map[string]error{}
-	for _, name := range names {
-		var m api.Metrics
-		if err := c.Do("GET", "/v1/boxes/"+url.PathEscape(name)+"/metrics", nil, &m); err != nil {
-			if box != "" {
-				return errors.New(printable(err.Error())) // the box may have written it
-			}
-			errs[name] = err
-			fmt.Fprintf(w, "%s\t-\t-\t-\t-\n", shortName(name))
-			continue
-		}
-		data := "-"
-		if d, ok := m.Disks["data"]; ok {
-			data = free(d.Free, d.Size)
-		}
-		fmt.Fprintf(w, "%s\t%.2f %.2f %.2f\t%s\t%s\t%s\n", shortName(name), m.Load[0], m.Load[1], m.Load[2],
-			free(m.MemAvailable, m.MemTotal), free(m.Disks["root"].Free, m.Disks["root"].Size), data)
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	for _, name := range names {
-		if err := errs[name]; err != nil {
-			fmt.Printf("\n%s: %s\n", shortName(name), printable(err.Error()))
-		}
-	}
-	return nil
-}
-
-// free says how much of size is free: "38% of 20.0 GiB".
-func free(n, size uint64) string {
-	if size == 0 {
-		return "-"
-	}
-	return fmt.Sprintf("%s of %.1f GiB", percent(n, size), float64(size)/(1<<30))
+	// Flags go before the box; the command's own are passed through as is.
+	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().BoolVar(&root, "root", false, "run as root instead of the image's login user")
+	return cmd
 }
 
 // percent is n of size in percent, or "-" for nothing of nothing.
