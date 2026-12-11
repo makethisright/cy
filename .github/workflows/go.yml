@@ -21,3 +21,10 @@ jobs:
       - run: nix develop -c go vet ./...
       - run: nix develop -c go test ./...
       - run: nix develop -c go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      # Reports unreachable functions as warning annotations; never fails the job.
+      - name: deadcode
+        continue-on-error: true
+        run: |
+          nix develop -c go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test \
+            -f '{{range .Funcs}}::warning file={{.Position.File}},line={{.Position.Line}},col={{.Position.Col}}::unreachable func: {{.Name}}{{println}}{{end}}' \
+            ./... | sed "s|file=$PWD/|file=|"
