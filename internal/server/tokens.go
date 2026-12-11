@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,29 +89,18 @@ func (s *Server) makeToken(req api.NewToken) (any, error) {
 }
 
 func (s *Server) newToken(req api.NewToken) (token.Token, error) {
-	sc := token.Scope{Tenant: req.Tenant, Box: req.Box, Port: req.Port}
-	if sc.Box != "" {
-		if sc.Tenant != "" && sc.Tenant != conf.TenantOf(sc.Box) {
-			return token.Token{}, fmt.Errorf("box %s is not of tenant %s", sc.Box, sc.Tenant)
-		}
-		sc.Tenant = conf.TenantOf(sc.Box)
+	tenant, err := s.scopeTenant(req.Tenant, req.Box)
+	if err != nil {
+		return token.Token{}, err
 	}
+	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port}
 	switch {
-	case sc.Tenant == "":
-		return token.Token{}, errors.New("name a box, or the tenant for every box")
-	case !conf.HasTenant(s.Conf, sc.Tenant):
-		return token.Token{}, fmt.Errorf("no tenant %q (no %s)", sc.Tenant, filepath.Join(s.Conf, sc.Tenant))
 	case sc.Port != "" && sc.Box == "":
 		return token.Token{}, errors.New("a port needs its box")
 	case sc.Port != "" && !conf.ValidName(sc.Port):
 		return token.Token{}, fmt.Errorf("invalid port name %q", sc.Port)
 	case !req.Expires.IsZero() && !req.Expires.After(time.Now()):
 		return token.Token{}, errors.New("that expiry has passed")
-	}
-	if sc.Box != "" {
-		if _, err := s.box(sc.Box); err != nil {
-			return token.Token{}, err
-		}
 	}
 	t, err := s.Tokens.Create(sc, req.Note, req.Expires)
 	if err == nil {

@@ -113,13 +113,8 @@ name. Run from a terminal, it asks for whatever the flags don't say.`,
 would. The copy gets its own machine ID and SSH host keys unless
 --machine-id or --host-keys say keep, and its own credentials only with
 --credentials. Run from a terminal, it asks for whatever the flags don't say.`,
-		Args: cobra.ExactArgs(2),
-		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
-			if len(args) == 0 {
-				return completeBox(cmd, args, "")
-			}
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		},
+		Args:              cobra.ExactArgs(2),
+		ValidArgsFunction: completeBox,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			from := boxName(args[0])
 			if interactive() {

@@ -1,5 +1,5 @@
 // cyac-generator is a systemd generator: it turns the conf files in
-// /var/lib/cyac/conf/<tenant> into units. systemd runs it at boot and on every
+// <conf dir>/<tenant> (see conf.Dir) into units. systemd runs it at boot and on every
 // daemon-reload, as cyac-generator <normal> <early> <late>; it writes to
 // <normal> only.
 //
@@ -39,7 +39,7 @@ func paths() (units.Paths, error) {
 	return units.Paths{
 		Cyac:      filepath.Join(filepath.Dir(self), "cyac"),
 		Generator: self,
-		ConfDir:   conf.Dir,
+		ConfDir:   conf.Dir(),
 	}, nil
 }
 
@@ -56,7 +56,7 @@ func generate(dir string) error {
 }
 
 func check(kind, name string) int {
-	_, probs, err := conf.Load(conf.Dir)
+	_, probs, err := conf.Load(conf.Dir())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

@@ -20,7 +20,7 @@ import (
 // already, its image's VOLUMEs and extra (the file's Volume=s), each
 // once, shortest path first, so a volume inside another mounts after it.
 // An image's VOLUME that can't be one (see agent.VolumeOK) is left out.
-func Volumes(b *Box, extra []string) []string {
+func Volumes(b *Record, extra []string) []string {
 	var all []string
 	for _, v := range slices.Concat(b.Kept, b.Volumes, extra) {
 		if v = filepath.Clean(v); agent.VolumeOK(v) {
@@ -49,7 +49,7 @@ func cmpLen(x, y string) int {
 // (b.FillFrom) where that has the path, and from the new one where it
 // doesn't. A box with no volumes gets no data disk. name must not be
 // running.
-func (s Store) FillVolumes(b *Box, want []string, sizeBytes int64, progress func(string)) (bool, error) {
+func (s Store) FillVolumes(b *Record, want []string, sizeBytes int64, progress func(string)) (bool, error) {
 	changed, err := s.fillVolumes(b, want, sizeBytes, progress)
 	if err == nil && b.FillFrom != "" {
 		b.FillFrom, changed = "", true
@@ -57,7 +57,7 @@ func (s Store) FillVolumes(b *Box, want []string, sizeBytes int64, progress func
 	return changed, err
 }
 
-func (s Store) fillVolumes(b *Box, want []string, sizeBytes int64, progress func(string)) (bool, error) {
+func (s Store) fillVolumes(b *Record, want []string, sizeBytes int64, progress func(string)) (bool, error) {
 	if len(want) == 0 {
 		return false, nil
 	}

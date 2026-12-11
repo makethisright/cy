@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -143,19 +144,31 @@ func expiry(s string) (time.Time, error) {
 	if s == "never" {
 		return time.Time{}, nil
 	}
+	d, err := days(s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bad expiry %q, want <n>d, <n>h or never", s)
+	}
+	return time.Now().Add(d), nil
+}
+
+// days is time.ParseDuration that also takes <n>d, and only more than 0.
+func days(s string) (time.Duration, error) {
 	var d time.Duration
 	var err error
 	if n, ok := strings.CutSuffix(s, "d"); ok {
 		var days int
 		days, err = strconv.Atoi(n)
+		if err == nil && (days < 1 || days > math.MaxInt64/int(24*time.Hour)) {
+			err = fmt.Errorf("%q is out of range", s)
+		}
 		d = time.Duration(days) * 24 * time.Hour
 	} else {
 		d, err = time.ParseDuration(s)
 	}
-	if err != nil || d <= 0 {
-		return time.Time{}, fmt.Errorf("bad expiry %q, want <n>d, <n>h or never", s)
+	if err == nil && d <= 0 {
+		err = fmt.Errorf("%q is not more than 0", s)
 	}
-	return time.Now().Add(d), nil
+	return d, err
 }
 
 // tokenScope is what t opens: "tenant default", "box web", "port app.web".

@@ -2,6 +2,7 @@ package units
 
 import (
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,13 +21,13 @@ func TestGenerate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := Generate(c, probs, Paths{Cyac: "/bin/cyac", Generator: "/bin/cyac-generator", ConfDir: conf.Dir})
+	o := Generate(c, probs, Paths{Cyac: "/bin/cyac", Generator: "/bin/cyac-generator", ConfDir: "/var/lib/cyac/conf"})
 
 	var b strings.Builder
-	for _, name := range conf.Sorted(o.Files) {
+	for _, name := range slices.Sorted(maps.Keys(o.Files)) {
 		b.WriteString("==> " + name + " <==\n" + o.Files[name] + "\n")
 	}
-	for _, name := range conf.Sorted(o.Symlinks) {
+	for _, name := range slices.Sorted(maps.Keys(o.Symlinks)) {
 		b.WriteString("==> " + name + " -> " + o.Symlinks[name] + "\n")
 	}
 	golden := filepath.Join("testdata", "units.golden")

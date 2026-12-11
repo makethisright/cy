@@ -24,7 +24,6 @@ let
     wants = [ "zfs.target" ];
     after = [ "zfs.target" ];
     environment = {
-      CYAC_DIR = cfg.stateDir;
       CYAC_ZFS = cfg.dataset;
     }
     // lib.optionalAttrs (cfg.defaultRuntime != null) { CYAC_RUNTIME = cfg.defaultRuntime; };
@@ -40,10 +39,10 @@ in
       description = "The cyac package. Its wrapper already carries runc, cloud-hypervisor, iproute2, nftables and friends.";
     };
 
-    stateDir = lib.mkOption {
+    confDir = lib.mkOption {
       type = lib.types.str;
-      default = "/var/lib/cyac";
-      description = "Where box records, run dirs and console logs live (CYAC_DIR).";
+      default = "/var/lib/cyac/conf";
+      description = "Where the box, service, network and gateway files live, one subdirectory per tenant (CYAC_CONF).";
     };
 
     dataset = lib.mkOption {
@@ -93,7 +92,7 @@ in
       '';
       description = ''
         Guest kernel (uncompressed vmlinux) for Cloud Hypervisor, linked to
-        stateDir/vmlinux.
+        /var/lib/cyac/vmlinux.
       '';
     };
 
@@ -148,7 +147,7 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
-    environment.variables.CYAC_DIR = cfg.stateDir;
+    environment.variables.CYAC_CONF = cfg.confDir;
     environment.variables.CYAC_ZFS = cfg.dataset;
 
     # Disks are zvols. This needs networking.hostId, as any ZFS host does.
@@ -162,19 +161,17 @@ in
     boot.kernel.sysctl."net.ipv4.ip_forward" = lib.mkDefault 1;
 
     systemd.tmpfiles.rules = [
-      "d ${cfg.stateDir} 0700 root root -"
+      "d /var/lib/cyac 0700 root root -"
       # Networking objects: one file per box, service, network or gateway.
-      # The path is fixed (cyac-generator runs before any of this config
-      # could reach it), whatever stateDir says.
-      "d /var/lib/cyac/conf 0700 root root -"
-      "d /var/lib/cyac/conf/default 0700 root root -"
+      "d ${cfg.confDir} 0700 root root -"
+      "d ${cfg.confDir}/default 0700 root root -"
     ]
-    ++ lib.optional (cfg.guestKernel != null) "L+ ${cfg.stateDir}/vmlinux - - - - ${cfg.guestKernel}"
+    ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cyac/vmlinux - - - - ${cfg.guestKernel}"
     # The header-injecting proxy's image, at a path a cyservice's Image= can
     # name that survives upgrades and garbage collection.
     ++ [
-      "d ${cfg.stateDir}/images 0700 root root -"
-      "L+ ${cfg.stateDir}/images/cyac-inject.tar - - - - ${
+      "d /var/lib/cyac/images 0700 root root -"
+      "L+ /var/lib/cyac/images/cyac-inject.tar - - - - ${
         self.packages.${pkgs.stdenv.hostPlatform.system}.cyac-inject-image
       }"
     ];
@@ -194,7 +191,7 @@ in
       }
     ];
 
-    # The daemon owns stateDir and serves the CLI's API on /run/cyac/cyac.sock
+    # The daemon owns /var/lib/cyac and serves the CLI's API on /run/cyac/cyac.sock
     # (root and the cyac group, no other auth for now), and the proxy its
     # routes and connections to boxes on /run/cyac/proxy.sock (root and
     # the cyac-proxy group).
@@ -208,7 +205,7 @@ in
       path = [ config.boot.zfs.package ];
       wants = [ "zfs.target" ];
       after = [ "zfs.target" ];
-      environment.CYAC_DIR = cfg.stateDir;
+      environment.CYAC_CONF = cfg.confDir;
       environment.CYAC_ZFS = cfg.dataset;
       serviceConfig = {
         ExecStart = lib.escapeShellArgs [
@@ -307,11 +304,14 @@ in
       };
     };
 
-    # cyac-generator turns the files in /var/lib/cyac/conf into units
-    # (cygateway@, cydns@, cynetwork@, cyservice@, cybox@ and cyac.target)
-    # at boot and on every `systemctl daemon-reload`. These drop-ins give
-    # the workload units the daemon's state dir and ZFS dataset.
+    # cyac-generator turns the files in confDir into units (cygateway@,
+    # cydns@, cynetwork@, cyservice@, cybox@ and cyac.target) at boot and
+    # on every `systemctl daemon-reload`. Generators get the manager's
+    # environment, so it reads CYAC_CONF there, and passes it on to the
+    # units it writes. These drop-ins give the workload units the ZFS
+    # dataset.
     systemd.generators.cyac = "${cfg.package}/bin/cyac-generator";
+    systemd.managerEnvironment.CYAC_CONF = cfg.confDir;
     systemd.services."cybox@" = workloadDropin;
     systemd.services."cyservice@" = workloadDropin;
 

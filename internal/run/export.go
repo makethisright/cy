@@ -24,9 +24,6 @@ type Export struct {
 // ExportBox snapshots box name's dataset (its disks, image record and
 // reseed state) for sending. Close destroys the snapshot.
 func (r *Runner) ExportBox(name string) (*Export, error) {
-	if r.Dataset == "" {
-		return nil, errNoDataset
-	}
 	st := r.store(conf.KindBox)
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
@@ -60,8 +57,6 @@ func (e *Export) Each(fn func(stream string, r io.Reader) error) error {
 
 func (e *Export) Close() error { return e.st.DropSnapshot(e.name, e.Snap) }
 
-var errNoDataset = errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
-
 // Identity is what an imported box keeps of the box it was exported as.
 type Identity struct {
 	// From is the box's full name where it was exported.
@@ -82,9 +77,6 @@ type Import struct {
 }
 
 func (r *Runner) ImportBox(name string) (*Import, error) {
-	if r.Dataset == "" {
-		return nil, errNoDataset
-	}
 	st := r.store(conf.KindBox)
 	if ok, err := st.HasDataset(name); err != nil {
 		return nil, err
@@ -118,7 +110,6 @@ func (i *Import) Finish(snap string, id Identity) error {
 	if err := st.DropSnapshot(name, snap); err != nil {
 		return err
 	}
-	// Not Open: the old layout's disks beside it aren't the import's.
 	if err := st.Mount(name); err != nil {
 		return err
 	}

@@ -10,18 +10,16 @@ A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS
 | `<dataset>/data` | The data disk, with the box's volumes. |
 | `<dataset>/prev` | The root disk before the last reseed. |
 | `<dataset>/new` | The disk a reseed is making. |
-| `image.json` | The image's defaults, in the dataset's mount point `$CYAC_DIR/disks/<name>` (`$CYAC_DIR/services/disks/<name>` for services). |
+| `image.json` | The image's defaults, in the dataset's mount point `/var/lib/cyac/disks/<name>` (`/var/lib/cyac/services/disks/<name>` for services). |
 | `prev.json` | The same for `prev`. |
 | `reseed` | A reseed `cyac reseed` asked for. |
-
-A box or service whose disks are still in the layout from before these datasets, as zvols named `<name>`, `<name>.data` and `<name>.prev` beside the others, moves into its dataset on its next start. Until then, `cyac reseed` and the credentials pushed into a running box don't find its files, and `cyac export` refuses it. If another box or service is named like one of its disks, such as `<name>.data` in tenant `data`, the start fails and the disks have to be moved by hand.
 
 On a box's first start:
 
 1. `cyac` resolves `Image=` (a registry reference or an uncompressed `docker save` tarball) to the platform config digest.
 2. If the digest is not cached, `cyac` unpacks it onto `$CYAC_ZFS/images/<id>` (ext4, minimum **1 GiB**) with an empty `/etc/machine-id`.
-3. `cyac` snapshots that volume, clones it to `$CYAC_ZFS/boxes/<name>/root`, and grows the clone to `DiskSize=`. If `DiskSize=` is smaller than the image volume, `cyac` unpacks a separate copy instead.
-4. `cyac` records the last seed time in `$CYAC_DIR/images/<id>.json`. ZFS prevents destroying cached image snapshots while clones exist.
+3. `cyac` snapshots that volume, clones it to `$CYAC_ZFS/boxes/<name>/root`, and grows the clone to `DiskSize=`. A `DiskSize=` smaller than the image volume is an error.
+4. `cyac` records the last seed time in `/var/lib/cyac/images/<id>.json`. `cyac prune [<unused for>]` (default **30d**) destroys images not seeded from in that time that no disk is cloned from, including a box's previous disk from its last reseed.
 5. `cyac` writes image defaults (`mode`, command, `Env`, `WorkingDir`, `USER`, login user, `expose`, `credentials`, `keep_root`, `volumes`) to `image.json` in the box's dataset.
 
 On every start, `cyac` writes `/etc/machine-id` (kept across reseeds), `/etc/systemd/network/10-cyac.network`, and `/etc/resolv.conf`. On the first start, it writes the hostname and `/etc/hosts` if missing. All other changes persist across stops, starts, and host reboots.
@@ -52,7 +50,7 @@ Box volumes combine image `VOLUME` entries and `Volume=` keys. Services do not h
 - All volumes of a box share one ext4 zvol at `$CYAC_ZFS/boxes/<name>/data`, sized to `DataSize=` (or `DiskSize=` if unset).
 - Each volume uses a systemd-escaped directory name (for example, `var-lib-docker` for `/var/lib/docker`). `cyac-init` bind-mounts volumes from `/dev/vdb` in VMs; the host bind-mounts them under `runc`.
 - A new volume is copied once from the root disk at that path, or from an existing parent volume on the data disk if nested inside one. A volume added during a reseed is copied from the previous root if present there.
-- Volume lists only grow. To remove a volume, delete its path from `kept_volumes` in `$CYAC_DIR/disks/<name>/image.json` and remove its directory from the data disk.
+- Volume lists only grow. To remove a volume, delete its path from `kept_volumes` in `/var/lib/cyac/disks/<name>/image.json` and remove its directory from the data disk.
 - A volume path must be absolute and must not be `/`. Under `runc` and `runsc`, mounting a volume over `/etc` hides the network config written before bind-mounting. In VMs, `cyac-init` mounts volumes before writing network config.
 
 Increasing `DiskSize=` grows the root zvol on the next start, and grows the data zvol if `DataSize=` is unset. Neither disk shrinks. For the root disk, VMs grow their own filesystem (`x-systemd.growfs` or `resize2fs /dev/vda`), while `runc` runs an online `resize2fs` on the host. For the data disk, the host always runs an offline `e2fsck -fp` and `resize2fs` on start for both VMs and `runc`.
@@ -86,7 +84,7 @@ To rename a box, export it, import the file under the new name, and then remove 
 
 - **init**: Command is named `init` or `systemd`, or the image has no command and contains `/sbin/init`. That binary runs as PID 1.
 - **command**: Any other command. `cyac-init` runs as PID 1, reaps orphans, runs the command with configured `Env`, `WorkingDir`, and `USER`, and stops the box when the command exits.
-- **pause**: No command and no `/sbin/init`. `cyac-init` stays up as PID 1 for `cyac shell`.
+- **pause**: No command and no `/sbin/init`. `cyac-init` stays up as PID 1 for `cyac exec`.
 
 ## Runtimes
 
@@ -95,7 +93,7 @@ A box selects its runtime from `Runtime=`, then `CYAC_RUNTIME`, then **cloud-hyp
 | Property | `cloud-hypervisor` (VM) | `runc` (container) | `runsc` (gVisor) |
 | :--- | :--- | :--- | :--- |
 | Default for | Boxes | Opt-in only | Services (opt-in for boxes) |
-| Requirements | `/dev/kvm`, `cloud-hypervisor`, `$CYAC_DIR/vmlinux`, `cyac-init` | `runc`, cgroup v2 | `runsc` |
+| Requirements | `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, `cyac-init` | `runc`, cgroup v2 | `runsc` |
 | Root disk | `/dev/vda` via initramfs (`cyac-init`) | Zvol mounted on host | Zvol mounted on host |
 | Network link | TAP on bridge | veth in box netns | veth in container netns |
 | Isolation | VM boundary | Boxes: none (`CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `/dev/net/tun`, writable cgroups; trusted boxes only). Services: confined (`NoNewPrivileges`, reduced caps). | gVisor user-space kernel; cannot run systemd or host-proxied box ports |
@@ -103,9 +101,9 @@ A box selects its runtime from `Runtime=`, then `CYAC_RUNTIME`, then **cloud-hyp
 ## cyac-init, Shell, Console, and Power Management
 
 - **cyac-init**: Each VM boots a fresh initramfs with the static `cyac-init` binary and box config. `/init` mounts `/dev/vda`, `/dev/vdb` volumes, `/dev`, `/dev/pts`, `/proc`, `/sys`, and `/run`. It copies itself to `/run/cyac/init` and its config to `/run/cyac/config.json`, writes network config, and switches root. It then starts the vsock agent (exec on port **52**, proxy TCP on port **53**, metrics on port **54**) and runs the workload. Under `runc`, `cyac-init` is bind-mounted as PID 1 for `command` and `pause` modes.
-- **Shell (`cyac shell [--root] <box> [<cmd>...]`)**: Opens a PTY inside the box via `runc exec` (`runc`) or the host-only vsock agent (VM). The default command is `/bin/bash -l`. If the image sets `cyac.nullvoid.space/login-user` or `exe.dev/login-user`, `cyac` runs the command as that user via `runuser --pty -l`; `--root` skips this. `TERM` is forwarded.
-- **Metrics (`cyac metrics [<box>]`)**: Asks each running VM's agent, when run, for its 1/5/15 minute load averages, `MemTotal` and `MemAvailable` from `/proc/meminfo`, and the size and unprivileged free space (df's Avail) of its root disk and, if it has volumes, its data disk. The daemon serves the same at `GET /v1/boxes/<box>/metrics`. It also asks every running VM every **10 seconds** and keeps the last answer, which `cyac ls` shows (1-minute load, % memory available, % root and data disk free). A VM whose agent hasn't answered for **30 seconds**, counted from the start of its run or its last answer, is logged and listed as `unresponsive`: its guest hangs or is too busy to answer. Nothing acts on that yet. A VM started with a `cyac-init` from before metrics has no port **54** and shows as unresponsive until restarted. The numbers are the guest's own: the daemon rejects only answers that don't add up (more free than total, negative load, over **64 KiB**). Boxes under `runc` or `runsc` have no agent and no metrics yet.
-- **Console (`cyac console <box>`)**: Appends serial/stdio output to `$CYAC_DIR/logs/<name>.console.log` without rotation. `cyac console` streams the last **16 KiB** and attaches interactively (`Ctrl-]` or `Enter ~ .` detaches). For a stopped box, it prints a notice, shows the last **16 KiB**, and polls every **200ms** until detached. Under `runc`, the log captures only output written before PID 1 detaches stdio.
+- **Exec (`cyac exec [--root] <box> [<cmd>...]`)**: Opens a PTY inside the box via `runc exec` (`runc`) or the host-only vsock agent (VM). The default command is `/bin/bash -l`. If the image sets `cyac.nullvoid.space/login-user` or `exe.dev/login-user`, `cyac` runs the command as that user via `runuser --pty -l`; `--root` skips this. `TERM` is forwarded.
+- **Metrics**: The daemon asks every running VM's agent every **10 seconds** for its 1/5/15 minute load averages, `MemTotal` and `MemAvailable` from `/proc/meminfo`, and the size and unprivileged free space (df's Avail) of its root disk and, if it has volumes, its data disk. It keeps the last answer, which `cyac ls` shows (1-minute load, % memory available, % root and data disk free). A VM whose agent hasn't answered for **30 seconds**, counted from the start of its run or its last answer, is logged and listed as `unresponsive`: its guest hangs or is too busy to answer. Nothing acts on that yet. A VM started with a `cyac-init` from before metrics has no port **54** and shows as unresponsive until restarted. The numbers are the guest's own: the daemon rejects only answers that don't add up (more free than total, negative load, over **64 KiB**). Boxes under `runc` or `runsc` have no agent and no metrics yet.
+- **Console (`cyac console <box>`)**: Appends serial/stdio output to `/var/lib/cyac/logs/<name>.console.log` without rotation. `cyac console` streams the last **16 KiB** and attaches interactively (`Ctrl-]` or `Enter ~ .` detaches). For a stopped box, it prints a notice, shows the last **16 KiB**, and polls every **200ms** until detached. Under `runc`, the log captures only output written before PID 1 detaches stdio.
 - **Reboots and stops**: A guest reboot resets the VM in place while Cloud Hypervisor keeps running. A guest ACPI poweroff ends the VM and its unit. Stopping a VM (`cyac stop`) runs `cyac-init poweroff` (`SIGRTMIN+4` to PID 1) and also triggers the ACPI power button, then sends `SIGKILL` after **30 seconds**. Stopping a `runc` or `runsc` container sends `SIGRTMIN+3` (signal **37**), then `SIGKILL` after **30 seconds**. In `command` mode, `cyac-init` sends `SIGTERM` to the child and `SIGKILL` after **10 seconds**. Guest kernels boot without `panic=`, so panics halt instead of looping.
 
 ## Box Info and Credentials
@@ -125,7 +123,7 @@ The file contains no tokens. `ports` is empty until ports are exposed.
 
 Images request credentials via labels named `cyac.nullvoid.space/credential.<name>` (for example, `exeuntu` requests `ssh-authorized-keys` and `tailscale-authkey`). Maximum size per credential is **64 KiB**.
 
-Credentials are stored at `$CYAC_DIR/credentials/<tenant>/tenant/<name>` or `$CYAC_DIR/credentials/<tenant>/box/<box>/<name>` (directories **0700**, files **0600**). Box scope overrides tenant scope.
+Credentials are stored at `/var/lib/cyac/credentials/<tenant>/tenant/<name>` or `/var/lib/cyac/credentials/<tenant>/box/<box>/<name>` (directories **0700**, files **0600**). Box scope overrides tenant scope.
 
 ```sh
 cyac credential set --tenant default tailscale-authkey ./ts.key

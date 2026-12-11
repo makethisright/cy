@@ -218,8 +218,6 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 	return name, s.RoutesChanged()
 }
 
-// importable fails unless a box can be imported as name: nothing on the
-// host has that name yet.
 // checkRoute checks an export's route as expose would have made it: at
 // least one port, and public ones only among them.
 func (s *Server) checkRoute(name string, route *proxy.Route) error {
@@ -234,6 +232,8 @@ func (s *Server) checkRoute(name string, route *proxy.Route) error {
 	return s.checkPorts(name, route.Ports)
 }
 
+// importable fails unless a box can be imported as name: nothing on the
+// host has that name yet.
 func (s *Server) importable(name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)

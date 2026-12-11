@@ -115,11 +115,11 @@ func TestBox(t *testing.T) {
 	if m.CPUs != 1 || m.MemMiB != 2048 {
 		t.Errorf("cpus %d, mem %d", m.CPUs, m.MemMiB)
 	}
-	// The 1 GiB zvol grows to the default 10 GiB DiskSize.
+	// The 1 GiB zvol grows to the default 50 GiB DiskSize.
 	if m.Disk != "/dev/zvol/tank/cyac/boxes/a/root" {
 		t.Errorf("disk %s", m.Disk)
 	}
-	if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize=10737418240 tank/cyac/boxes/a/root\n") {
+	if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize=53687091200 tank/cyac/boxes/a/root\n") {
 		t.Errorf("zvol not grown: %s", calls)
 	}
 	if f.ran[0] != "ip tuntap add dev cyb0-3 mode tap" {
@@ -141,7 +141,7 @@ func TestBox(t *testing.T) {
 // by the default.
 func TestBoxDataSize(t *testing.T) {
 	for _, tc := range []struct{ keys, want string }{
-		{"", "10737418240"},
+		{"", "53687091200"},
 		{"DiskSize=20G\n", "21474836480"},
 		{"DiskSize=20G\nDataSize=30G\n", "32212254720"},
 	} {
@@ -191,7 +191,7 @@ func TestService(t *testing.T) {
 	r, _ := runner(t, map[string]string{
 		"default/out.cygateway":   "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
 		"default/dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
-		"default/proxy.cyservice": "[Service]\nImage=img\nRuntime=runc\nGateway=out\nPort=8080\nSecret=KEY:/k\n",
+		"default/proxy.cyservice": "[Service]\nImage=img\nRuntime=runc\nGateway=out\nSecret=KEY:/k\n",
 	})
 	rc := &fakeRuntime{name: "runc", kind: driver.Netns}
 	r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", []driver.Runtime{&fakeRuntime{name: "vm"}, rc}
@@ -274,7 +274,7 @@ func TestServiceRuntime(t *testing.T) {
 		r, _ := runner(t, map[string]string{
 			"default/out.cygateway":   "[Gateway]\nKind=direct\n",
 			"default/dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
-			"default/proxy.cyservice": "[Service]\nImage=img\n" + tc.runtime + "Gateway=out\nPort=8080\n",
+			"default/proxy.cyservice": "[Service]\nImage=img\n" + tc.runtime + "Gateway=out\n",
 		})
 		r.State, r.Dataset = t.TempDir(), "tank/cyac"
 		r.Runtimes = []driver.Runtime{&fakeRuntime{name: "cloud-hypervisor"}, &fakeRuntime{name: "runc", kind: driver.Netns}}
@@ -297,15 +297,15 @@ func TestReseedWhy(t *testing.T) {
 		return "sha256:new", ref + "@sha256:pinned", nil
 	}
 	t.Cleanup(func() { resolveID = box.ResolveID })
-	old := &box.Box{Name: "a", Image: "img:1"}
-	kept := &box.Box{Name: "a", Image: "img:1", Defaults: box.Defaults{KeepRoot: true}}
-	seeded := &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:old"}
-	current := &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:new"}
-	offline := &box.Box{Name: "a", Image: "img:offline", ImageID: "sha256:old"}
+	old := &box.Record{Name: "a", Image: "img:1"}
+	kept := &box.Record{Name: "a", Image: "img:1", Defaults: box.Defaults{KeepRoot: true}}
+	seeded := &box.Record{Name: "a", Image: "img:1", ImageID: "sha256:old"}
+	current := &box.Record{Name: "a", Image: "img:1", ImageID: "sha256:new"}
+	offline := &box.Record{Name: "a", Image: "img:offline", ImageID: "sha256:old"}
 	for _, tc := range []struct {
 		name   string
 		w      conf.Workload
-		b      *box.Box
+		b      *box.Record
 		reseed bool
 	}{
 		{"same image, no ID", conf.Workload{Image: "img:1"}, old, false},
@@ -313,9 +313,9 @@ func TestReseedWhy(t *testing.T) {
 		{"tag still there", conf.Workload{Image: "img:1"}, current, false},
 		{"registry unreachable", conf.Workload{Image: "img:offline"}, offline, false},
 		{"tag moved, Root=keep", conf.Workload{Image: "img:1", Root: "keep"}, seeded, false},
-		{"tag moved, volumes not filled yet", conf.Workload{Image: "img:1"}, &box.Box{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: "a.prev"}, false},
+		{"tag moved, volumes not filled yet", conf.Workload{Image: "img:1"}, &box.Record{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: "a.prev"}, false},
 		{"no image", conf.Workload{}, old, false},
-		{"unknown seed image", conf.Workload{Image: "img:2"}, &box.Box{Name: "a"}, false},
+		{"unknown seed image", conf.Workload{Image: "img:2"}, &box.Record{Name: "a"}, false},
 		{"changed", conf.Workload{Image: "img:2"}, old, true},
 		{"Root=keep", conf.Workload{Image: "img:2", Root: "keep"}, old, false},
 		{"label keeps", conf.Workload{Image: "img:2"}, kept, false},
@@ -336,20 +336,5 @@ func TestReseedWhy(t *testing.T) {
 	}
 	if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1", Root: "keep"}, kept); err != nil || why == "" {
 		t.Errorf("forced: got %q, %v", why, err)
-	}
-}
-
-// A conf file that doesn't load still owns its name, so the migration
-// beside it refuses to guess.
-func TestWorkloadInvalidConf(t *testing.T) {
-	r := &Runner{Conf: t.TempDir()}
-	path := conf.Path(r.Conf, conf.KindBox, "web.data")
-	os.MkdirAll(filepath.Dir(path), 0o700)
-	os.WriteFile(path, []byte("not ini"), 0o600)
-	if !r.workload("web.data") {
-		t.Error("web.data's invalid conf doesn't count")
-	}
-	if r.workload("web") {
-		t.Error("web has no conf but counts")
 	}
 }

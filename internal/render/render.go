@@ -11,7 +11,9 @@ package render
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -112,7 +114,7 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 		// A /31 to the host, which masquerades it once more out of
 		// whatever the host's own default route is.
 		uplink = "uplink"
-		host, gw := g.Uplink()
+		host, gw := g.UplinkNet()
 		hostIf := fmt.Sprintf("cygw%d", g.Index)
 		p.up("ip", "link", "add", hostIf, "type", "veth", "peer", "name", uplink, "netns", ns)
 		p.up("ip", "addr", "add", host.String(), "dev", hostIf)
@@ -182,12 +184,12 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 	}
 }
 `, uplink, private)})
-	for _, name := range conf.Sorted(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		if n := c.Networks[name]; n.Gateway == g.Name {
 			p.rejoin(linkPath(Bridge(n)), func() { networkLeg(&p, n) })
 		}
 	}
-	for _, name := range conf.Sorted(c.Services) {
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		if s := c.Services[name]; s.Gateway == g.Name {
 			p.rejoin(NetnsPath(ServiceNetns(s.Name)), func() { serviceLeg(&p, s) })
 		}
@@ -209,8 +211,8 @@ func hostForward(g *conf.Gateway, hostIf string) string {
 		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", hostIf, g.DNS)
 	}
 	fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s drop\n", hostIf, private)
-	if g.Out != "" {
-		fmt.Fprintf(&b, "\t\tiifname %q oifname != %q drop\n", hostIf, g.Out)
+	if g.Uplink != "" {
+		fmt.Fprintf(&b, "\t\tiifname %q oifname != %q drop\n", hostIf, g.Uplink)
 	}
 	return b.String()
 }
@@ -247,7 +249,7 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 		p.down("ip", "link", "del", networkLegName(n))
 	}
 	var ports []string
-	for _, name := range conf.Sorted(c.Boxes) {
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		if b := c.Boxes[name]; b.Network == n.Name {
 			ports = append(ports, Port(b))
 		}

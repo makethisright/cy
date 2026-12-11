@@ -31,7 +31,7 @@ import (
 )
 
 // testHosts are two boxes' hosts, all in the default tenant.
-var testHosts = map[string]Exposed{
+var testHosts = map[string]HostRecord{
 	"pi.b.boxes.example.com":  {Tenant: conf.DefaultTenant, Box: "b", Name: "pi", Port: 80},
 	"web.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "web", Port: 80},
 	"web.c.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "c", Name: "web", Port: 80},
@@ -434,7 +434,7 @@ func TestBrokerLongRequest(t *testing.T) {
 // it can't be reached to say otherwise.
 func TestStaleHosts(t *testing.T) {
 	s := &Server{Domain: "boxes.example.com", Broker: filepath.Join(t.TempDir(), "gone.sock"),
-		hosts: map[string]Exposed{"web.a.boxes.example.com": {Port: 80}}, fresh: time.Now()}
+		hosts: map[string]HostRecord{"web.a.boxes.example.com": {Port: 80}}, fresh: time.Now()}
 	if _, ok := s.lookup("web.a.boxes.example.com"); !ok {
 		t.Fatal("fresh host not served")
 	}
@@ -512,7 +512,7 @@ func TestPublic(t *testing.T) {
 		io.WriteString(w, r.URL.Path+" "+r.Header.Get("Authorization"))
 	}))
 	defer box.Close()
-	hosts := map[string]Exposed{"site.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
+	hosts := map[string]HostRecord{"site.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
 	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(),
 		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
 			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
@@ -522,7 +522,6 @@ func TestPublic(t *testing.T) {
 		"/":             nil,
 		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
 		"/ours":         {"Authorization": "Bearer all"},
-		loginPath:       nil,
 		"/with-cookie/": {"Cookie": cookieName + "=all"},
 	} {
 		r := httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil)
@@ -537,6 +536,16 @@ func TestPublic(t *testing.T) {
 		}
 		if w.Code != 200 || w.Body.String() != want {
 			t.Errorf("%s: %d %q, want %q", path, w.Code, w.Body, want)
+		}
+	}
+
+	// /__cyac/ is the proxy's even on a public host: an old login link's
+	// token never reaches the box.
+	for _, path := range []string{loginPath + "?token=all", "/__cyac/other"} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %q", path, w.Code, w.Body)
 		}
 	}
 
@@ -555,14 +564,8 @@ func TestPublic(t *testing.T) {
 		}
 	}
 
-	// An old login link's token goes to the root, not the box, and the
-	// root sends a login straight on, without a ticket.
+	// The root sends a login to a public host straight on, without a ticket.
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+loginPath+"?token=all", nil))
-	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "https://boxes.example.com"+loginPath+"?") {
-		t.Errorf("old login link: %d %q", w.Code, loc)
-	}
-	w = httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+loginPath+"?token=all&to=site.b.boxes.example.com&next=/x%3Fy", nil))
 	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || loc != "https://site.b.boxes.example.com/x?y" {
 		t.Errorf("root login to a public host: %d %q", w.Code, loc)
@@ -722,10 +725,6 @@ func TestLogin(t *testing.T) {
 	delete(s.grants, token.Hash("cee"))
 	if w := serve("GET", hop.String(), sibling, "", nil); cookie(w) != nil || loc(w).Host != "boxes.example.com" {
 		t.Error("ticket outlived its token")
-	}
-	// An old per-host link goes through the root.
-	if u := loc(serve("GET", "https://pi.b.boxes.example.com"+loginPath+"?token=tok", nav, "", nil)); u.Host != "boxes.example.com" || u.Query().Get("token") != "tok" || u.Query().Get("to") != "pi.b.boxes.example.com" {
-		t.Errorf("old link: to %s", u)
 	}
 
 	// Tokens that don't open the host, or anything, are rejected.

@@ -16,8 +16,10 @@ package lease
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -67,15 +69,15 @@ func assign(dir string, c *conf.Config, live Live) error {
 		set         func(int)
 	}
 	var wants []want
-	for _, name := range conf.Sorted(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		n := c.Networks[name]
 		wants = append(wants, want{"network", conf.KindNetwork + "/" + name, 0, conf.MaxNetworkIndex, func(i int) { n.Index = i }})
 	}
-	for _, name := range conf.Sorted(c.Gateways) {
+	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
 		g := c.Gateways[name]
 		wants = append(wants, want{"gateway", conf.KindGateway + "/" + name, 0, conf.MaxLinkIndex, func(i int) { g.Index = i }})
 	}
-	for _, name := range conf.Sorted(c.Services) {
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		s := c.Services[name]
 		s.Octets = map[string]byte{}
 		wants = append(wants, want{"service", conf.KindService + "/" + name, 0, conf.MaxLinkIndex, func(i int) { s.Index = i }})
@@ -88,7 +90,7 @@ func assign(dir string, c *conf.Config, live Live) error {
 	}
 	// Networks come first in wants, so a box's network has its Index by
 	// the time the box gets its address.
-	for _, name := range conf.Sorted(c.Boxes) {
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		b := c.Boxes[name]
 		wants = append(wants, want{"on-" + b.Network, conf.KindBox + "/" + name, conf.FirstMember, conf.LastMember,
 			func(i int) { b.Address = c.Networks[b.Network].Addr(byte(i)) }})

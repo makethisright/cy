@@ -14,28 +14,32 @@ import (
 	"github.com/makethisright/cy/internal/credential"
 )
 
-// tenant is box's tenant, from its full name.
-func (s *Server) tenant(box string) string { return conf.TenantOf(box) }
-
-// credentialScope checks the scope a request names: a box that exists,
-// or a tenant there is.
-func (s *Server) credentialScope(tenant, box string) (credential.Scope, error) {
+// scopeTenant checks the scope a request names, a box that exists or a
+// tenant there is, and returns its tenant. A box's tenant comes from its
+// name; a tenant given with it must be the same.
+func (s *Server) scopeTenant(tenant, box string) (string, error) {
 	switch {
 	case box != "":
 		if _, err := s.box(box); err != nil {
-			return credential.Scope{}, err
+			return "", err
 		}
-		t := s.tenant(box)
+		t := conf.TenantOf(box)
 		if tenant != "" && tenant != t {
-			return credential.Scope{}, fmt.Errorf("box %s is in tenant %q", box, t)
+			return "", fmt.Errorf("box %s is in tenant %q", box, t)
 		}
-		return credential.Scope{Tenant: t, Box: box}, nil
+		return t, nil
 	case tenant == "":
-		return credential.Scope{}, errors.New("name a box, or the tenant for every box")
+		return "", errors.New("name a box, or the tenant for every box")
 	case !conf.HasTenant(s.Conf, tenant):
-		return credential.Scope{}, fmt.Errorf("no tenant %q (no %s)", tenant, filepath.Join(s.Conf, tenant))
+		return "", fmt.Errorf("no tenant %q (no %s)", tenant, filepath.Join(s.Conf, tenant))
 	}
-	return credential.Scope{Tenant: tenant}, nil
+	return tenant, nil
+}
+
+// credentialScope is the scope of a credential request (see scopeTenant).
+func (s *Server) credentialScope(tenant, box string) (credential.Scope, error) {
+	t, err := s.scopeTenant(tenant, box)
+	return credential.Scope{Tenant: t, Box: box}, err
 }
 
 func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +72,7 @@ func (s *Server) credentialSlots(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []api.CredentialSlot{}
 	for _, c := range img.Credentials {
-		sc, ok, err := s.Credentials.Which(s.tenant(name), name, c)
+		sc, ok, err := s.Credentials.Which(conf.TenantOf(name), name, c)
 		if err != nil {
 			reply(w, nil, err)
 			return

@@ -100,7 +100,7 @@ func TestContextHostCommands(t *testing.T) {
 			t.Errorf("cyac %v: %v", args, err)
 		}
 	}
-	for _, args := range [][]string{{"ls"}, {"token", "ls"}} {
+	for _, args := range [][]string{{"ls"}, {"token", "ls"}, {"shell", "web"}} {
 		cmd, _, _ := root.Find(args)
 		if checkContext(cmd) == nil {
 			t.Errorf("cyac %v ran with a bad context", args)

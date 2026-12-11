@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,7 +46,7 @@ const (
 	out = "[Gateway]\nKind=direct\n"
 	dev = "[Network]\nAttach=service:proxy\nAttach=gateway:out\n"
 	prx = "[Service]\nImage=example/proxy\nExec=/bin/proxy --listen ':8080' \"a b\"\nEnv=A=1\nEnv=B=2\n" +
-		"DiskSize=1G\nRuntime=runc\nGateway=out\nPort=8080\nSecret=KEY:/run/keys/key\n"
+		"DiskSize=1G\nRuntime=runc\nGateway=out\nSecret=KEY:/run/keys/key\n"
 	bx = "[Box]\nImage=example/box\nCPU=2\nMemory=4G\nNetwork=dev\nDiskSize=10G\nAutostart=yes\n"
 )
 
@@ -72,7 +73,7 @@ func TestLoad(t *testing.T) {
 				Env:    []string{"A=1", "B=2"},
 				DiskMB: 1024, Runtime: "runc",
 			},
-			Gateway: "out", Port: 8080,
+			Gateway: "out",
 			Secrets: []Secret{{"KEY", "/run/keys/key"}},
 		}},
 		Boxes: map[string]*Box{"a": {
@@ -114,7 +115,7 @@ func TestTenants(t *testing.T) {
 	if !reflect.DeepEqual(errs, want) {
 		t.Errorf("problems = %v, want %v", errs, want)
 	}
-	if got := Sorted(c.Boxes); !slices.Equal(got, []string{"a", "a.acme", "x"}) {
+	if got := slices.Sorted(maps.Keys(c.Boxes)); !slices.Equal(got, []string{"a", "a.acme", "x"}) {
 		t.Errorf("boxes = %v", got)
 	}
 	if b := c.Boxes["a.acme"]; b.Tenant != "acme" || b.Network != "dev.acme" {
@@ -199,10 +200,9 @@ func TestFileErrors(t *testing.T) {
 		{"x.cygateway", "[Gateway]\nKind=direct\nUplink=eth0\"\n", "want a host interface name"},
 		{"x.cygateway", "[Gateway]\nKind=direct\nUplink=averyverylongname\n", "want a host interface name"},
 		{"x.cygateway", "[Gateway]\nKind=wireguard\nConfig=/k\nUplink=eth0\n", "only applies to Kind=direct"},
-		{"x.cyservice", "[Service]\nImage=i\nGateway=out\nPort=0\n", "Port=0"},
-		{"x.cyservice", "[Service]\nImage=i\nGateway=out\nPort=1\nSecret=KEY:rel\n", "NAME:/absolute/path"},
-		{"x.cyservice", "[Service]\nImage=i\nExec=sh -c 'oops\nGateway=out\nPort=1\n", "unterminated"},
-		{"x.cyservice", "[Workload]\nImage=i\n[Service]\nGateway=out\nPort=1\n", "unknown section [Workload]"},
+		{"x.cyservice", "[Service]\nImage=i\nGateway=out\nSecret=KEY:rel\n", "NAME:/absolute/path"},
+		{"x.cyservice", "[Service]\nImage=i\nExec=sh -c 'oops\nGateway=out\n", "unterminated"},
+		{"x.cyservice", "[Workload]\nImage=i\n[Service]\nGateway=out\n", "unknown section [Workload]"},
 		{"x.cybox", "[Box]\nImage=i\nMemory=lots\nNetwork=dev\n", "Memory=lots"},
 		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nAutostart=maybe\n", "want yes or no"},
 		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\n[Extra]\n", "unknown section [Extra]"},
@@ -280,7 +280,7 @@ func TestINIContinuation(t *testing.T) {
 func TestRejectedFileLeftOut(t *testing.T) {
 	c, errs := load(t, map[string]string{
 		"out.cygateway":   out,
-		"proxy.cyservice": "[Workload]\nImage=i\n[Service]\nGateway=out\nPort=1\n",
+		"proxy.cyservice": "[Workload]\nImage=i\n[Service]\nGateway=out\n",
 	})
 	if errs["proxy.cyservice"] == "" || c.Services["proxy"] != nil {
 		t.Errorf("problems %v, service %+v", errs, c.Services["proxy"])

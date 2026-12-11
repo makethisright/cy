@@ -52,7 +52,10 @@ const (
 	// cookieName's __Host- prefix makes browsers refuse it with a Domain,
 	// so no other host can set or shadow it.
 	cookieName = "__Host-cyac_token"
-	loginPath  = "/__cyac/login"
+	// ownPrefix is the proxy's on every host: nothing under it reaches a
+	// box, public or not.
+	ownPrefix = "/__cyac/"
+	loginPath = ownPrefix + "login"
 )
 
 // splash is what the bare root domain shows.
@@ -149,11 +152,11 @@ func (t *Table) Lookup(host string) (Target, bool) {
 	return tg, ok
 }
 
-// Exposed is what the proxy knows of an exposed host: what it is, for
+// HostRecord is what the proxy knows of an exposed host: what it is, for
 // matching tokens against, whether it takes none, and the port behind
 // it, which keeps connections to an old port out of the pool when it
 // changes.
-type Exposed struct {
+type HostRecord struct {
 	Tenant string `json:"tenant"`
 	Box    string `json:"box"`
 	Name   string `json:"name"`
@@ -171,16 +174,16 @@ type Grant struct {
 
 // State is everything the proxy gets from the daemon.
 type State struct {
-	Hosts  map[string]Exposed `json:"hosts"`
-	Grants []Grant            `json:"grants"`
+	Hosts  map[string]HostRecord `json:"hosts"`
+	Grants []Grant               `json:"grants"`
 }
 
 // state returns every exposed host and every live token.
 func (t *Table) state() (State, error) {
-	st := State{Hosts: map[string]Exposed{}}
+	st := State{Hosts: map[string]HostRecord{}}
 	t.mu.RLock()
 	for h, tg := range t.hosts {
-		st.Hosts[h] = Exposed{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
+		st.Hosts[h] = HostRecord{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
 	}
 	t.mu.RUnlock()
 	if t.Tokens == nil {
@@ -210,9 +213,9 @@ type Server struct {
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
 	mu        sync.RWMutex
-	fresh     time.Time          // last successful refresh
-	hosts     map[string]Exposed // by lowercased host
-	grants    map[string]Grant   // by hash
+	fresh     time.Time             // last successful refresh
+	hosts     map[string]HostRecord // by lowercased host
+	grants    map[string]Grant      // by hash
 
 	ticketMu sync.Mutex
 	tickets  map[string]ticket // see hop
@@ -306,7 +309,7 @@ func (s *Server) isRoot(host string) bool {
 }
 
 // lookup returns host, if it is exposed.
-func (s *Server) lookup(host string) (h Exposed, ok bool) {
+func (s *Server) lookup(host string) (h HostRecord, ok bool) {
 	host = hostname(host)
 	s.cached(func() { h, ok = s.hosts[host] }, &ok)
 	return h, ok
@@ -314,7 +317,7 @@ func (s *Server) lookup(host string) (h Exposed, ok bool) {
 
 // grant returns the live token tok, if it covers h (or anything, if h
 // is nil).
-func (s *Server) grant(h *Exposed, tok string) (g Grant, ok bool) {
+func (s *Server) grant(h *HostRecord, tok string) (g Grant, ok bool) {
 	if tok == "" {
 		return g, false
 	}
@@ -428,21 +431,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Public {
-		// An old per-host login link carries a token in its query: the
-		// root takes it, so the box never sees it.
-		if r.URL.Path == loginPath && r.URL.Query().Has("token") {
+	if strings.HasPrefix(r.URL.Path, ownPrefix) {
+		if r.URL.Path == loginPath && !h.Public {
 			s.hostLogin(w, r, h)
 			return
 		}
-		// Nothing else here is ours, the login path included, but a token
-		// of ours in Authorization still isn't the box's. The server's
-		// timeouts stay: anyone may send these requests.
-		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
+		http.NotFound(w, r)
 		return
 	}
-	if r.URL.Path == loginPath {
-		s.hostLogin(w, r, h)
+	if h.Public {
+		// A token of ours in Authorization still isn't the box's. The
+		// server's timeouts stay: anyone may send these requests.
+		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
 		return
 	}
 
@@ -478,7 +478,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // forward passes r on to host h, without our credentials: the cookie,
 // our headers, and Authorization if ours says it holds one of our tokens.
-func (s *Server) forward(w http.ResponseWriter, r *http.Request, h Exposed, ours bool) {
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, ours bool) {
 	rp := &httputil.ReverseProxy{
 		Transport: s.boxTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -529,7 +529,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, to, next := q.Get("token"), hostname(q.Get("to")), localPath(q.Get("next"))
-	var h *Exposed // nil: no host to go to, and any live token will do
+	var h *HostRecord // nil: no host to go to, and any live token will do
 	if to != "" {
 		e, ok := s.lookup(to)
 		if !ok {
@@ -610,7 +610,7 @@ func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok, next strin
 // hostLogin is a host's end of the login: it trades a ticket from the
 // root (see hop) for this host's own cookie. Anything else goes to the
 // root's login, which is where tokens are given.
-func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h Exposed) {
+func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h HostRecord) {
 	q, ok := loginForm(w, r)
 	if !ok {
 		return
@@ -618,8 +618,7 @@ func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h Exposed) {
 	host := hostname(r.Host)
 	id := q.Get("ticket")
 	if id == "" {
-		// An old per-host link (?token=), or nothing: the root sorts it out.
-		s.toRoot(w, r, url.Values{"token": {q.Get("token")}, "to": {host}, "next": {q.Get("next")}})
+		s.toRoot(w, r, url.Values{"to": {host}, "next": {q.Get("next")}})
 		return
 	}
 	s.ticketMu.Lock()

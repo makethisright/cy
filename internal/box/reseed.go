@@ -23,11 +23,11 @@ import (
 
 // Reseed replaces b's root disk with a new one seeded from b.Image, as
 // Seed would make it, carrying over the box's SSH host keys (see carry);
-// its machine ID is the host's to write (Box.MachineID). Everything else
+// its machine ID is the host's to write (Record.MachineID). Everything else
 // the old disk held is gone from the box. The new disk is made as new and
 // swapped in by renaming, so the old one is untouched until then, and it
 // stays as prev until the next reseed. The box must not be running.
-func (s Store) Reseed(b *Box, sizeBytes int64, progress func(string)) error {
+func (s Store) Reseed(b *Record, sizeBytes int64, progress func(string)) error {
 	if err := s.Recover(b.Name); err != nil {
 		return err
 	}
@@ -77,8 +77,8 @@ func (s Store) Recover(name string) error {
 }
 
 // ResolveID returns the ID of the image ref names now, as Seed would
-// record it in Box.ImageID, without unpacking it, and ref pinned to that
-// image's manifest digest, for Box.Pinned (a file ref stays as it is).
+// record it in Record.ImageID, without unpacking it, and ref pinned to
+// that image's manifest digest, for Record.Pinned (a file ref stays as it is).
 // ctx bounds the registry requests.
 func ResolveID(ctx context.Context, ref string) (id, pinned string, err error) {
 	img, err := pull(ref, crane.WithContext(ctx))
@@ -156,19 +156,12 @@ func carryFiles(src, dst string) error {
 		return err
 	}
 	defer to.Close()
-	var names []string
-	if keys, err := fs.ReadDir(from.FS(), "etc/ssh"); err == nil {
-		for _, k := range keys {
-			if strings.HasPrefix(k.Name(), "ssh_host_") {
-				names = append(names, "etc/ssh/"+k.Name())
-			}
-		}
+	names, err := hostKeys(from)
+	if err != nil {
+		return err
 	}
 	for _, name := range names {
 		fi, err := from.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -186,6 +179,21 @@ func carryFiles(src, dst string) error {
 		}
 	}
 	return nil
+}
+
+// hostKeys lists the SSH host keys in the tree at root.
+func hostKeys(root *os.Root) ([]string, error) {
+	keys, err := fs.ReadDir(root.FS(), "etc/ssh")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var names []string
+	for _, k := range keys {
+		if strings.HasPrefix(k.Name(), "ssh_host_") {
+			names = append(names, "etc/ssh/"+k.Name())
+		}
+	}
+	return names, err
 }
 
 // copyFile copies name from one tree to the other, where it must not exist.

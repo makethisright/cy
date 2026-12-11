@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"log/slog"
-	"net/http"
 	"sync"
 	"time"
 
@@ -13,14 +12,14 @@ import (
 )
 
 const (
-	// MetricsEvery is how often WatchMetrics asks each running box.
+	// MetricsEvery is how often PollMetrics asks each running box.
 	MetricsEvery = 10 * time.Second
 	// silentAfter is how long a box's agent may go without answering
 	// before the box counts as unresponsive.
 	silentAfter = 30 * time.Second
 )
 
-// watch is what WatchMetrics knows of one run of a box.
+// watch is what PollMetrics knows of one run of a box.
 type watch struct {
 	since   time.Time    // when this run started running, or was first seen to
 	guessed bool         // since is when it was first seen; its supervisor hasn't said
@@ -90,12 +89,6 @@ func (s *Server) pollBox(name string, w *watch) {
 	met.At = time.Now()
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
-	s.record(name, w, met, err)
-}
-
-// record notes box name's answer, or its failure to give one, in w; the
-// caller holds watchMu.
-func (s *Server) record(name string, w *watch, met api.Metrics, err error) {
 	switch {
 	case errors.Is(err, driver.ErrNoMetrics):
 		w.noAgent = true
@@ -116,50 +109,9 @@ func (s *Server) record(name string, w *watch, met api.Metrics, err error) {
 func (s *Server) watched(name string, st api.State) (last *api.Metrics, unresponsive bool) {
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
-	w := s.watchOf(name, st)
-	if w == nil {
+	w := s.watches[name]
+	if w == nil || st.Phase != api.Running || st.Since.After(w.since) {
 		return nil, false
 	}
 	return w.last, w.unresponsive(time.Now())
-}
-
-// watchOf is box name's watch if it is of the run in state st; the caller
-// holds watchMu.
-func (s *Server) watchOf(name string, st api.State) *watch {
-	w := s.watches[name]
-	if w == nil || st.Phase != api.Running || st.Since.After(w.since) {
-		return nil
-	}
-	return w
-}
-
-// metrics asks the running box what it measures in itself, now. An
-// answer counts for the watchdog, as a poll's does.
-func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if _, err := s.box(name); err != nil {
-		reply(w, nil, err)
-		return
-	}
-	rt, m := s.Run.Running(conf.KindBox, name)
-	if rt == nil {
-		reply(w, nil, errors.New(name+" is not running"))
-		return
-	}
-	// The run's watch as the request starts: if a poll has replaced it by
-	// the time the answer comes, the box restarted, and the answer is the
-	// old run's.
-	s.watchMu.Lock()
-	wt := s.watchOf(name, s.state(conf.KindBox, name))
-	s.watchMu.Unlock()
-	met, err := rt.Metrics(m)
-	met.At = time.Now()
-	if err == nil && wt != nil {
-		s.watchMu.Lock()
-		if s.watches[name] == wt {
-			s.record(name, wt, met, nil)
-		}
-		s.watchMu.Unlock()
-	}
-	reply(w, met, err)
 }

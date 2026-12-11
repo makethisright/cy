@@ -50,7 +50,7 @@ A `cyservice` is a confined container (default runtime **runsc**) that attaches 
 - Under `runc`, services run confined (`NoNewPrivileges`, no `CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_MKNOD`, `CAP_SYS_CHROOT`, no writable cgroups, and no `/dev/net/tun`).
 - `Secret=NAME:/abs/path` entries map to systemd `LoadCredential=` and appear read-only at `/run/secrets/<NAME>`. `cyac` does not read secret contents.
 - A service builds its network legs on start; restart `cyservice@<name>` after attaching it to a new network.
-- To reseed a service under an unchanged tag, stop the unit, and destroy its dataset with `zfs destroy -r $CYAC_ZFS/services/<name>`. A service that hasn't started since the dataset layout came in has its disk as `$CYAC_ZFS/services/<name>` and its image record as `$CYAC_DIR/services/disks/<name>.json`: remove both.
+- To reseed a service under an unchanged tag, stop the unit, and destroy its dataset with `zfs destroy -r $CYAC_ZFS/services/<name>`.
 
 ### Example: `cyac-inject`
 
@@ -63,7 +63,6 @@ Image=/var/lib/cyac/images/cyac-inject.tar
 Exec=/bin/cyac-inject -listen :80 -upstream https://nano-gpt.com/api/v1 -value-file /run/secrets/key -prefix "Bearer "
 Memory=64M
 Gateway=out
-Port=80
 Secret=key:/var/lib/secrets/nanogpt
 ```
 

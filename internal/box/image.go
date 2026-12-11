@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,8 +29,7 @@ import (
 // "sha256:". It names one platform's image, never a multi-platform index.
 //
 // A clone pins its image's snapshot: ZFS won't destroy an image while
-// any disk cloned from it exists. Pruning, when there is any, has to
-// leave those images be (or `zfs promote` the clone first).
+// any disk cloned from it exists, so Prune leaves those images be.
 type Images struct {
 	Dir     string
 	Dataset string
@@ -82,7 +83,7 @@ func (i Images) get(img v1.Image, id v1.Hash, progress func(string)) (*Image, er
 	}
 
 	progress("unpacking image " + id.String() + " to " + i.volume(id))
-	d, err := unpack(img, i.Dir, i.volume(id), 0, progress)
+	d, err := unpack(img, i.Dir, i.volume(id), progress)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +109,64 @@ func (i Images) used(id v1.Hash, rec *Image) error {
 		return err
 	}
 	return os.Rename(i.file(id)+".tmp", i.file(id))
+}
+
+// Prune destroys each image that no workload was seeded from since
+// before and that no disk is cloned from, and returns their IDs. A
+// reseed's prev disk is a clone too: an image stays while one holds it.
+func (i Images) Prune(before time.Time) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(i.Dir, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var pruned []string
+	for _, f := range files {
+		id := v1.Hash{Algorithm: "sha256", Hex: strings.TrimSuffix(filepath.Base(f), ".json")}
+		ok, err := i.prune(id, before)
+		if err != nil {
+			return pruned, err
+		}
+		if ok {
+			pruned = append(pruned, id.String())
+		}
+	}
+	return pruned, nil
+}
+
+// prune destroys id's image if Prune should, under its lock, so a
+// workload seeded from it meanwhile has cloned it first or unpacks it
+// again after.
+func (i Images) prune(id v1.Hash, before time.Time) (bool, error) {
+	unlock, err := i.lock(id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	data, err := os.ReadFile(i.file(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var rec Image
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return false, fmt.Errorf("%s: %w", i.file(id), err)
+	}
+	if !rec.LastUsed.Before(before) {
+		return false, nil
+	}
+	out, err := exec.Command("zfs", "get", "-H", "-o", "value", "clones", i.snapshot(id)).Output()
+	if err != nil {
+		return false, fmt.Errorf("zfs get clones %s: %w", i.snapshot(id), err)
+	}
+	if clones := strings.TrimSpace(string(out)); clones != "" && clones != "-" {
+		return false, nil
+	}
+	if err := sh.Run("zfs", "destroy", "-r", i.volume(id)); err != nil {
+		return false, err
+	}
+	return true, os.Remove(i.file(id))
 }
 
 // treeSize is how big a disk the unpacked tree at dir needs: its files in

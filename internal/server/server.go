@@ -81,9 +81,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
 	mux.HandleFunc("GET /v1/boxes/{name}/export", s.export)
 	mux.HandleFunc("POST /v1/boxes/import", s.importBox)
-	mux.HandleFunc("GET /v1/boxes/{name}/metrics", s.metrics)
 	mux.HandleFunc("GET /v1/boxes/{name}/credentials", s.credentialSlots)
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
+	mux.HandleFunc("POST /v1/images/prune", s.prune)
 	mux.HandleFunc("GET /v1/credentials", s.listCredentials)
 	mux.HandleFunc("PUT /v1/credentials/{name}", s.setCredential)
 	mux.HandleFunc("DELETE /v1/credentials/{name}", s.removeCredential)
@@ -166,7 +166,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	tenant := r.URL.Query().Get("tenant") // "": every tenant's
 	out := []api.Box{}
-	for _, name := range conf.Sorted(c.Boxes) {
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		if tenant != "" && conf.TenantOf(name) != tenant {
 			continue
 		}
@@ -309,6 +309,19 @@ func (s *Server) reseed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, struct{}{}, sh.Run("systemctl", "try-restart", units.Name(conf.KindBox, name)))
+}
+
+func (s *Server) prune(w http.ResponseWriter, r *http.Request) {
+	var req api.Prune
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	ids, err := s.Run.PruneImages(req.Before)
+	for _, id := range ids {
+		slog.Info("pruned image", "id", id)
+	}
+	reply(w, api.Pruned{Images: ids}, err)
 }
 
 func (s *Server) expose(w http.ResponseWriter, r *http.Request) {

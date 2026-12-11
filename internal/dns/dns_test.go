@@ -28,7 +28,7 @@ func server(t *testing.T, fwd Forward) *Server {
 		"default/dev.cynetwork":    "[Network]\nAttach=service:proxy\nAttach=gateway:out\n",
 		"default/lab.cynetwork":    "[Network]\nAttach=gateway:out\n",
 		"default/sealed.cynetwork": "[Network]\n",
-		"default/proxy.cyservice":  "[Service]\nImage=i\nGateway=out\nPort=8080\n",
+		"default/proxy.cyservice":  "[Service]\nImage=i\nGateway=out\n",
 		"default/a.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
 		"default/b.cybox":          "[Box]\nImage=i\nNetwork=lab\n",
 		"default/c.cybox":          "[Box]\nImage=i\nNetwork=sealed\n",

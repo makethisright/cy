@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -26,7 +25,7 @@ import (
 const (
 	defaultCPUs     = 1
 	defaultMemoryMB = 1024
-	defaultDiskMB   = 10 << 10
+	defaultDiskMB   = 50 << 10
 )
 
 // vmRuntime is what a box runs under unless its file (Runtime=) or
@@ -54,7 +53,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		return err
 	}
 	st := r.store(conf.KindBox)
-	st.Op, st.Workload = sup.op, r.workload
+	st.Op = sup.op
 	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
 	if err != nil {
 		return err
@@ -107,7 +106,7 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 		return err
 	}
 	st := r.store(conf.KindService)
-	st.Op, st.Workload = sup.op, r.workload
+	st.Op = sup.op
 	img, err := image(ctx, st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
 	if err != nil {
 		return err
@@ -192,15 +191,9 @@ func (r *Runner) store(kind string) box.Store {
 	return box.Store{Dir: r.State, Dataset: r.Dataset + "/boxes", Images: images}
 }
 
-// workload reports whether full has a box or service conf file, whether
-// or not that file is valid.
-func (r *Runner) workload(full string) bool {
-	for _, kind := range []string{conf.KindBox, conf.KindService} {
-		if _, err := os.Lstat(conf.Path(r.Conf, kind, full)); !errors.Is(err, fs.ErrNotExist) {
-			return true
-		}
-	}
-	return false
+// PruneImages destroys the images no workload needs (see box.Images.Prune).
+func (r *Runner) PruneImages(before time.Time) ([]string, error) {
+	return r.store(conf.KindBox).Images.Prune(before)
 }
 
 // bare is kind/name's machine with only its paths filled in.
@@ -235,13 +228,13 @@ func (r *Runner) runtime(want string) (driver.Runtime, error) {
 // seeded again. volumes says whether the
 // workload has volumes to fill from the old root after a reseed (boxes
 // do, services don't).
-func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int, volumes bool) (*box.Box, error) {
+func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int, volumes bool) (*box.Record, error) {
 	for _, d := range []string{"tmp", "run", "logs"} {
 		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
 			return nil, err
 		}
 	}
-	if err := st.Open(name); err != nil {
+	if err := st.Mount(name); err != nil {
 		return nil, err
 	}
 	meta := imagePath(st, name)
@@ -258,7 +251,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		progress("reseeding " + name + ": " + why)
 		// The data disk and its volumes stay as they are.
 		// A volume new with the new image is filled from the old root.
-		next := &box.Box{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
+		next := &box.Record{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
 		if volumes {
 			next.FillFrom = box.Prev
 		}
@@ -303,7 +296,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 	if w.Image == "" {
 		return nil, fmt.Errorf("no disk yet and no Image= to seed one from")
 	}
-	b = &box.Box{Name: name, Image: w.Image, MachineID: box.NewMachineID()}
+	b = &box.Record{Name: name, Image: w.Image, MachineID: box.NewMachineID()}
 	if err := st.Seed(b, int64(diskMB)<<20, progress); err != nil {
 		return nil, err
 	}
@@ -323,7 +316,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 //     resolves to another image, or always with --force. Unlike a start,
 //     it waits for the registry, fails if it can't reach it, and
 //     overrides keep.
-func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, b *box.Box) (why, pinned string, err error) {
+func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, b *box.Record) (why, pinned string, err error) {
 	if w.Image == "" {
 		return "", "", nil // nothing to seed from: the disk stays
 	}
@@ -434,7 +427,7 @@ func (r *Runner) MarkReseed(name string, force bool) error {
 	return os.WriteFile(reseedPath(st, name), []byte(mark), 0o600)
 }
 
-func saveImage(path string, b *box.Box) error {
+func saveImage(path string, b *box.Record) error {
 	data, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return err
@@ -466,18 +459,18 @@ func prevPath(st box.Store, name string) string   { return filepath.Join(st.File
 func reseedPath(st box.Store, name string) string { return filepath.Join(st.Files(name), "reseed") }
 func imagePath(st box.Store, name string) string  { return filepath.Join(st.Files(name), "image.json") }
 
-func loadImage(path string) (*box.Box, error) {
+func loadImage(path string) (*box.Record, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var b box.Box
+	var b box.Record
 	return &b, json.Unmarshal(data, &b)
 }
 
 // machine fills in m, a bare machine, for the runtime: the image's
 // defaults with the file's settings on top.
-func machine(m *driver.Machine, w conf.Workload, img *box.Box) *driver.Machine {
+func machine(m *driver.Machine, w conf.Workload, img *box.Record) *driver.Machine {
 	init := agent.Config{Hostname: conf.NameOf(m.Name), MachineID: img.MachineID, Mode: img.Mode, Args: img.Init, Env: append(img.Env, w.Env...), Cwd: img.Cwd, User: img.RunAs}
 	if len(w.Exec) > 0 {
 		init.Args, init.Mode = w.Exec, box.ModeFor(w.Exec)

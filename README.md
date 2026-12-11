@@ -43,9 +43,8 @@ systemctl daemon-reload
 
 cyac start web                        # seeds the ZFS disk on first start
 cyac ls                               # the context's tenant (-A: every tenant)
-cyac shell web                        # PTY shell (vsock in VMs, runc exec in containers)
+cyac exec web                         # PTY shell (vsock in VMs, runc exec in containers)
 cyac console web                      # serial console (Ctrl-] or Enter ~ . detaches)
-cyac metrics web                      # load, available memory, root/data disk free (VMs)
 cyac expose web app=8000              # https://app.web.<domain> + image defaults
 cyac expose --public web site=8788    # public port without token auth
 cyac token create web --note laptop   # prints secret and browser login URL

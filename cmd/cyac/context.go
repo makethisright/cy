@@ -54,13 +54,14 @@ func currentTenant() (tenant, from string, err error) {
 }
 
 // checkContext fails a command whose context is broken. The commands
-// the host's units run take full names and never look at a context.
+// the host's units run take full names and never look at a context, and
+// completion has to work to mend it.
 func checkContext(cmd *cobra.Command) error {
 	top := cmd
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()
 	}
-	if top.GroupID == "host" || top.Hidden || cmd.Name() == "context" {
+	if top.GroupID == "host" || top.Name() == cobra.ShellCompRequestCmd || top.Name() == cobra.ShellCompNoDescRequestCmd || cmd.Name() == "context" {
 		return nil // context mends it
 	}
 	_, _, err := currentTenant()

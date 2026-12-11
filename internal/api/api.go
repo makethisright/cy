@@ -16,10 +16,10 @@
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
-//	GET    /v1/boxes/{name}/metrics  → Metrics, asked of a running VM's agent now
 //	GET    /v1/boxes/{name}/export[?credentials=yes]  → the box as an export file (package archive)
 //	POST   /v1/boxes/import[?name=<n>][&machine_id=new][&host_keys=new]  an export file → Imported
 //	PUT    /v1/state/{kind}/{name}   State, from a workload's supervisor (root only)
+//	POST   /v1/images/prune          Prune → Pruned
 //	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
 //	POST   /v1/tokens                NewToken → Token
 //	POST   /v1/tokens/{id}/expire    Expire
@@ -88,7 +88,7 @@ type Route struct {
 	Public []string       `json:"public,omitempty"` // hosts that take no token
 }
 
-// Metrics is what a running VM's agent measures in it, on request. The
+// Metrics is what a running VM's agent last measured in it. The
 // guest reports these numbers itself, so they are its word, not the
 // host's: the daemon checks only that they are consistent.
 type Metrics struct {
@@ -133,7 +133,7 @@ type BoxPort struct {
 // Expose adds ports to the box's route, or changes them; the route's
 // other ports stay as they are (DELETE the route, with ?port=<name>, to
 // remove ports). Each named port answers at <name>.<box>.<root domain>.
-// The image's default exposes (see box.Box.Expose) join the route if it
+// The image's default exposes (see box.Record.Expose) join the route if it
 // doesn't have them yet.
 //
 // Public makes every port in Ports take no token at all: anyone may use
@@ -194,6 +194,18 @@ type Expire struct {
 // Force. It overrides Root=keep.
 type Reseed struct {
 	Force bool `json:"force,omitempty"`
+}
+
+// Prune destroys the unpacked images no workload was seeded from since
+// Before and no disk is cloned from. A workload that names one again
+// unpacks it again.
+type Prune struct {
+	Before time.Time `json:"before"`
+}
+
+// Pruned lists the IDs of the images a Prune destroyed.
+type Pruned struct {
+	Images []string `json:"images"`
 }
 
 // Imported names the box an import made.

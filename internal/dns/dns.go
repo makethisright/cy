@@ -19,10 +19,12 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -78,7 +80,7 @@ func ZoneFor(c *conf.Config, g *conf.Gateway) Zone {
 				into[name] = addr
 			}
 		}
-		for _, name := range conf.Sorted(c.Boxes) {
+		for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 			if b := c.Boxes[name]; b.Network == n.Name {
 				add(name, b.Address)
 			}
@@ -87,14 +89,14 @@ func ZoneFor(c *conf.Config, g *conf.Gateway) Zone {
 			add(name, c.Services[name].AddressIn(n))
 		}
 	}
-	for _, name := range conf.Sorted(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		if n := c.Networks[name]; n.Gateway == g.Name {
 			cl := Client{From: n.Prefix(), Names: map[string]netip.Addr{}}
 			names(n, cl.Names)
 			z.Clients = append(z.Clients, cl)
 		}
 	}
-	for _, name := range conf.Sorted(c.Services) {
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		if s := c.Services[name]; s.Gateway == g.Name {
 			_, end := s.Link()
 			cl := Client{From: netip.PrefixFrom(end.Addr(), 32), Names: map[string]netip.Addr{}}
@@ -115,7 +117,7 @@ func Write(c *conf.Config, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range conf.Sorted(c.Gateways) {
+	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
 		data, err := json.Marshal(ZoneFor(c, c.Gateways[name]))
 		if err != nil {
 			return err

@@ -14,6 +14,7 @@ After=cynetwork@web.acme.service
 
 [Service]
 Type=simple
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cybox box-a.acme
 ExecStopPost=/bin/cyac run stop cybox box-a.acme
 
@@ -29,6 +30,7 @@ After=cynetwork@dev.service cyservice@llm-proxy.service
 
 [Service]
 Type=simple
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cybox box-a
 ExecStopPost=/bin/cyac run stop cybox box-a
 
@@ -42,6 +44,7 @@ PartOf=cyac.target
 
 [Service]
 Type=oneshot
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac-generator -check cybox lost
 
 ==> cybox@site.service <==
@@ -56,6 +59,7 @@ After=cynetwork@web.service
 
 [Service]
 Type=simple
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cybox site
 ExecStopPost=/bin/cyac run stop cybox site
 
@@ -164,6 +168,7 @@ Wants=cydns@out.acme.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cygateway out.acme
 ExecStop=/bin/cyac run stop cygateway out.acme
 
@@ -179,6 +184,7 @@ Wants=cydns@out.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cygateway out
 ExecStop=/bin/cyac run stop cygateway out
 
@@ -194,6 +200,7 @@ Wants=cydns@vpn.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cygateway vpn
 ExecStop=/bin/cyac run stop cygateway vpn
 LoadCredential=wireguard:/run/keys/vpn.conf
@@ -209,6 +216,7 @@ PartOf=cyac.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cynetwork dev
 ExecStop=/bin/cyac run stop cynetwork dev
 
@@ -225,6 +233,7 @@ After=cygateway@out.acme.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cynetwork web.acme
 ExecStop=/bin/cyac run stop cynetwork web.acme
 
@@ -241,6 +250,7 @@ After=cygateway@out.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cynetwork web
 ExecStop=/bin/cyac run stop cynetwork web
 
@@ -256,6 +266,7 @@ After=cygateway@vpn.service cynetwork@dev.service
 
 [Service]
 Type=simple
+Environment=CYAC_CONF=/var/lib/cyac/conf
 LoadCredential=OPENAI_API_KEY:/run/keys/openai
 ExecStart=/bin/cyac run start cyservice llm-proxy
 ExecStopPost=/bin/cyac run stop cyservice llm-proxy
