@@ -52,7 +52,10 @@ const (
 	// cookieName's __Host- prefix makes browsers refuse it with a Domain,
 	// so no other host can set or shadow it.
 	cookieName = "__Host-cyac_token"
-	loginPath  = "/__cyac/login"
+	// ownPrefix is the proxy's on every host: nothing under it reaches a
+	// box, public or not.
+	ownPrefix = "/__cyac/"
+	loginPath = ownPrefix + "login"
 )
 
 // splash is what the bare root domain shows.
@@ -428,15 +431,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Public {
-		// Nothing here is ours, the login path included, but a token
-		// of ours in Authorization still isn't the box's. The server's
-		// timeouts stay: anyone may send these requests.
-		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
+	if strings.HasPrefix(r.URL.Path, ownPrefix) {
+		if r.URL.Path == loginPath && !h.Public {
+			s.hostLogin(w, r, h)
+			return
+		}
+		http.NotFound(w, r)
 		return
 	}
-	if r.URL.Path == loginPath {
-		s.hostLogin(w, r, h)
+	if h.Public {
+		// A token of ours in Authorization still isn't the box's. The
+		// server's timeouts stay: anyone may send these requests.
+		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
 		return
 	}
 

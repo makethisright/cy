@@ -522,7 +522,6 @@ func TestPublic(t *testing.T) {
 		"/":             nil,
 		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
 		"/ours":         {"Authorization": "Bearer all"},
-		loginPath:       nil,
 		"/with-cookie/": {"Cookie": cookieName + "=all"},
 	} {
 		r := httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil)
@@ -537,6 +536,16 @@ func TestPublic(t *testing.T) {
 		}
 		if w.Code != 200 || w.Body.String() != want {
 			t.Errorf("%s: %d %q, want %q", path, w.Code, w.Body, want)
+		}
+	}
+
+	// /__cyac/ is the proxy's even on a public host: an old login link's
+	// token never reaches the box.
+	for _, path := range []string{loginPath + "?token=all", "/__cyac/other"} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %q", path, w.Code, w.Body)
 		}
 	}
 

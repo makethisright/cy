@@ -37,6 +37,7 @@ cyac unexpose web                     # remove all ports
 - Each exposed port is served at `<name>.<box>.<root domain>`, covered by one `*.<root domain>` wildcard DNS record. Bare `<box>.<root domain>` returns **404**.
 - Images may declare default ports with `cyac.nullvoid.space/expose.<name>=<port>` labels, read at seed time. CLI ports override matching labels.
 - `--public` disables token checks for the specified ports while still stripping proxy credentials. Running `expose` again without `--public` makes a port private.
+- `/__cyac/` belongs to the proxy on every host, public ones included: nothing under it reaches a box. A private host answers its login handoff there and **404** for the rest.
 - The root domain serves a splash page at `/`, login at `/__cyac/login`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
 
 ### Timeouts, Security Headers, and Error Pages
