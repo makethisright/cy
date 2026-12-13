@@ -10,12 +10,10 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,144 +23,22 @@ import (
 	"github.com/makethisright/cy/internal/agent"
 )
 
-const (
-	agentLockPath    = "/run/cyac/agent.lock"
-	bootstrapPIDPath = "/run/cyac/bootstrap.pid"
-	systemdOwnedPath = "/run/cyac/systemd-owned"
-)
-
 // serveAgent serves the guest HTTP/WebSocket API on vsock port 52.
-// With takeover set (used by the systemd unit), it marks systemd as the
-// owner, asks any pre-boot bootstrap supervisor to step aside, and takes
-// ownership of the port.
-func serveAgent(takeover bool) error {
-	lock, err := acquireAgentLock(agentLockPath, bootstrapPIDPath, systemdOwnedPath, takeover)
+func serveAgent() error {
+	ln, err := listenVsock(agent.Port)
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-
-	ln, err := listenVsockRetry(agent.Port, 2*time.Second)
-	if err != nil {
-		return err
+	defer ln.Close()
+	srv := &http.Server{
+		Handler:           newAgentHandler("/proc", configPath, defaultPowerOff),
+		ReadHeaderTimeout: 10 * time.Second,
 	}
-	sdNotifyReady(os.Getenv("NOTIFY_SOCKET"))
-	return serveHTTPWithSignals(ln, lock, newAgentHandler("/proc", configPath, defaultPowerOff))
-}
-
-func sdNotifyReady(sock string) {
-	if sock == "" {
-		return
-	}
-	// Abstract sockets are written with a leading '@' in NOTIFY_SOCKET.
-	if strings.HasPrefix(sock, "@") {
-		sock = "\x00" + sock[1:]
-	}
-	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: sock, Net: "unixgram"})
-	if err != nil {
-		return
-	}
-	defer c.Close()
-	_, _ = c.Write([]byte("READY=1"))
+	return srv.Serve(ln)
 }
 
 func defaultPowerOff() error {
 	return syscall.Kill(1, agent.PowerOffSignal)
-}
-
-func serveHTTPWithSignals(ln net.Listener, lock *os.File, handler http.Handler) error {
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigs)
-
-	var stopping atomic.Bool
-	go func() {
-		<-sigs
-		stopping.Store(true)
-		ln.Close()
-		if lock != nil {
-			lock.Close()
-		}
-	}()
-
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	err := srv.Serve(ln)
-	if stopping.Load() && (err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed)) {
-		return nil
-	}
-	return err
-}
-
-// acquireAgentLock takes an exclusive flock on lockPath so only one agent
-// owns vsock port 52 at a time. When takeover is true, it records systemd
-// ownership in ownedPath, signals the bootstrap supervisor in pidPath (if
-// any) to exit, and waits for the lock.
-func acquireAgentLock(lockPath, pidPath, ownedPath string, takeover bool) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
-		return nil, err
-	}
-	if takeover {
-		if ownedPath != "" {
-			if err := os.MkdirAll(filepath.Dir(ownedPath), 0o755); err != nil {
-				return nil, err
-			}
-			if err := os.WriteFile(ownedPath, nil, 0o644); err != nil {
-				return nil, err
-			}
-		}
-		signalBootstrap(pidPath)
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
-			f.Close()
-			return nil, fmt.Errorf("agent lock: %w", err)
-		}
-		if time.Now().After(deadline) {
-			f.Close()
-			return nil, fmt.Errorf("agent lock %s busy", lockPath)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
-
-func signalBootstrap(pidPath string) {
-	data, err := os.ReadFile(pidPath)
-	if err != nil {
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 || pid == os.Getpid() {
-		return
-	}
-	// Confirm the PID is still our bootstrap supervisor, not a recycled PID.
-	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil || !strings.Contains(string(cmdline), "agent-bootstrap\x00") {
-		return
-	}
-	_ = syscall.Kill(pid, syscall.SIGTERM)
-}
-
-func listenVsockRetry(port uint32, wait time.Duration) (net.Listener, error) {
-	deadline := time.Now().Add(wait)
-	for {
-		ln, err := listenVsock(port)
-		if err == nil || !errors.Is(err, unix.EADDRINUSE) || time.Now().After(deadline) {
-			return ln, err
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 }
 
 type vsockAddr uint32

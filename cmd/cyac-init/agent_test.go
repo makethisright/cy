@@ -8,15 +8,10 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/makethisright/cy/internal/agent"
 )
@@ -265,149 +260,5 @@ func TestFilesAndPowerOff(t *testing.T) {
 	}
 	if !poweredOff.Load() {
 		t.Error("poweroff callback was not invoked")
-	}
-}
-
-func TestInstallAgentUnit(t *testing.T) {
-	root := t.TempDir()
-	if err := installAgentUnit(root); err != nil {
-		t.Fatal(err)
-	}
-	unitPath := filepath.Join(root, "run", "systemd", "system", "cyac-agent.service")
-	got, err := os.ReadFile(unitPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(got)
-	for _, want := range []string{
-		"Type=notify",
-		"ExecStart=/run/cyac/init agent --takeover",
-		"Restart=always",
-		"DefaultDependencies=no",
-		"StartLimitIntervalSec=0",
-		"OOMScoreAdjust=-900",
-		"KillMode=process",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("unit missing %q:\n%s", want, text)
-		}
-	}
-	// StartLimitIntervalSec=0 is a [Unit] directive; systemd ignores it in [Service].
-	if strings.Index(text, "StartLimitIntervalSec=0") > strings.Index(text, "[Service]") {
-		t.Errorf("StartLimitIntervalSec=0 must appear in [Unit], before [Service]:\n%s", text)
-	}
-	for _, target := range []string{"sysinit.target", "rescue.target", "emergency.target"} {
-		link := filepath.Join(root, "run", "systemd", "system", target+".wants", "cyac-agent.service")
-		dst, err := os.Readlink(link)
-		if err != nil || dst != "../cyac-agent.service" {
-			t.Errorf("%s -> %q, %v; want ../cyac-agent.service", link, dst, err)
-		}
-	}
-}
-
-func TestSDNotifyReady(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "notify.sock")
-	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-
-	sdNotifyReady(sock)
-	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-	buf := make([]byte, 64)
-	n, err := conn.Read(buf)
-	if err != nil || string(buf[:n]) != "READY=1" {
-		t.Fatalf("notify got %q, %v; want READY=1", buf[:n], err)
-	}
-}
-
-// acquireAgentLock with takeover=true records systemd ownership, signals the
-// bootstrap process in pidPath to release its flock, and takes ownership.
-func TestBootstrapTakeover(t *testing.T) {
-	dir := t.TempDir()
-	lockPath := filepath.Join(dir, "agent.lock")
-	pidPath := filepath.Join(dir, "bootstrap.pid")
-	ownedPath := filepath.Join(dir, "systemd-owned")
-
-	// Start a helper child process that holds the flock until SIGTERM.
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	// Keep sh itself blocked on a pipe so dash doesn't exec away argv[3].
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	defer pr.Close()
-	defer pw.Close()
-
-	cmd := exec.Command("sh", "-c", "read _", "agent-bootstrap")
-	cmd.Stdin = pr
-	// Pass the locked fd to the child and close our copy so only the child holds it.
-	cmd.ExtraFiles = []*os.File{f}
-	if err := cmd.Start(); err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	f.Close()
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	start := time.Now()
-	lock, err := acquireAgentLock(lockPath, pidPath, ownedPath, true)
-	if err != nil {
-		t.Fatalf("acquireAgentLock(takeover=true): %v", err)
-	}
-	defer lock.Close()
-	if time.Since(start) > 3*time.Second {
-		t.Errorf("takeover took %v, expected prompt handoff", time.Since(start))
-	}
-	_ = cmd.Wait()
-	if !systemdOwned(ownedPath) {
-		t.Fatal("takeover did not create systemd-owned marker")
-	}
-
-	// Once systemd-owned exists, runBootstrapAgent exits immediately without
-	// spawning a competing agent.
-	if err := runBootstrapAgent("/nonexistent-bin", filepath.Join(dir, "late.pid"), ownedPath); err != nil {
-		t.Fatalf("runBootstrapAgent after takeover: %v", err)
-	}
-
-	// signalBootstrap must not signal an unrelated process (recycled PID).
-	other := exec.Command("sh", "-c", "read _", "not-the-bootstrap")
-	other.Stdin = pr
-	if err := other.Start(); err != nil {
-		t.Fatal(err)
-	}
-	otherDone := make(chan struct{})
-	var otherErr error
-	go func() {
-		otherErr = other.Wait()
-		close(otherDone)
-	}()
-	defer func() {
-		_ = other.Process.Kill()
-		<-otherDone
-	}()
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(other.Process.Pid)+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	signalBootstrap(pidPath)
-	select {
-	case <-otherDone:
-		t.Fatalf("signalBootstrap terminated unrelated process: %v", otherErr)
-	case <-time.After(100 * time.Millisecond):
 	}
 }

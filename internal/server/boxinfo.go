@@ -131,9 +131,7 @@ func (s *Server) syncBoxFile(name string, f boxFile) {
 		if s.files[name] == nil {
 			s.files[name] = map[string]boxFileWrite{}
 		}
-		if _, exists := s.files[name][f.path]; !exists {
-			s.files[name][f.path] = boxFileWrite{}
-		}
+		s.files[name][f.path] = boxFileWrite{}
 		prev := s.fileErrs[key]
 		s.fileErrs[key] = err.Error()
 		s.stateMu.Unlock()

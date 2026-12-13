@@ -151,6 +151,22 @@ func TestSyncBoxFilesUsesFileSyncer(t *testing.T) {
 		t.Errorf("box.json = %q", rt.files["/run/cyac/box.json"])
 	}
 
+	// A failed replacement (guest got new value, host timed out) invalidates the
+	// cache so reverting to the prior value still rewrites it.
+	if err := s.Credentials.Set(credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}, "api-key", []byte("replacement")); err != nil {
+		t.Fatal(err)
+	}
+	rt.writeErr = errors.New("timeout")
+	s.SyncBoxFiles()
+	rt.writeErr = nil
+	if err := s.Credentials.Set(credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}, "api-key", []byte("secret-value")); err != nil {
+		t.Fatal(err)
+	}
+	s.SyncBoxFiles()
+	if got := string(rt.files["/run/cyac/credentials/api-key"]); got != "secret-value" {
+		t.Fatalf("reverted credential = %q, want %q", got, "secret-value")
+	}
+
 	// Removing the credential removes it from the box via RemoveFile.
 	if err := s.Credentials.Remove(credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}, "api-key"); err != nil {
 		t.Fatal(err)

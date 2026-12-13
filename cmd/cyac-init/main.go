@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -33,28 +32,9 @@ const (
 	defaultEnv = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 )
 
-const agentUnit = `[Unit]
-Description=cyac guest agent
-DefaultDependencies=no
-IgnoreOnIsolate=yes
-StartLimitIntervalSec=0
-
-[Service]
-Type=notify
-ExecStart=/run/cyac/init agent --takeover
-Restart=always
-RestartSec=1
-OOMScoreAdjust=-900
-KillMode=process
-`
-
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
-		takeover := len(os.Args) > 2 && os.Args[2] == "--takeover"
-		fatal(serveAgent(takeover))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "agent-bootstrap" {
-		fatal(runBootstrapAgent(self, bootstrapPIDPath, systemdOwnedPath))
+		fatal(serveAgent())
 	}
 	// Manual / legacy poweroff helper; the host normally calls POST /poweroff.
 	if len(os.Args) > 1 && os.Args[1] == "poweroff" {
@@ -83,17 +63,8 @@ func main() {
 	}
 	if vm {
 		// Without the agent the box still boots; only host control is missing.
-		if cfg.Mode == "" {
-			// In init mode we exec the image's init as PID 1, so we run a
-			// bootstrap supervisor now; if the guest boots systemd, its
-			// cyac-agent.service takes over via --takeover.
-			if err := startBootstrapAgent(); err != nil {
-				logf("agent: %v", err)
-			}
-		} else {
-			if err := startAgent(); err != nil {
-				logf("agent: %v", err)
-			}
+		if err := startAgent(); err != nil {
+			logf("agent: %v", err)
 		}
 	}
 	if cfg.Mode == "" {
@@ -153,11 +124,6 @@ func switchRoot() error {
 	if err := os.WriteFile("/newroot"+configPath, data, 0o644); err != nil {
 		return err
 	}
-	if cfg.Mode == "" {
-		if err := installAgentUnit("/newroot"); err != nil {
-			return err
-		}
-	}
 	if err := agent.WriteNetConfig("/newroot", cfg); err != nil {
 		return err
 	}
@@ -173,30 +139,6 @@ func switchRoot() error {
 	return os.Chdir("/")
 }
 
-// installAgentUnit drops a runtime systemd unit into /run/systemd/system
-// so systemd supervises the guest agent after taking over from the
-// pre-boot bootstrap process. Harmless on non-systemd images.
-func installAgentUnit(root string) error {
-	unitDir := filepath.Join(root, "run", "systemd", "system")
-	if err := os.MkdirAll(unitDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(unitDir, "cyac-agent.service"), []byte(agentUnit), 0o644); err != nil {
-		return err
-	}
-	for _, target := range []string{"sysinit.target", "rescue.target", "emergency.target"} {
-		wants := filepath.Join(unitDir, target+".wants")
-		if err := os.MkdirAll(wants, 0o755); err != nil {
-			return err
-		}
-		link := filepath.Join(wants, "cyac-agent.service")
-		if err := os.Symlink("../cyac-agent.service", link); err != nil && !os.IsExist(err) {
-			return err
-		}
-	}
-	return nil
-}
-
 var agentPid int
 
 func startAgent() error {
@@ -207,123 +149,6 @@ func startAgent() error {
 		agentPid = p.Pid
 	}
 	return err
-}
-
-func startBootstrapAgent() error {
-	p, err := os.StartProcess(self, []string{"cyac-init", "agent-bootstrap"}, &os.ProcAttr{
-		Dir: "/", Env: []string{defaultEnv}, Files: []*os.File{nil, os.Stdout, os.Stderr},
-	})
-	if err != nil {
-		return err
-	}
-	// Publish the bootstrap PID before exec'ing the guest init so systemd
-	// always sees it if cyac-agent.service starts before bootstrap runs.
-	_ = writePIDFile(bootstrapPIDPath, p.Pid)
-	return nil
-}
-
-func writePIDFile(pidPath string, pid int) error {
-	dir := filepath.Dir(pidPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".pid-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err := f.WriteString(strconv.Itoa(pid) + "\n"); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Chmod(0o644); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, pidPath); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-func systemdOwned(ownedPath string) bool {
-	if ownedPath == "" {
-		return false
-	}
-	_, err := os.Stat(ownedPath)
-	return err == nil
-}
-
-// runBootstrapAgent supervises "cyac-init agent" from pre-boot until
-// systemd's cyac-agent.service takes over (via ownedPath / SIGTERM), or
-// forever on non-systemd images.
-func runBootstrapAgent(bin, pidPath, ownedPath string) error {
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigs)
-
-	if err := writePIDFile(pidPath, os.Getpid()); err != nil {
-		return err
-	}
-	defer os.Remove(pidPath)
-
-	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-900"), 0o644)
-
-	for {
-		if systemdOwned(ownedPath) {
-			return nil
-		}
-		select {
-		case <-sigs:
-			return nil
-		default:
-		}
-		cmd := exec.Command(bin, "agent")
-		cmd.Dir = "/"
-		cmd.Env = []string{defaultEnv}
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Start(); err != nil {
-			logf("agent start: %v", err)
-			select {
-			case <-sigs:
-				return nil
-			case <-time.After(time.Second):
-				continue
-			}
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-
-		select {
-		case <-sigs:
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-				_ = cmd.Process.Kill()
-				<-done
-			}
-			return nil
-		case err := <-done:
-			if systemdOwned(ownedPath) {
-				return nil
-			}
-			logf("agent exited (%v), restarting it", err)
-			select {
-			case <-sigs:
-				return nil
-			case <-time.After(time.Second):
-			}
-		}
-	}
 }
 
 // supervise is PID 1 in command and pause mode: it runs the command,
