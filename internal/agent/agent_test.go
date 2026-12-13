@@ -2,10 +2,15 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/binary"
 	"io"
 	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,44 +85,203 @@ func TestVolumeOK(t *testing.T) {
 	}
 }
 
-// ReadMetrics speaks the VMM's CONNECT protocol, then takes the guest's
-// one line, and turns down what doesn't add up.
+// startFakeVMM runs h behind a unix socket speaking Cloud Hypervisor's
+// "CONNECT 52\n" -> "OK 52\n" handshake.
+func startFakeVMM(t *testing.T, h http.Handler) string {
+	t.Helper()
+	uds := filepath.Join(t.TempDir(), "vsock")
+	ln, err := net.Listen("unix", uds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	srv := &http.Server{Handler: h}
+	bridge := &vmmListener{ln: ln}
+	go srv.Serve(bridge)
+	t.Cleanup(func() { srv.Close() })
+	return uds
+}
+
+type vmmListener struct {
+	ln net.Listener
+}
+
+func (l *vmmListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.ln.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if line := readLine(c); line != "CONNECT 52" {
+			c.Close()
+			continue
+		}
+		if _, err := io.WriteString(c, "OK 52\n"); err != nil {
+			c.Close()
+			continue
+		}
+		return c, nil
+	}
+}
+func (l *vmmListener) Close() error   { return l.ln.Close() }
+func (l *vmmListener) Addr() net.Addr { return l.ln.Addr() }
+
+// ReadMetrics speaks the VMM's CONNECT 52 protocol + GET /metrics, and
+// turns down what doesn't add up.
 func TestReadMetrics(t *testing.T) {
 	good := `{"load":[0.5,0.25,0],"mem_total":4096,"mem_available":1024,"disks":{"root":{"size":100,"free":40}}}`
-	for answer, wantErr := range map[string]string{
-		good + "\n":                "",
-		"ERR loadavg: gone\n":      "metrics: loadavg: gone",
-		`{"load":[-1,0,0]}` + "\n": "metrics: load -1",
-		`{"mem_total":1,"mem_available":2,"disks":{"root":{}}}` + "\n": "metrics: 2 bytes available of 1",
-		`{"disks":{"root":{"size":1,"free":2}}}` + "\n":                "metrics: root disk has 2 bytes free of 1",
-		`{"disks":{"root":{},"swap":{}}}` + "\n":                       `metrics: unknown disk "swap"`,
-		`{"load":[0,0,0]}` + "\n":                                      "metrics: no root disk",
+	for _, tc := range []struct {
+		code    int
+		body    string
+		wantErr string
+	}{
+		{http.StatusOK, good, ""},
+		{http.StatusInternalServerError, "loadavg: gone\n", "metrics: loadavg: gone"},
+		{http.StatusOK, `{"load":[-1,0,0]}`, "metrics: load -1"},
+		{http.StatusOK, `{"mem_total":1,"mem_available":2,"disks":{"root":{}}}`, "metrics: 2 bytes available of 1"},
+		{http.StatusOK, `{"disks":{"root":{"size":1,"free":2}}}`, "metrics: root disk has 2 bytes free of 1"},
+		{http.StatusOK, `{"disks":{"root":{},"swap":{}}}`, `metrics: unknown disk "swap"`},
+		{http.StatusOK, `{"load":[0,0,0]}`, "metrics: no root disk"},
 	} {
-		uds := filepath.Join(t.TempDir(), "vsock")
-		ln, err := net.Listen("unix", uds)
-		if err != nil {
-			t.Fatal(err)
+		uds := startFakeVMM(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/metrics" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(tc.code)
+			io.WriteString(w, tc.body)
+		}))
+		m, err := ReadMetrics(uds)
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%q: %v", tc.body, err)
+		case tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr):
+			t.Errorf("%q: error %v, want %q", tc.body, err, tc.wantErr)
+		case tc.wantErr == "" && (m.MemAvailable != 1024 || m.Disks["root"].Free != 40 || m.Load[0] != 0.5):
+			t.Errorf("%q: got %+v", tc.body, m)
 		}
-		go func() {
-			c, err := ln.Accept()
+	}
+}
+
+// DialTCP returns the bare *net.UnixConn (so broker.go can pass its fd via
+// SCM_RIGHTS) with zero bytes lost even when the server speaks immediately.
+func TestDialTCPServerSpeaksFirst(t *testing.T) {
+	uds := startFakeVMM(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/dial" || r.Header.Get("Upgrade") != TCPUpgrade {
+			http.Error(w, "bad dial", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Query().Get("addr") == "127.0.0.1:1" {
+			http.Error(w, "connection refused", http.StatusBadGateway)
+			return
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+TCPUpgrade+"\r\n\r\nBANNER!")
+		rw.Flush()
+	}))
+
+	conn, err := DialTCP(uds, netip.MustParseAddrPort("127.0.0.1:8080"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, ok := conn.(interface{ File() (*os.File, error) }); !ok {
+		t.Fatalf("DialTCP returned %T, want File() for SCM_RIGHTS", conn)
+	}
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "BANNER!" {
+		t.Fatalf("got %q, %v; want %q", got, err, "BANNER!")
+	}
+
+	if _, err := DialTCP(uds, netip.MustParseAddrPort("127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("refused dial: got %v, want connection refused", err)
+	}
+}
+
+func TestWebSocketRoundTripAndFragmentation(t *testing.T) {
+	uds := startFakeVMM(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := UpgradeWS(w, r)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			op, p, err := ws.ReadMessage()
 			if err != nil {
 				return
 			}
-			defer c.Close()
-			if line, _ := bufio.NewReader(c).ReadString('\n'); line != "CONNECT 54\n" {
+			// Echo small messages fragmented with an interleaved ping.
+			if op == OpText && string(p) == "frag" {
+				// First fragment: fin=0, OpText, "he"
+				ws.conn.Write([]byte{OpText, 2, 'h', 'e'})
+				// Interleaved ping: fin=1, opPing, "!"
+				ws.conn.Write([]byte{0x80 | opPing, 1, '!'})
+				// Final fragment: fin=1, opContinuation, "llo"
+				ws.conn.Write([]byte{0x80 | opContinuation, 3, 'l', 'l', 'o'})
+				continue
+			}
+			if err := ws.WriteMessage(op, p); err != nil {
 				return
 			}
-			io.WriteString(c, "OK 54\n"+answer)
-		}()
-		m, err := ReadMetrics(uds)
-		ln.Close()
-		switch {
-		case wantErr == "" && err != nil:
-			t.Errorf("%q: %v", answer, err)
-		case wantErr != "" && (err == nil || err.Error() != wantErr):
-			t.Errorf("%q: error %v, want %q", answer, err, wantErr)
-		case wantErr == "" && (m.MemAvailable != 1024 || m.Disks["root"].Free != 40 || m.Load[0] != 0.5):
-			t.Errorf("%q: got %+v", answer, m)
 		}
+	}))
+
+	ws, err := DialExec(uds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	// Small text, medium (>125 bytes), and large (>65535 bytes) binary frames.
+	for _, tc := range []struct {
+		op   byte
+		data []byte
+	}{
+		{OpText, []byte("hello")},
+		{OpBinary, bytes.Repeat([]byte("A"), 300)},
+		{OpBinary, bytes.Repeat([]byte("B"), 70_000)},
+	} {
+		orig := append([]byte(nil), tc.data...)
+		if err := ws.WriteMessage(tc.op, tc.data); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(tc.data, orig) {
+			t.Fatal("WriteMessage mutated caller's buffer")
+		}
+		op, got, err := ws.ReadMessage()
+		if err != nil || op != tc.op || !bytes.Equal(got, orig) {
+			t.Fatalf("echo len=%d: op=%d len=%d err=%v", len(orig), op, len(got), err)
+		}
+	}
+
+	// Fragmented message with interleaved ping.
+	if err := ws.WriteMessage(OpText, []byte("frag")); err != nil {
+		t.Fatal(err)
+	}
+	op, got, err := ws.ReadMessage()
+	if err != nil || op != OpText || string(got) != "hello" {
+		t.Fatalf("frag: op=%d got=%q err=%v", op, got, err)
+	}
+}
+
+func TestWebSocketOversizedFrameRejected(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go func() {
+		var hdr [10]byte
+		hdr[0] = 0x80 | OpBinary
+		hdr[1] = 127
+		binary.BigEndian.PutUint64(hdr[2:], maxWSMessage+1)
+		a.Write(hdr[:])
+	}()
+	ws := &WSConn{conn: b, r: bufio.NewReader(b)}
+	if _, _, err := ws.ReadMessage(); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Fatalf("got %v, want oversized frame error", err)
 	}
 }

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/creack/pty"
@@ -18,15 +20,16 @@ import (
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/render"
 )
 
 // writeFile replaces file $1 in a box with $4 bytes it reads from its
-// terminal, makes it mode $2, and makes its directory mode $3. It reads the bytes rather than taking them as an argument, so
-// credentials don't show in the box's process list. It needs only a shell
-// and coreutils, so it works the same in every runtime, whatever the
-// box's init. NixOS keeps its tools out of the PATH runc gives commands.
+// terminal, makes it mode $2, and makes its directory mode $3. It is used
+// only for runtimes without a guest agent (runc). It reads the bytes rather
+// than taking them as an argument, so credentials don't show in the box's
+// process list. NixOS keeps its tools out of the PATH runc gives commands.
 const writeFile = `PATH=$PATH:/run/current-system/sw/bin; stty raw -echo && umask 077 && mkdir -p "${1%/*}" && chmod "$3" "${1%/*}" && echo ready && head -c "$4" >"$1.new" && chmod "$2" "$1.new" && mv -f "$1.new" "$1"`
 
 // boxFileRefresh is how often a box gets its files again though they
@@ -37,7 +40,7 @@ const boxFileRefresh = time.Minute
 // boxFile is a file the daemon keeps in a running box.
 type boxFile struct {
 	path      string
-	mode, dir string // chmod modes of the file and its directory
+	mode, dir os.FileMode // permissions of the file and its directory
 	data      string
 }
 
@@ -50,8 +53,8 @@ const credentialDir = "/run/cyac/credentials"
 // and the credentials its image asks for, its own or its tenant's. It
 // removes credentials the box no longer gets. The daemon calls it
 // every few seconds, which also catches boxes that just started, and
-// after every route change. A box that isn't up far enough to run a
-// command yet gets them next time.
+// after every route change. A box that isn't up far enough to accept
+// writes yet gets them next time.
 func (s *Server) SyncBoxFiles() {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
@@ -65,19 +68,20 @@ func (s *Server) SyncBoxFiles() {
 		slog.Error("box files", "err", err)
 		return
 	}
-	if s.fileErrs == nil {
-		s.fileErrs = map[string]string{}
-	}
+	var wg sync.WaitGroup
 	for name := range c.Boxes {
 		if s.state(conf.KindBox, name).Phase != api.Running {
 			continue
 		}
 		files := s.boxFiles(name, routes[name])
-		for _, f := range files {
-			s.syncBoxFile(name, f)
-		}
-		s.dropBoxFiles(name, files)
+		wg.Go(func() {
+			for _, f := range files {
+				s.syncBoxFile(name, f)
+			}
+			s.dropBoxFiles(name, files)
+		})
 	}
+	wg.Wait()
 }
 
 // boxFiles is what SyncBoxFiles keeps in box name, with r its route.
@@ -86,7 +90,7 @@ func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
 	if err != nil {
 		return nil
 	}
-	files := []boxFile{{"/run/cyac/box.json", "0644", "0755", string(data) + "\n"}}
+	files := []boxFile{{"/run/cyac/box.json", 0o644, 0o755, string(data) + "\n"}}
 	img := s.Run.Image(conf.KindBox, name)
 	if img == nil {
 		return files
@@ -98,7 +102,7 @@ func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
 			slog.Error("credential", "box", name, "name", c, "err", err)
 		}
 		if ok {
-			files = append(files, boxFile{credentialDir + "/" + c, "0600", "0700", string(data)})
+			files = append(files, boxFile{credentialDir + "/" + c, 0o600, 0o700, string(data)})
 		}
 	}
 	return files
@@ -115,17 +119,23 @@ func (s *Server) syncBoxFile(name string, f boxFile) {
 	}
 	if err := s.writeBoxFile(name, f); err != nil {
 		// Booting boxes fail for a while; say so once per error.
-		if s.fileErrs[key] != err.Error() {
+		s.stateMu.Lock()
+		if s.fileErrs == nil {
+			s.fileErrs = map[string]string{}
+		}
+		prev := s.fileErrs[key]
+		s.fileErrs[key] = err.Error()
+		s.stateMu.Unlock()
+		if prev != err.Error() {
 			slog.Warn("box file not written", "box", name, "file", f.path, "err", err)
 		}
-		s.fileErrs[key] = err.Error()
 		return
 	}
-	delete(s.fileErrs, key)
 	if last.data != f.data {
 		slog.Info("wrote box file", "box", name, "file", f.path)
 	}
 	s.stateMu.Lock()
+	delete(s.fileErrs, key)
 	if s.files == nil {
 		s.files = map[string]map[string]boxFileWrite{}
 	}
@@ -149,11 +159,7 @@ func (s *Server) dropBoxFiles(name string, keep []boxFile) {
 	}
 	s.stateMu.Unlock()
 	for _, path := range drop {
-		cmd, err := s.command(name, []string{"rm", "-f", path}, true, "")
-		if err == nil {
-			err = runOnPty(cmd)
-		}
-		if err != nil {
+		if err := s.removeBoxFile(name, path); err != nil {
 			slog.Warn("box file not removed", "box", name, "file", path, "err", err)
 			continue
 		}
@@ -181,6 +187,11 @@ func boxInfo(name, domain string, r proxy.Route) api.BoxInfo {
 }
 
 func (s *Server) writeBoxFile(name string, f boxFile) error {
+	if rt, m := s.Run.Running(conf.KindBox, name); rt != nil {
+		if fs, ok := rt.(driver.FileSyncer); ok {
+			return fs.WriteFile(m, f.path, f.mode, f.dir, []byte(f.data))
+		}
+	}
 	cmd, err := s.command(name, writeFileArgs(f), true, "")
 	if err != nil {
 		return err
@@ -188,8 +199,21 @@ func (s *Server) writeBoxFile(name string, f boxFile) error {
 	return runWriteFile(cmd, f.data)
 }
 
+func (s *Server) removeBoxFile(name, path string) error {
+	if rt, m := s.Run.Running(conf.KindBox, name); rt != nil {
+		if fs, ok := rt.(driver.FileSyncer); ok {
+			return fs.RemoveFile(m, path)
+		}
+	}
+	cmd, err := s.command(name, []string{"rm", "-f", path}, true, "")
+	if err != nil {
+		return err
+	}
+	return runOnPty(cmd)
+}
+
 func writeFileArgs(f boxFile) []string {
-	return []string{"sh", "-c", writeFile, "sh", f.path, f.mode, f.dir, strconv.Itoa(len(f.data))}
+	return []string{"sh", "-c", writeFile, "sh", f.path, fmt.Sprintf("%04o", f.mode.Perm()), fmt.Sprintf("%04o", f.dir.Perm()), strconv.Itoa(len(f.data))}
 }
 
 // runWriteFile runs cmd, a writeFile script, and gives it data once it is

@@ -117,6 +117,14 @@ type Runtime interface {
 	Metrics(m *Machine) (api.Metrics, error)
 }
 
+// FileSyncer is implemented by runtimes whose guest agent can write and
+// remove files directly over its control channel, without spawning a shell
+// on a pty.
+type FileSyncer interface {
+	WriteFile(m *Machine, path string, mode, dirMode os.FileMode, data []byte) error
+	RemoveFile(m *Machine, path string) error
+}
+
 // ErrNoMetrics is what Runtime.Metrics returns where nothing in the box
 // can answer: there is no agent to ask, so its silence says nothing.
 var ErrNoMetrics = errors.New("no metrics: only VMs have an agent to ask")

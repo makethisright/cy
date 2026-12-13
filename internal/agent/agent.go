@@ -1,19 +1,22 @@
 // Package agent is what the daemon shares with cyac-init, the PID 1 cyac
 // gives VMs and init-less boxes: the box's init config, the initramfs that
-// carries both into a VM, and the exec protocol over vsock.
+// carries both into a VM, and the HTTP/WebSocket protocol over vsock.
 package agent
 
 import (
-	"bufio"
-	"encoding/binary"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -143,60 +146,29 @@ func ReplaceFile(root *os.Root, name, content string) error {
 // there once the initramfs is gone.
 const InitPath = "/run/cyac/init"
 
-// PowerOffSignal is what "cyac-init poweroff" sends PID 1: SIGRTMIN+4,
+// PowerOffSignal is what the agent sends PID 1 to power off: SIGRTMIN+4,
 // which makes systemd power off, and cyac-init stop the box.
 const PowerOffSignal = syscall.Signal(38)
 
-// Port is the vsock port the agent listens on in a VM.
+// Port is the single vsock port the guest agent's HTTP server listens on.
 const Port = 52
 
-// ForwardPort is the vsock port where the agent forwards connections to
-// TCP ports in the VM, for the proxy (see DialTCP).
-const ForwardPort = 53
+// TCPUpgrade is the HTTP Upgrade token for raw TCP forwarding (/dial).
+const TCPUpgrade = "cyac-tcp"
 
-// MetricsPort is the vsock port where the agent answers with one line:
-// api.Metrics as JSON, or "ERR <reason>" (see ReadMetrics).
-const MetricsPort = 54
+// MaxFileSize is the largest file PUT /files accepts.
+const MaxFileSize = 1 << 20
 
-// Exec starts an exec stream, as one line of JSON. After it the host
-// sends raw terminal input and the guest sends frames: a type byte, a
-// big-endian uint32 length, and that many bytes.
-type Exec struct {
-	Args []string `json:"args"`
-	Rows uint16   `json:"rows"`
-	Cols uint16   `json:"cols"`
-}
-
-// Frame types, guest to host.
-const (
-	Output = 'o' // pty output
-	Exit   = 'x' // exit status as a big-endian int32; the last frame
-)
-
-// WriteFrame writes one frame.
-func WriteFrame(w io.Writer, typ byte, p []byte) error {
-	hdr := [5]byte{typ}
-	binary.BigEndian.PutUint32(hdr[1:], uint32(len(p)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err := w.Write(p)
-	return err
-}
-
-// ReadFrame reads one frame.
-func ReadFrame(r io.Reader) (typ byte, p []byte, err error) {
-	var hdr [5]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, nil, err
-	}
-	n := binary.BigEndian.Uint32(hdr[1:])
-	if n > 1<<20 {
-		return 0, nil, fmt.Errorf("frame of %d bytes", n)
-	}
-	p = make([]byte, n)
-	_, err = io.ReadFull(r, p)
-	return hdr[0], p, err
+// ExecMessage is a JSON control frame on the /exec WebSocket. Binary frames
+// carry raw PTY input (host to guest) and output (guest to host).
+type ExecMessage struct {
+	Type string   `json:"type"`           // "start", "resize", "exit", "error"
+	Args []string `json:"args,omitempty"` // start
+	Rows uint16   `json:"rows,omitempty"` // start, resize
+	Cols uint16   `json:"cols,omitempty"` // start, resize
+	Term string   `json:"term,omitempty"` // start
+	Code int      `json:"code,omitempty"` // exit
+	Text string   `json:"text,omitempty"` // error
 }
 
 // Dial connects to the agent through the VMM's vsock socket, which speaks
@@ -224,55 +196,98 @@ func dialPort(uds string, port int) (net.Conn, error) {
 func readLine(conn net.Conn) string {
 	var line []byte
 	b := make([]byte, 1)
-	for len(line) < 256 {
+	for len(line) < 512 {
 		if _, err := conn.Read(b); err != nil || b[0] == '\n' {
 			break
 		}
 		line = append(line, b[0])
 	}
-	return string(line)
+	return strings.TrimSuffix(string(line), "\r")
 }
 
-// DialTCP connects to addr from inside the VM behind uds: the host sends
-// addr as a line, the agent dials it and answers "OK" or "ERR <reason>",
-// and from then on the connection is the TCP stream.
+func httpClient(uds string, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				return Dial(uds)
+			},
+		},
+	}
+}
+
+// DialTCP connects to addr from inside the VM behind uds by upgrading a
+// POST /dial request to a raw TCP stream. Response headers are read a byte
+// at a time so the returned *net.UnixConn has no buffered unread bytes and
+// can be passed directly over SCM_RIGHTS to cyac proxy.
 func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
-	conn, err := dialPort(uds, ForwardPort)
+	conn, err := Dial(uds)
 	if err != nil {
 		return nil, err
 	}
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	fmt.Fprintf(conn, "%s\n", addr)
-	if line := readLine(conn); line != "OK" {
+	req := fmt.Sprintf("POST /dial?addr=%s HTTP/1.1\r\nHost: cyac\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
+		url.QueryEscape(addr.String()), TCPUpgrade)
+	if _, err := io.WriteString(conn, req); err != nil {
 		conn.Close()
+		return nil, err
+	}
+	status := readLine(conn)
+	if status == "" {
+		conn.Close()
+		return nil, fmt.Errorf("dial %s in the box: no answer", addr)
+	}
+	// Drain headers up to the empty line.
+	var contentLen int
+	for range 64 {
+		line := readLine(conn)
 		if line == "" {
-			line = "no answer"
+			break
 		}
-		return nil, fmt.Errorf("dial %s in the box: %s", addr, strings.TrimPrefix(line, "ERR "))
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
+			contentLen, _ = strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	if !strings.HasPrefix(status, "HTTP/1.1 101 ") && !strings.HasPrefix(status, "HTTP/1.0 101 ") {
+		var reason string
+		if n := min(contentLen, 512); n > 0 {
+			body := make([]byte, n)
+			m, _ := io.ReadFull(conn, body)
+			reason = strings.TrimSpace(string(body[:m]))
+		}
+		conn.Close()
+		if reason == "" {
+			reason = status
+		}
+		return nil, fmt.Errorf("dial %s in the box: %s", addr, reason)
 	}
 	conn.SetDeadline(time.Time{})
 	return conn, nil
 }
 
-// ReadMetrics asks the agent in the VM behind uds what it measures there
-// (see MetricsPort). The guest is untrusted: its answer is cut at 64 KiB
+// ReadMetrics asks the agent in the VM behind uds for its metrics
+// (GET /metrics). The guest is untrusted: its answer is cut at 64 KiB
 // and rejected if it doesn't add up.
 func ReadMetrics(uds string) (api.Metrics, error) {
 	var m api.Metrics
-	conn, err := dialPort(uds, MetricsPort)
-	if err != nil {
-		return m, err
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	line, err := bufio.NewReader(io.LimitReader(conn, 64<<10)).ReadBytes('\n')
+	resp, err := httpClient(uds, 5*time.Second).Get("http://cyac/metrics")
 	if err != nil {
 		return m, fmt.Errorf("metrics: %w", err)
 	}
-	if reason, ok := strings.CutPrefix(string(line), "ERR "); ok {
-		return m, fmt.Errorf("metrics: %s", strings.TrimSpace(reason))
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return m, fmt.Errorf("metrics: %w", err)
 	}
-	if err := json.Unmarshal(line, &m); err != nil {
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return m, fmt.Errorf("metrics: %s", msg)
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
 		return m, fmt.Errorf("metrics: %w", err)
 	}
 	return m, CheckMetrics(m)
@@ -302,63 +317,146 @@ func CheckMetrics(m api.Metrics) error {
 	return nil
 }
 
-// Run runs args in the VM behind uds with this process's terminal, and
-// returns the command's exit status. The daemon runs it on a pty, as
-// "cyac agent-exec", the way it would run ssh.
-func Run(uds string, args []string) (int, error) {
+// WriteFile atomically writes data to path inside the VM behind uds with
+// file permissions mode and parent directory permissions dirMode.
+func WriteFile(uds, path string, mode, dirMode os.FileMode, data []byte) error {
+	q := url.Values{
+		"path": {path},
+		"mode": {fmt.Sprintf("%04o", mode.Perm())},
+		"dir":  {fmt.Sprintf("%04o", dirMode.Perm())},
+	}
+	req, err := http.NewRequest(http.MethodPut, "http://cyac/files?"+q.Encode(), bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	resp, err := httpClient(uds, 10*time.Second).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return fmt.Errorf("write %s: %s", path, msg)
+	}
+	return nil
+}
+
+// RemoveFile removes path inside the VM behind uds.
+func RemoveFile(uds, path string) error {
+	q := url.Values{"path": {path}}
+	req, err := http.NewRequest(http.MethodDelete, "http://cyac/files?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := httpClient(uds, 10*time.Second).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return fmt.Errorf("remove %s: %s", path, msg)
+	}
+	return nil
+}
+
+// PowerOff asks the VM behind uds to power off via POST /poweroff.
+func PowerOff(uds string) error {
+	resp, err := httpClient(uds, 5*time.Second).Post("http://cyac/poweroff", "", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return fmt.Errorf("poweroff: %s", msg)
+	}
+	return nil
+}
+
+// DialExec opens a WebSocket connection to /exec in the VM behind uds.
+func DialExec(uds string) (*WSConn, error) {
 	conn, err := Dial(uds)
+	if err != nil {
+		return nil, err
+	}
+	ws, err := DialWS(conn, "/exec")
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return ws, nil
+}
+
+// Run runs args in the VM behind uds with this process's terminal over
+// the /exec WebSocket, and returns the command's exit status.
+func Run(uds string, args []string) (int, error) {
+	ws, err := DialExec(uds)
 	if err != nil {
 		return 0, err
 	}
-	defer conn.Close()
-	req := Exec{Args: args}
+	defer ws.Close()
+	start := ExecMessage{Type: "start", Args: args, Term: os.Getenv("TERM")}
 	fd := int(os.Stdin.Fd())
 	if w, h, err := term.GetSize(fd); err == nil {
-		req.Cols, req.Rows = uint16(w), uint16(h)
+		start.Cols, start.Rows = uint16(w), uint16(h)
 	}
 	// The guest's pty does the line discipline; this one passes bytes.
 	if st, err := term.MakeRaw(fd); err == nil {
 		defer term.Restore(fd, st)
 	}
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
+	raw, err := json.Marshal(start)
+	if err != nil {
 		return 0, err
 	}
-	go io.Copy(conn, os.Stdin)
-	r := bufio.NewReader(conn)
+	if err := ws.WriteMessage(OpText, raw); err != nil {
+		return 0, err
+	}
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				if werr := ws.WriteMessage(OpBinary, buf[:n]); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	for {
-		typ, p, err := ReadFrame(r)
+		op, p, err := ws.ReadMessage()
 		if err != nil {
 			return 0, fmt.Errorf("agent: %w", err)
 		}
-		switch typ {
-		case Output:
+		switch op {
+		case OpBinary:
 			os.Stdout.Write(p)
-		case Exit:
-			if len(p) != 4 {
-				return 0, errors.New("agent: bad exit frame")
+		case OpText:
+			var msg ExecMessage
+			if err := json.Unmarshal(p, &msg); err != nil {
+				return 0, fmt.Errorf("agent: %w", err)
 			}
-			return int(int32(binary.BigEndian.Uint32(p))), nil
-		}
-	}
-}
-
-// PowerOff asks the VM behind uds to power off, by running "cyac-init
-// poweroff" there, and returns once that has signalled PID 1.
-func PowerOff(uds string) error {
-	conn, err := Dial(uds)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	if err := json.NewEncoder(conn).Encode(Exec{Args: []string{InitPath, "poweroff"}}); err != nil {
-		return err
-	}
-	r := bufio.NewReader(conn)
-	for {
-		typ, _, err := ReadFrame(r)
-		if err != nil || typ == Exit {
-			return err
+			switch msg.Type {
+			case "exit":
+				return msg.Code, nil
+			case "error":
+				return 0, errors.New(msg.Text)
+			}
 		}
 	}
 }

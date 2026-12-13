@@ -57,7 +57,7 @@ type Server struct {
 	importMu sync.Mutex // serializes imports
 
 	syncMu   sync.Mutex        // serializes SyncBoxFiles
-	fileErrs map[string]string // its last error by box:path, under syncMu
+	fileErrs map[string]string // its last error by box:path, under stateMu
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
