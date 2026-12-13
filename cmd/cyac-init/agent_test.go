@@ -71,11 +71,12 @@ func TestExecWebSocket(t *testing.T) {
 	uds := startTestAgent(t, "/proc", configPath, func() error { return nil })
 
 	for _, tc := range []struct {
-		script, want string
-		status       int
+		script, stdin, want string
+		status              int
 	}{
-		{"read l; echo got $l; exit 3", "got hello", 3},
-		{"kill -9 $$", "", 137},
+		{"read l; echo got $l; exit 3", "hello\n", "got hello", 3},
+		{"true", "", "", 0},
+		{"kill -9 $$", "", "", 137},
 	} {
 		ws, err := agent.DialExec(uds)
 		if err != nil {
@@ -90,8 +91,10 @@ func TestExecWebSocket(t *testing.T) {
 		if err := ws.WriteMessage(agent.OpText, raw); err != nil {
 			t.Fatal(err)
 		}
-		if err := ws.WriteMessage(agent.OpBinary, []byte("hello\n")); err != nil {
-			t.Fatal(err)
+		if tc.stdin != "" {
+			if err := ws.WriteMessage(agent.OpBinary, []byte(tc.stdin)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		var out strings.Builder
 		for {
@@ -107,11 +110,11 @@ func TestExecWebSocket(t *testing.T) {
 			if err := json.Unmarshal(p, &msg); err != nil {
 				t.Fatalf("%q: %v", tc.script, err)
 			}
-			if msg.Type != "exit" {
+			if msg.Type != "exit" || msg.Code == nil {
 				t.Fatalf("%q: unexpected ctrl %+v", tc.script, msg)
 			}
-			if msg.Code != tc.status {
-				t.Errorf("%q: status %d, want %d", tc.script, msg.Code, tc.status)
+			if *msg.Code != tc.status {
+				t.Errorf("%q: status %d, want %d", tc.script, *msg.Code, tc.status)
 			}
 			break
 		}
@@ -275,16 +278,22 @@ func TestInstallAgentUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	text := string(got)
 	for _, want := range []string{
 		"ExecStart=/run/cyac/init agent --takeover",
 		"Restart=always",
 		"DefaultDependencies=no",
+		"StartLimitIntervalSec=0",
 		"OOMScoreAdjust=-900",
 		"KillMode=process",
 	} {
-		if !strings.Contains(string(got), want) {
-			t.Errorf("unit missing %q:\n%s", want, got)
+		if !strings.Contains(text, want) {
+			t.Errorf("unit missing %q:\n%s", want, text)
 		}
+	}
+	// StartLimitIntervalSec=0 is a [Unit] directive; systemd ignores it in [Service].
+	if strings.Index(text, "StartLimitIntervalSec=0") > strings.Index(text, "[Service]") {
+		t.Errorf("StartLimitIntervalSec=0 must appear in [Unit], before [Service]:\n%s", text)
 	}
 	for _, target := range []string{"sysinit.target", "rescue.target", "emergency.target"} {
 		link := filepath.Join(root, "run", "systemd", "system", target+".wants", "cyac-agent.service")
@@ -295,12 +304,13 @@ func TestInstallAgentUnit(t *testing.T) {
 	}
 }
 
-// acquireAgentLock with takeover=true signals the bootstrap process in
-// pidPath to release its flock and takes ownership of the lock.
+// acquireAgentLock with takeover=true records systemd ownership, signals the
+// bootstrap process in pidPath to release its flock, and takes ownership.
 func TestBootstrapTakeover(t *testing.T) {
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "agent.lock")
 	pidPath := filepath.Join(dir, "bootstrap.pid")
+	ownedPath := filepath.Join(dir, "systemd-owned")
 
 	// Start a helper child process that holds the flock until SIGTERM.
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -338,7 +348,7 @@ func TestBootstrapTakeover(t *testing.T) {
 	}
 
 	start := time.Now()
-	lock, err := acquireAgentLock(lockPath, pidPath, true)
+	lock, err := acquireAgentLock(lockPath, pidPath, ownedPath, true)
 	if err != nil {
 		t.Fatalf("acquireAgentLock(takeover=true): %v", err)
 	}
@@ -347,6 +357,15 @@ func TestBootstrapTakeover(t *testing.T) {
 		t.Errorf("takeover took %v, expected prompt handoff", time.Since(start))
 	}
 	_ = cmd.Wait()
+	if !systemdOwned(ownedPath) {
+		t.Fatal("takeover did not create systemd-owned marker")
+	}
+
+	// Once systemd-owned exists, runBootstrapAgent exits immediately without
+	// spawning a competing agent.
+	if err := runBootstrapAgent("/nonexistent-bin", filepath.Join(dir, "late.pid"), ownedPath); err != nil {
+		t.Fatalf("runBootstrapAgent after takeover: %v", err)
+	}
 
 	// signalBootstrap must not signal an unrelated process (recycled PID).
 	other := exec.Command("sh", "-c", "read _", "not-the-bootstrap")
@@ -354,16 +373,19 @@ func TestBootstrapTakeover(t *testing.T) {
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
+	otherDone := make(chan error, 1)
+	go func() { otherDone <- other.Wait() }()
 	defer func() {
 		_ = other.Process.Kill()
-		_ = other.Wait()
+		<-otherDone
 	}()
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(other.Process.Pid)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	signalBootstrap(pidPath)
-	time.Sleep(50 * time.Millisecond)
-	if err := other.Process.Signal(unix.Signal(0)); err != nil {
-		t.Fatalf("signalBootstrap killed unrelated process: %v", err)
+	select {
+	case err := <-otherDone:
+		t.Fatalf("signalBootstrap terminated unrelated process: %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

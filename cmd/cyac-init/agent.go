@@ -27,13 +27,15 @@ import (
 const (
 	agentLockPath    = "/run/cyac/agent.lock"
 	bootstrapPIDPath = "/run/cyac/bootstrap.pid"
+	systemdOwnedPath = "/run/cyac/systemd-owned"
 )
 
 // serveAgent serves the guest HTTP/WebSocket API on vsock port 52.
-// With takeover set (used by the systemd unit), it asks any pre-boot
-// bootstrap supervisor to step aside and takes ownership of the port.
+// With takeover set (used by the systemd unit), it marks systemd as the
+// owner, asks any pre-boot bootstrap supervisor to step aside, and takes
+// ownership of the port.
 func serveAgent(takeover bool) error {
-	lock, err := acquireAgentLock(agentLockPath, bootstrapPIDPath, takeover)
+	lock, err := acquireAgentLock(agentLockPath, bootstrapPIDPath, systemdOwnedPath, takeover)
 	if err != nil {
 		return err
 	}
@@ -77,13 +79,22 @@ func serveHTTPWithSignals(ln net.Listener, lock *os.File, handler http.Handler) 
 }
 
 // acquireAgentLock takes an exclusive flock on lockPath so only one agent
-// owns vsock port 52 at a time. When takeover is true, it first signals the
-// bootstrap supervisor in pidPath (if any) to exit and waits for the lock.
-func acquireAgentLock(lockPath, pidPath string, takeover bool) (*os.File, error) {
+// owns vsock port 52 at a time. When takeover is true, it records systemd
+// ownership in ownedPath, signals the bootstrap supervisor in pidPath (if
+// any) to exit, and waits for the lock.
+func acquireAgentLock(lockPath, pidPath, ownedPath string, takeover bool) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
 	if takeover {
+		if ownedPath != "" {
+			if err := os.MkdirAll(filepath.Dir(ownedPath), 0o755); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(ownedPath, nil, 0o644); err != nil {
+				return nil, err
+			}
+		}
 		signalBootstrap(pidPath)
 	}
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -313,6 +324,10 @@ func handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if r.Context().Err() != nil {
+		os.Remove(tmpName)
+		return
+	}
 	if err := os.Rename(tmpName, path); err != nil {
 		os.Remove(tmpName)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -396,6 +411,9 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 			_ = ws.WriteMessage(agent.OpText, raw)
 		}
 	}
+	sendExit := func(code int) {
+		sendCtrl(agent.ExecMessage{Type: "exit", Code: &code})
+	}
 
 	op, p, err := ws.ReadMessage()
 	if err != nil {
@@ -404,7 +422,7 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	var req agent.ExecMessage
 	if op != agent.OpText || json.Unmarshal(p, &req) != nil || req.Type != "start" || len(req.Args) == 0 {
 		sendCtrl(agent.ExecMessage{Type: "error", Text: "cyac-init: expected start message with command"})
-		sendCtrl(agent.ExecMessage{Type: "exit", Code: 127})
+		sendExit(127)
 		return
 	}
 	termEnv := req.Term
@@ -418,7 +436,7 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: req.Rows, Cols: req.Cols})
 	if err != nil {
 		sendCtrl(agent.ExecMessage{Type: "error", Text: "cyac-init: " + err.Error()})
-		sendCtrl(agent.ExecMessage{Type: "exit", Code: 127})
+		sendExit(127)
 		return
 	}
 	defer tty.Close()
@@ -463,5 +481,5 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		status = 128 + int(ws.Signal())
 	}
-	sendCtrl(agent.ExecMessage{Type: "exit", Code: status})
+	sendExit(status)
 }

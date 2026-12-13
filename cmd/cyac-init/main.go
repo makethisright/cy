@@ -37,12 +37,12 @@ const agentUnit = `[Unit]
 Description=cyac guest agent
 DefaultDependencies=no
 IgnoreOnIsolate=yes
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/run/cyac/init agent --takeover
 Restart=always
 RestartSec=1
-StartLimitIntervalSec=0
 OOMScoreAdjust=-900
 KillMode=process
 `
@@ -53,7 +53,7 @@ func main() {
 		fatal(serveAgent(takeover))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "agent-bootstrap" {
-		fatal(runBootstrapAgent(self, bootstrapPIDPath))
+		fatal(runBootstrapAgent(self, bootstrapPIDPath, systemdOwnedPath))
 	}
 	// Manual / legacy poweroff helper; the host normally calls POST /poweroff.
 	if len(os.Args) > 1 && os.Args[1] == "poweroff" {
@@ -209,36 +209,60 @@ func startAgent() error {
 }
 
 func startBootstrapAgent() error {
-	_, err := os.StartProcess(self, []string{"cyac-init", "agent-bootstrap"}, &os.ProcAttr{
+	p, err := os.StartProcess(self, []string{"cyac-init", "agent-bootstrap"}, &os.ProcAttr{
 		Dir: "/", Env: []string{defaultEnv}, Files: []*os.File{nil, os.Stdout, os.Stderr},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Publish the bootstrap PID before exec'ing the guest init so systemd
+	// always sees it if cyac-agent.service starts before bootstrap runs.
+	_ = writePIDFile(bootstrapPIDPath, p.Pid)
+	return nil
 }
 
-// runBootstrapAgent supervises "cyac-init agent" from pre-boot until
-// systemd's cyac-agent.service sends SIGTERM to take over (or forever on
-// non-systemd images).
-func runBootstrapAgent(bin, pidPath string) error {
+func writePIDFile(pidPath string, pid int) error {
 	if err := os.MkdirAll(filepath.Dir(pidPath), 0o755); err != nil {
 		return err
 	}
 	tmp := pidPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, pidPath); err != nil {
 		os.Remove(tmp)
 		return err
 	}
-	defer os.Remove(pidPath)
+	return nil
+}
 
-	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-900"), 0o644)
+func systemdOwned(ownedPath string) bool {
+	if ownedPath == "" {
+		return false
+	}
+	_, err := os.Stat(ownedPath)
+	return err == nil
+}
 
+// runBootstrapAgent supervises "cyac-init agent" from pre-boot until
+// systemd's cyac-agent.service takes over (via ownedPath / SIGTERM), or
+// forever on non-systemd images.
+func runBootstrapAgent(bin, pidPath, ownedPath string) error {
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigs)
 
+	if err := writePIDFile(pidPath, os.Getpid()); err != nil {
+		return err
+	}
+	defer os.Remove(pidPath)
+
+	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-900"), 0o644)
+
 	for {
+		if systemdOwned(ownedPath) {
+			return nil
+		}
 		select {
 		case <-sigs:
 			return nil
@@ -272,6 +296,9 @@ func runBootstrapAgent(bin, pidPath string) error {
 			}
 			return nil
 		case err := <-done:
+			if systemdOwned(ownedPath) {
+				return nil
+			}
 			logf("agent exited (%v), restarting it", err)
 			select {
 			case <-sigs:

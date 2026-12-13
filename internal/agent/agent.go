@@ -167,7 +167,7 @@ type ExecMessage struct {
 	Rows uint16   `json:"rows,omitempty"` // start, resize
 	Cols uint16   `json:"cols,omitempty"` // start, resize
 	Term string   `json:"term,omitempty"` // start
-	Code int      `json:"code,omitempty"` // exit
+	Code *int     `json:"code,omitempty"` // exit
 	Text string   `json:"text,omitempty"` // error
 }
 
@@ -183,7 +183,7 @@ func dialPort(uds string, port int) (net.Conn, error) {
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
 	fmt.Fprintf(conn, "CONNECT %d\n", port)
 	// The VMM answers "OK <port>\n", or hangs up if nothing listens.
-	if line := readLine(conn); !strings.HasPrefix(line, "OK ") {
+	if line, err := readLine(conn); err != nil || !strings.HasPrefix(line, "OK ") {
 		conn.Close()
 		return nil, errors.New("the box's agent isn't answering (still booting, or a guest kernel without vsock?)")
 	}
@@ -191,18 +191,21 @@ func dialPort(uds string, port int) (net.Conn, error) {
 	return conn, nil
 }
 
-// readLine reads a short line a byte at a time, so nothing after it is
-// consumed.
-func readLine(conn net.Conn) string {
+// readLine reads a short \n-terminated line a byte at a time, so nothing
+// after it is consumed.
+func readLine(conn net.Conn) (string, error) {
 	var line []byte
 	b := make([]byte, 1)
 	for len(line) < 512 {
-		if _, err := conn.Read(b); err != nil || b[0] == '\n' {
-			break
+		if _, err := conn.Read(b); err != nil {
+			return "", err
+		}
+		if b[0] == '\n' {
+			return strings.TrimSuffix(string(line), "\r"), nil
 		}
 		line = append(line, b[0])
 	}
-	return strings.TrimSuffix(string(line), "\r")
+	return "", errors.New("line too long")
 }
 
 func httpClient(uds string, timeout time.Duration) *http.Client {
@@ -233,21 +236,39 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 		conn.Close()
 		return nil, err
 	}
-	status := readLine(conn)
-	if status == "" {
+	status, err := readLine(conn)
+	if err != nil || status == "" {
 		conn.Close()
 		return nil, fmt.Errorf("dial %s in the box: no answer", addr)
 	}
-	// Drain headers up to the empty line.
+	// Drain headers up to the terminating empty line.
 	var contentLen int
+	var upgrade string
+	headersDone := false
 	for range 64 {
-		line := readLine(conn)
+		line, err := readLine(conn)
+		if err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("dial %s in the box: incomplete response headers: %w", addr, err)
+		}
 		if line == "" {
+			headersDone = true
 			break
 		}
-		if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-			contentLen, _ = strconv.Atoi(strings.TrimSpace(v))
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			key := strings.TrimSpace(k)
+			val := strings.TrimSpace(v)
+			switch {
+			case strings.EqualFold(key, "Content-Length"):
+				contentLen, _ = strconv.Atoi(val)
+			case strings.EqualFold(key, "Upgrade"):
+				upgrade = val
+			}
 		}
+	}
+	if !headersDone {
+		conn.Close()
+		return nil, fmt.Errorf("dial %s in the box: too many response headers", addr)
 	}
 	if !strings.HasPrefix(status, "HTTP/1.1 101 ") && !strings.HasPrefix(status, "HTTP/1.0 101 ") {
 		var reason string
@@ -262,13 +283,17 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 		}
 		return nil, fmt.Errorf("dial %s in the box: %s", addr, reason)
 	}
+	if !strings.EqualFold(upgrade, TCPUpgrade) {
+		conn.Close()
+		return nil, fmt.Errorf("dial %s in the box: unexpected upgrade %q", addr, upgrade)
+	}
 	conn.SetDeadline(time.Time{})
 	return conn, nil
 }
 
 // ReadMetrics asks the agent in the VM behind uds for its metrics
-// (GET /metrics). The guest is untrusted: its answer is cut at 64 KiB
-// and rejected if it doesn't add up.
+// (GET /metrics). The guest is untrusted: responses over 64 KiB or that
+// don't add up are rejected.
 func ReadMetrics(uds string) (api.Metrics, error) {
 	var m api.Metrics
 	resp, err := httpClient(uds, 5*time.Second).Get("http://cyac/metrics")
@@ -276,16 +301,20 @@ func ReadMetrics(uds string) (api.Metrics, error) {
 		return m, fmt.Errorf("metrics: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	const maxMetrics = 64 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetrics+1))
 	if err != nil {
 		return m, fmt.Errorf("metrics: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(body))
+		msg := strings.TrimSpace(string(body[:min(len(body), 512)]))
 		if msg == "" {
 			msg = resp.Status
 		}
 		return m, fmt.Errorf("metrics: %s", msg)
+	}
+	if len(body) > maxMetrics {
+		return m, fmt.Errorf("metrics: response exceeds %d bytes", maxMetrics)
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
 		return m, fmt.Errorf("metrics: %w", err)
@@ -392,11 +421,13 @@ func DialExec(uds string) (*WSConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	ws, err := DialWS(conn, "/exec")
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
+	conn.SetDeadline(time.Time{})
 	return ws, nil
 }
 
@@ -453,9 +484,14 @@ func Run(uds string, args []string) (int, error) {
 			}
 			switch msg.Type {
 			case "exit":
-				return msg.Code, nil
+				if msg.Code == nil {
+					return 0, errors.New("agent: bad exit frame")
+				}
+				return *msg.Code, nil
 			case "error":
-				return 0, errors.New(msg.Text)
+				if msg.Text != "" {
+					os.Stdout.WriteString(msg.Text + "\r\n")
+				}
 			}
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 // WebSocket opcodes (RFC 6455, section 5.2).
@@ -140,7 +141,7 @@ func (c *WSConn) ReadMessage() (op byte, payload []byte, err error) {
 				_ = c.WriteMessage(opPong, data)
 			case opPong:
 			case opClose:
-				_ = c.WriteMessage(opClose, nil)
+				c.sendClose()
 				return 0, nil, io.EOF
 			default:
 				return 0, nil, fmt.Errorf("websocket: unknown control opcode %d", fop)
@@ -278,11 +279,12 @@ func (c *WSConn) WriteMessage(op byte, payload []byte) error {
 	return err
 }
 
-// Close sends a close frame best-effort and closes the underlying connection.
-func (c *WSConn) Close() error {
+func (c *WSConn) sendClose() {
+	// Bound both a blocked concurrent writer and the close-frame write itself
+	// so shutdown never hangs if the peer stops reading.
+	_ = c.conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
 	c.wmu.Lock()
-	already := c.closed
-	if !already {
+	if !c.closed {
 		c.closed = true
 		var frame [6]byte
 		frame[0] = 0x80 | opClose
@@ -294,5 +296,10 @@ func (c *WSConn) Close() error {
 		}
 	}
 	c.wmu.Unlock()
+}
+
+// Close sends a close frame best-effort and closes the underlying connection.
+func (c *WSConn) Close() error {
+	c.sendClose()
 	return c.conn.Close()
 }

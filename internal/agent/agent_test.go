@@ -113,7 +113,7 @@ func (l *vmmListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if line := readLine(c); line != "CONNECT 52" {
+		if line, err := readLine(c); err != nil || line != "CONNECT 52" {
 			c.Close()
 			continue
 		}
@@ -128,15 +128,19 @@ func (l *vmmListener) Close() error   { return l.ln.Close() }
 func (l *vmmListener) Addr() net.Addr { return l.ln.Addr() }
 
 // ReadMetrics speaks the VMM's CONNECT 52 protocol + GET /metrics, and
-// turns down what doesn't add up.
+// turns down what doesn't add up or exceeds 64 KiB.
 func TestReadMetrics(t *testing.T) {
 	good := `{"load":[0.5,0.25,0],"mem_total":4096,"mem_available":1024,"disks":{"root":{"size":100,"free":40}}}`
+	exact64K := good + strings.Repeat(" ", (64<<10)-len(good))
+	over64K := good + strings.Repeat(" ", (64<<10)-len(good)+1)
 	for _, tc := range []struct {
 		code    int
 		body    string
 		wantErr string
 	}{
 		{http.StatusOK, good, ""},
+		{http.StatusOK, exact64K, ""},
+		{http.StatusOK, over64K, "metrics: response exceeds 65536 bytes"},
 		{http.StatusInternalServerError, "loadavg: gone\n", "metrics: loadavg: gone"},
 		{http.StatusOK, `{"load":[-1,0,0]}`, "metrics: load -1"},
 		{http.StatusOK, `{"mem_total":1,"mem_available":2,"disks":{"root":{}}}`, "metrics: 2 bytes available of 1"},
@@ -155,25 +159,45 @@ func TestReadMetrics(t *testing.T) {
 		m, err := ReadMetrics(uds)
 		switch {
 		case tc.wantErr == "" && err != nil:
-			t.Errorf("%q: %v", tc.body, err)
+			t.Errorf("len=%d: %v", len(tc.body), err)
 		case tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr):
-			t.Errorf("%q: error %v, want %q", tc.body, err, tc.wantErr)
+			t.Errorf("len=%d: error %v, want %q", len(tc.body), err, tc.wantErr)
 		case tc.wantErr == "" && (m.MemAvailable != 1024 || m.Disks["root"].Free != 40 || m.Load[0] != 0.5):
-			t.Errorf("%q: got %+v", tc.body, m)
+			t.Errorf("len=%d: got %+v", len(tc.body), m)
 		}
 	}
 }
 
 // DialTCP returns the bare *net.UnixConn (so broker.go can pass its fd via
-// SCM_RIGHTS) with zero bytes lost even when the server speaks immediately.
+// SCM_RIGHTS) with zero bytes lost even when the server speaks immediately,
+// and rejects incomplete or mismatched upgrades.
 func TestDialTCPServerSpeaksFirst(t *testing.T) {
 	uds := startFakeVMM(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/dial" || r.Header.Get("Upgrade") != TCPUpgrade {
 			http.Error(w, "bad dial", http.StatusBadRequest)
 			return
 		}
-		if r.URL.Query().Get("addr") == "127.0.0.1:1" {
+		switch r.URL.Query().Get("addr") {
+		case "127.0.0.1:1":
 			http.Error(w, "connection refused", http.StatusBadGateway)
+			return
+		case "127.0.0.1:2":
+			// Incomplete headers (EOF before blank line).
+			conn, rw, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+TCPUpgrade+"\r\n")
+				rw.Flush()
+				conn.Close()
+			}
+			return
+		case "127.0.0.1:3":
+			// Wrong Upgrade token.
+			conn, rw, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: wrong\r\n\r\n")
+				rw.Flush()
+				conn.Close()
+			}
 			return
 		}
 		conn, rw, err := http.NewResponseController(w).Hijack()
@@ -200,6 +224,12 @@ func TestDialTCPServerSpeaksFirst(t *testing.T) {
 
 	if _, err := DialTCP(uds, netip.MustParseAddrPort("127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("refused dial: got %v, want connection refused", err)
+	}
+	if _, err := DialTCP(uds, netip.MustParseAddrPort("127.0.0.1:2")); err == nil || !strings.Contains(err.Error(), "incomplete response headers") {
+		t.Fatalf("truncated 101: got %v, want incomplete response headers", err)
+	}
+	if _, err := DialTCP(uds, netip.MustParseAddrPort("127.0.0.1:3")); err == nil || !strings.Contains(err.Error(), "unexpected upgrade") {
+		t.Fatalf("wrong upgrade: got %v, want unexpected upgrade", err)
 	}
 }
 
@@ -283,5 +313,45 @@ func TestWebSocketOversizedFrameRejected(t *testing.T) {
 	ws := &WSConn{conn: b, r: bufio.NewReader(b)}
 	if _, _, err := ws.ReadMessage(); err == nil || !strings.Contains(err.Error(), "bytes") {
 		t.Fatalf("got %v, want oversized frame error", err)
+	}
+}
+
+// Close reply marks the connection closed so subsequent writes are rejected
+// and deferred Close does not send a second Close frame; Close also returns
+// promptly even if a concurrent writer is blocked on a stalled peer.
+func TestWebSocketCloseBehavior(t *testing.T) {
+	// 1. Receiving a Close frame marks closed and rejects further writes.
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	ws := &WSConn{conn: b, r: bufio.NewReader(b)}
+	go func() {
+		a.Write([]byte{0x80 | opClose, 0})
+		// Drain the single close reply.
+		var reply [2]byte
+		io.ReadFull(a, reply[:])
+	}()
+	if _, _, err := ws.ReadMessage(); err != io.EOF {
+		t.Fatalf("ReadMessage after peer close: got %v, want io.EOF", err)
+	}
+	if err := ws.WriteMessage(OpBinary, []byte("late")); err != net.ErrClosed {
+		t.Fatalf("WriteMessage after close reply: got %v, want net.ErrClosed", err)
+	}
+	ws.Close()
+
+	// 2. Close does not deadlock when a writer is blocked on an unread pipe.
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	stalled := &WSConn{conn: c1, r: bufio.NewReader(c1), client: true}
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- stalled.WriteMessage(OpBinary, []byte("blocked"))
+	}()
+	if err := stalled.Close(); err != nil {
+		t.Fatalf("Close on blocked writer: %v", err)
+	}
+	if err := <-writeDone; err == nil {
+		t.Fatal("blocked writer unexpectedly succeeded")
 	}
 }
