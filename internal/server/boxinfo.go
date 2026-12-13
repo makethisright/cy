@@ -112,16 +112,27 @@ func (s *Server) syncBoxFile(name string, f boxFile) {
 	key := name + ":" + f.path
 	s.stateMu.Lock()
 	last := s.files[name][f.path]
-	same := last.data == f.data && time.Since(last.at) < boxFileRefresh
+	same := last.ok && last.data == f.data && time.Since(last.at) < boxFileRefresh
 	s.stateMu.Unlock()
 	if same {
 		return
 	}
 	if err := s.writeBoxFile(name, f); err != nil {
-		// Booting boxes fail for a while; say so once per error.
+		// Booting boxes fail for a while; say so once per error. Record the
+		// attempted path (ok=false) so a later removal still sends DELETE in
+		// case the guest committed the write after our timeout.
 		s.stateMu.Lock()
 		if s.fileErrs == nil {
 			s.fileErrs = map[string]string{}
+		}
+		if s.files == nil {
+			s.files = map[string]map[string]boxFileWrite{}
+		}
+		if s.files[name] == nil {
+			s.files[name] = map[string]boxFileWrite{}
+		}
+		if _, exists := s.files[name][f.path]; !exists {
+			s.files[name][f.path] = boxFileWrite{}
 		}
 		prev := s.fileErrs[key]
 		s.fileErrs[key] = err.Error()
@@ -131,7 +142,7 @@ func (s *Server) syncBoxFile(name string, f boxFile) {
 		}
 		return
 	}
-	if last.data != f.data {
+	if !last.ok || last.data != f.data {
 		slog.Info("wrote box file", "box", name, "file", f.path)
 	}
 	s.stateMu.Lock()
@@ -142,7 +153,7 @@ func (s *Server) syncBoxFile(name string, f boxFile) {
 	if s.files[name] == nil {
 		s.files[name] = map[string]boxFileWrite{}
 	}
-	s.files[name][f.path] = boxFileWrite{f.data, time.Now()}
+	s.files[name][f.path] = boxFileWrite{f.data, time.Now(), true}
 	s.stateMu.Unlock()
 }
 
@@ -171,9 +182,11 @@ func (s *Server) dropBoxFiles(name string, keep []boxFile) {
 }
 
 // boxFileWrite is what SyncBoxFiles last wrote to a file in a box, and when.
+// ok is false when a write attempt was unacknowledged (e.g. timed out).
 type boxFileWrite struct {
 	data string
 	at   time.Time
+	ok   bool
 }
 
 // boxInfo is what box name learns about itself, with r its route.

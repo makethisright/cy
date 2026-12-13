@@ -280,6 +280,7 @@ func TestInstallAgentUnit(t *testing.T) {
 	}
 	text := string(got)
 	for _, want := range []string{
+		"Type=notify",
 		"ExecStart=/run/cyac/init agent --takeover",
 		"Restart=always",
 		"DefaultDependencies=no",
@@ -301,6 +302,23 @@ func TestInstallAgentUnit(t *testing.T) {
 		if err != nil || dst != "../cyac-agent.service" {
 			t.Errorf("%s -> %q, %v; want ../cyac-agent.service", link, dst, err)
 		}
+	}
+}
+
+func TestSDNotifyReady(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "notify.sock")
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	sdNotifyReady(sock)
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	if err != nil || string(buf[:n]) != "READY=1" {
+		t.Fatalf("notify got %q, %v; want READY=1", buf[:n], err)
 	}
 }
 
@@ -373,8 +391,12 @@ func TestBootstrapTakeover(t *testing.T) {
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	otherDone := make(chan error, 1)
-	go func() { otherDone <- other.Wait() }()
+	otherDone := make(chan struct{})
+	var otherErr error
+	go func() {
+		otherErr = other.Wait()
+		close(otherDone)
+	}()
 	defer func() {
 		_ = other.Process.Kill()
 		<-otherDone
@@ -384,8 +406,8 @@ func TestBootstrapTakeover(t *testing.T) {
 	}
 	signalBootstrap(pidPath)
 	select {
-	case err := <-otherDone:
-		t.Fatalf("signalBootstrap terminated unrelated process: %v", err)
+	case <-otherDone:
+		t.Fatalf("signalBootstrap terminated unrelated process: %v", otherErr)
 	case <-time.After(100 * time.Millisecond):
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -45,7 +46,24 @@ func serveAgent(takeover bool) error {
 	if err != nil {
 		return err
 	}
+	sdNotifyReady(os.Getenv("NOTIFY_SOCKET"))
 	return serveHTTPWithSignals(ln, lock, newAgentHandler("/proc", configPath, defaultPowerOff))
+}
+
+func sdNotifyReady(sock string) {
+	if sock == "" {
+		return
+	}
+	// Abstract sockets are written with a leading '@' in NOTIFY_SOCKET.
+	if strings.HasPrefix(sock, "@") {
+		sock = "\x00" + sock[1:]
+	}
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: sock, Net: "unixgram"})
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	_, _ = c.Write([]byte("READY=1"))
 }
 
 func defaultPowerOff() error {
@@ -324,11 +342,15 @@ func handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	filesMu.Lock()
 	if r.Context().Err() != nil {
+		filesMu.Unlock()
 		os.Remove(tmpName)
 		return
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	err = os.Rename(tmpName, path)
+	filesMu.Unlock()
+	if err != nil {
 		os.Remove(tmpName)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -336,13 +358,18 @@ func handleWriteFile(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+var filesMu sync.Mutex
+
 func handleRemoveFile(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	if !validFilePath(path) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	filesMu.Lock()
+	err := os.Remove(path)
+	filesMu.Unlock()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

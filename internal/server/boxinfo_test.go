@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,10 +61,11 @@ func TestWriteFile(t *testing.T) {
 
 type fakeFileSyncRuntime struct {
 	driver.Runtime
-	mu      sync.Mutex
-	files   map[string][]byte
-	modes   map[string][2]os.FileMode
-	removed []string
+	mu       sync.Mutex
+	files    map[string][]byte
+	modes    map[string][2]os.FileMode
+	removed  []string
+	writeErr error
 }
 
 func (*fakeFileSyncRuntime) Name() string                 { return "fake-vm" }
@@ -80,7 +82,7 @@ func (r *fakeFileSyncRuntime) WriteFile(_ *driver.Machine, path string, mode, di
 	}
 	r.files[path] = append([]byte(nil), data...)
 	r.modes[path] = [2]os.FileMode{mode, dirMode}
-	return nil
+	return r.writeErr
 }
 func (r *fakeFileSyncRuntime) RemoveFile(_ *driver.Machine, path string) error {
 	r.mu.Lock()
@@ -116,6 +118,27 @@ func TestSyncBoxFilesUsesFileSyncer(t *testing.T) {
 	}
 	s.setState(conf.KindBox, "a", api.State{Phase: api.Running, Runtime: "fake-vm"}, true)
 
+	// Simulate an unacknowledged first write (guest committed, host timed out):
+	// removing the credential must still send RemoveFile to reconcile it.
+	rt.writeErr = errors.New("timeout")
+	s.SyncBoxFiles()
+	rt.writeErr = nil
+	if err := s.Credentials.Remove(credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}, "api-key"); err != nil {
+		t.Fatal(err)
+	}
+	s.SyncBoxFiles()
+	if _, ok := rt.files["/run/cyac/credentials/api-key"]; ok {
+		t.Fatal("unacknowledged credential file was not removed")
+	}
+	if !reflect.DeepEqual(rt.removed, []string{"/run/cyac/credentials/api-key"}) {
+		t.Errorf("removed after unacknowledged write = %v", rt.removed)
+	}
+
+	// Normal write and subsequent removal.
+	rt.removed = nil
+	if err := s.Credentials.Set(credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}, "api-key", []byte("secret-value")); err != nil {
+		t.Fatal(err)
+	}
 	s.SyncBoxFiles()
 
 	if got := string(rt.files["/run/cyac/credentials/api-key"]); got != "secret-value" {

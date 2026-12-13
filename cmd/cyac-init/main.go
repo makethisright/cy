@@ -40,6 +40,7 @@ IgnoreOnIsolate=yes
 StartLimitIntervalSec=0
 
 [Service]
+Type=notify
 ExecStart=/run/cyac/init agent --takeover
 Restart=always
 RestartSec=1
@@ -222,11 +223,27 @@ func startBootstrapAgent() error {
 }
 
 func writePIDFile(pidPath string, pid int) error {
-	if err := os.MkdirAll(filepath.Dir(pidPath), 0o755); err != nil {
+	dir := filepath.Dir(pidPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := pidPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+	f, err := os.CreateTemp(dir, ".pid-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.WriteString(strconv.Itoa(pid) + "\n"); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(0o644); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, pidPath); err != nil {
