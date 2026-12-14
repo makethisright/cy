@@ -41,7 +41,10 @@ type Runtime struct {
 	Init   string // static cyac-init binary
 }
 
-var _ driver.Runtime = Runtime{}
+var (
+	_ driver.Runtime    = Runtime{}
+	_ driver.FileSyncer = Runtime{}
+)
 
 func (Runtime) LinkKind() driver.LinkKind        { return driver.Tap }
 func socket(m *driver.Machine) string            { return filepath.Join(m.RunDir, "ch.sock") }
@@ -174,6 +177,16 @@ func (Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
 // Metrics come from the agent in the VM (see agent.ReadMetrics).
 func (Runtime) Metrics(m *driver.Machine) (cyacapi.Metrics, error) {
 	return agent.ReadMetrics(vsock(m))
+}
+
+// WriteFile writes a file inside the VM through the guest agent.
+func (Runtime) WriteFile(m *driver.Machine, path string, mode, dirMode os.FileMode, data []byte) error {
+	return agent.WriteFile(vsock(m), path, mode, dirMode, data)
+}
+
+// RemoveFile removes a file inside the VM through the guest agent.
+func (Runtime) RemoveFile(m *driver.Machine, path string) error {
+	return agent.RemoveFile(vsock(m), path)
 }
 
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {

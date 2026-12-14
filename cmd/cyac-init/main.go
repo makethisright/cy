@@ -36,7 +36,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		fatal(serveAgent())
 	}
-	// The unit's `cyac run` runs this through the agent to stop a VM.
+	// Manual / legacy poweroff helper; the host normally calls POST /poweroff.
 	if len(os.Args) > 1 && os.Args[1] == "poweroff" {
 		fatal(syscall.Kill(1, agent.PowerOffSignal))
 	}
@@ -62,7 +62,7 @@ func main() {
 		powerOff(vm, err.Error())
 	}
 	if vm {
-		// Without the agent the box still boots; only exec is missing.
+		// Without the agent the box still boots; only host control is missing.
 		if err := startAgent(); err != nil {
 			logf("agent: %v", err)
 		}

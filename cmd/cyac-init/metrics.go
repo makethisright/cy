@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -14,18 +13,6 @@ import (
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
 )
-
-// metrics answers one request for what measure finds (see
-// agent.MetricsPort), and hangs up.
-func metrics(conn io.ReadWriteCloser) {
-	defer conn.Close()
-	m, err := measure("/proc", configPath)
-	if err != nil {
-		fmt.Fprintf(conn, "ERR %v\n", err)
-		return
-	}
-	json.NewEncoder(conn).Encode(m)
-}
 
 // measure reads the load and memory from the procfs at proc, and how
 // full the root disk and the data disk are. The data disk is mounted
