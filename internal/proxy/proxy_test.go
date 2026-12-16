@@ -380,7 +380,7 @@ func TestBroker(t *testing.T) {
 		return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
 	})
 
-	s := &Server{Domain: "boxes.example.com", Broker: sock}
+	s := &Server{Domain: "boxes.example.com", Backend: &UnixBroker{Socket: sock}}
 	// Unknown to it yet: the miss makes it ask.
 	r := httptest.NewRequest("GET", "https://web.a.boxes.example.com/", nil)
 	r.Header.Set("Authorization", "Bearer tok")
@@ -433,7 +433,7 @@ func TestBrokerLongRequest(t *testing.T) {
 // Hosts the daemon hasn't confirmed for a while aren't served, even if
 // it can't be reached to say otherwise.
 func TestStaleHosts(t *testing.T) {
-	s := &Server{Domain: "boxes.example.com", Broker: filepath.Join(t.TempDir(), "gone.sock"),
+	s := &Server{Domain: "boxes.example.com", Backend: &UnixBroker{Socket: filepath.Join(t.TempDir(), "gone.sock")},
 		hosts: map[string]HostRecord{"web.a.boxes.example.com": {Port: 80}}, fresh: time.Now()}
 	if _, ok := s.lookup("web.a.boxes.example.com"); !ok {
 		t.Fatal("fresh host not served")

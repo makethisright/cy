@@ -361,7 +361,7 @@ func serveProxy(o proxyOptions) error {
 	}
 	setupLog()
 
-	px := &proxy.Server{Domain: o.Domain, Broker: o.Broker}
+	px := &proxy.Server{Domain: o.Domain, Backend: &proxy.UnixBroker{Socket: o.Broker}}
 	if err := px.Refresh(); err != nil {
 		slog.Warn("no routes from the daemon yet", "err", err)
 	}

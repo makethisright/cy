@@ -203,12 +203,19 @@ func (t *Table) state() (State, error) {
 // outlive a daemon that stopped answering.
 const staleAfter = 15 * time.Second
 
+// Backend supplies the proxy with exposed hosts, live token grants, and
+// connections to exposed ports.
+type Backend interface {
+	State(ctx context.Context) (State, error)
+	Dial(ctx context.Context, host string, port uint16) (net.Conn, error)
+}
+
 // Server is the proxy. It runs as its own unprivileged user, on no box's
-// network: the daemon tells it the exposed hosts and hands it
-// connections to them (see ServeBroker).
+// network: Backend tells it the exposed hosts and hands it connections to
+// them.
 type Server struct {
-	Domain string // the root domain
-	Broker string // the daemon's broker socket
+	Domain  string  // the root domain
+	Backend Backend // supplies routes, grants, and box connections
 
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
@@ -227,7 +234,7 @@ type Server struct {
 	dial func(ctx context.Context, host string, port uint16) (net.Conn, error)
 }
 
-// Refresh fetches the exposed hosts from the daemon.
+// Refresh fetches the exposed hosts from the backend.
 func (s *Server) Refresh() error {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
@@ -235,8 +242,11 @@ func (s *Server) Refresh() error {
 }
 
 func (s *Server) refresh() error {
+	if s.Backend == nil {
+		return nil
+	}
 	s.tried = time.Now()
-	st, err := fetchState(s.Broker)
+	st, err := s.Backend.State(context.Background())
 	if err != nil {
 		return err
 	}
@@ -337,11 +347,11 @@ func (s *Server) cached(find func(), ok *bool) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		*ok = false
-		if s.Broker == "" || time.Since(s.fresh) <= staleAfter {
+		if s.Backend == nil || time.Since(s.fresh) <= staleAfter {
 			find()
 		}
 	}
-	if try(); *ok || s.Broker == "" {
+	if try(); *ok || s.Backend == nil {
 		return
 	}
 	s.refreshMu.Lock()
@@ -362,9 +372,7 @@ func (s *Server) boxTransport() *http.Transport {
 	s.once.Do(func() {
 		dial := s.dial
 		if dial == nil {
-			dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-				return dialBroker(ctx, s.Broker, host, port)
-			}
+			dial = s.Backend.Dial
 		}
 		s.transport = &http.Transport{
 			Proxy: nil, // never an outbound proxy from the environment
