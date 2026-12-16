@@ -84,8 +84,9 @@ const (
 )
 
 type Route struct {
-	Hosts  map[string]int `json:"hosts"`            // host → port in the box
-	Public []string       `json:"public,omitempty"` // hosts that take no token
+	Hosts     map[string]int    `json:"hosts"`               // host → port in the box
+	Public    []string          `json:"public,omitempty"`    // hosts that take no token
+	Endpoints map[string]string `json:"endpoints,omitempty"` // host → endpoint name
 }
 
 // Metrics is what a running VM's agent last measured in it. The
@@ -123,11 +124,14 @@ type BoxInfo struct {
 }
 
 // BoxPort is one exposed named port: the port in the box, and where the
-// proxy serves it.
+// proxy serves it. When served by multiple active endpoints, Hosts and
+// URLs list all of them while Host and URL hold the primary one.
 type BoxPort struct {
-	Port int    `json:"port"`
-	Host string `json:"host"`
-	URL  string `json:"url"`
+	Port  int      `json:"port"`
+	Host  string   `json:"host"`
+	URL   string   `json:"url"`
+	Hosts []string `json:"hosts,omitempty"`
+	URLs  []string `json:"urls,omitempty"`
 }
 
 // Expose adds ports to the box's route, or changes them; the route's
@@ -138,9 +142,13 @@ type BoxPort struct {
 //
 // Public makes every port in Ports take no token at all: anyone may use
 // them. Without it, they take a token again.
+// Edges names endpoints to expose the ports on (empty: ["local"]). Only
+// replaces a port's edge list instead of adding to it.
 type Expose struct {
 	Ports  map[string]int `json:"ports"`
 	Public bool           `json:"public,omitempty"`
+	Edges  []string       `json:"edges,omitempty"`
+	Only   bool           `json:"only,omitempty"`
 }
 
 // Exposed answers Expose.
@@ -149,11 +157,12 @@ type Exposed struct {
 }
 
 // Host is one exposed host: the port in the box, how many live tokens
-// open it, and whether it takes none.
+// open it, whether it takes none, and which endpoint serves it.
 type Host struct {
-	Port   int  `json:"port"`
-	Tokens int  `json:"tokens"`
-	Public bool `json:"public,omitempty"`
+	Port     int    `json:"port"`
+	Tokens   int    `json:"tokens"`
+	Public   bool   `json:"public,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 // Token opens exposed hosts: every one of a tenant's boxes, or one box
@@ -163,6 +172,7 @@ type Token struct {
 	Tenant  string    `json:"tenant"`
 	Box     string    `json:"box,omitempty"`
 	Port    string    `json:"port,omitempty"`
+	Edges   []string  `json:"edges,omitempty"`
 	Secret  string    `json:"secret"`
 	Note    string    `json:"note,omitempty"`
 	Created time.Time `json:"created"`
@@ -179,6 +189,7 @@ type NewToken struct {
 	Tenant  string    `json:"tenant,omitempty"`
 	Box     string    `json:"box,omitempty"`
 	Port    string    `json:"port,omitempty"`
+	Edges   []string  `json:"edges,omitempty"`
 	Note    string    `json:"note,omitempty"`
 	Expires time.Time `json:"expires,omitzero"` // zero: never
 }
@@ -262,4 +273,22 @@ type SetCredential struct {
 	Tenant string `json:"tenant,omitempty"`
 	Box    string `json:"box,omitempty"`
 	Data   []byte `json:"data"`
+}
+
+// EndpointStatus describes a registered proxy endpoint (local or remote edge).
+type EndpointStatus struct {
+	Name     string            `json:"name"`
+	Domain   string            `json:"domain,omitempty"`
+	Active   bool              `json:"active"`
+	Hosts    map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
+	Sessions int               `json:"sessions,omitempty"`
+	RTT      time.Duration     `json:"rtt,omitempty"`
+}
+
+// EdgeAttach attaches or updates a remote edge endpoint on the daemon.
+type EdgeAttach struct {
+	Domain   string            `json:"domain"`
+	Hosts    map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
+	Sessions int               `json:"sessions,omitempty"`
+	RTT      time.Duration     `json:"rtt,omitempty"`
 }

@@ -43,21 +43,38 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 // root, and on to its host if it opens just one.
 func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Token {
 	v := api.Token{
-		ID: t.ID, Tenant: t.Tenant, Box: t.Box, Port: t.Port, Secret: t.Secret, Note: t.Note,
+		ID: t.ID, Tenant: t.Tenant, Box: t.Box, Port: t.Port, Edges: t.Edges, Secret: t.Secret, Note: t.Note,
 		Created: t.Created, Expires: t.Expires, Hosts: []string{},
 	}
-	for _, box := range slices.Sorted(maps.Keys(routes)) {
-		for _, n := range slices.Sorted(maps.Keys(routes[box].Ports)) {
-			if t.Covers(conf.TenantOf(box), box, n) {
-				v.Hosts = append(v.Hosts, "https://"+proxy.Host(n, box, s.Domain))
+	var loginDomain string
+	for _, ep := range s.Endpoints().Active() {
+		if !t.ForEdge(ep.Name()) {
+			continue
+		}
+		if loginDomain == "" {
+			loginDomain = ep.Domain()
+		}
+		for _, box := range slices.Sorted(maps.Keys(routes)) {
+			r := routes[box]
+			for _, n := range slices.Sorted(maps.Keys(r.Ports)) {
+				if r.OnEdge(n, ep.Name()) && t.Covers(conf.TenantOf(box), box, n) {
+					if h, ok := ep.HostFor(box, n); ok {
+						v.Hosts = append(v.Hosts, "https://"+h)
+					}
+				}
 			}
 		}
 	}
-	to := ""
-	if len(v.Hosts) == 1 {
-		to = strings.TrimPrefix(v.Hosts[0], "https://")
+	if loginDomain != "" {
+		to := ""
+		if len(v.Hosts) == 1 {
+			h := strings.TrimPrefix(v.Hosts[0], "https://")
+			if strings.HasSuffix(h, "."+loginDomain) {
+				to = h
+			}
+		}
+		v.Login = proxy.LoginURL(loginDomain, t.Secret, to)
 	}
-	v.Login = proxy.LoginURL(s.Domain, t.Secret, to)
 	return v
 }
 
@@ -93,7 +110,12 @@ func (s *Server) newToken(req api.NewToken) (token.Token, error) {
 	if err != nil {
 		return token.Token{}, err
 	}
-	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port}
+	for _, e := range req.Edges {
+		if !conf.ValidName(e) {
+			return token.Token{}, fmt.Errorf("invalid edge name %q", e)
+		}
+	}
+	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges)}
 	switch {
 	case sc.Port != "" && sc.Box == "":
 		return token.Token{}, errors.New("a port needs its box")

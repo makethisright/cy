@@ -87,3 +87,76 @@ func TestStore(t *testing.T) {
 		t.Errorf("after expire and delete: %+v", ts)
 	}
 }
+
+func TestEdges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	local, err := s.Create(Scope{Tenant: "default", Box: "b"}, "local", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge, err := s.Create(Scope{Tenant: "default", Box: "b", Edges: []string{"edge"}}, "edge", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := s.Create(Scope{Tenant: "default", Box: "b", Edges: []string{"local", "edge", "edge"}}, "both", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !local.ForEdge("local") || local.ForEdge("edge") {
+		t.Errorf("local token edges: %+v", local.Edges)
+	}
+	if edge.ForEdge("local") || !edge.ForEdge("edge") {
+		t.Errorf("edge token edges: %+v", edge.Edges)
+	}
+	if !both.ForEdge("local") || !both.ForEdge("edge") {
+		t.Errorf("both token edges: %+v", both.Edges)
+	}
+
+	ts, err := s.List()
+	if err != nil || len(ts) != 3 {
+		t.Fatalf("list: %+v %v", ts, err)
+	}
+	if len(ts[0].Edges) != 0 || len(ts[1].Edges) != 1 || ts[1].Edges[0] != "edge" || len(ts[2].Edges) != 2 {
+		t.Errorf("persisted edges: %+v %+v %+v", ts[0].Edges, ts[1].Edges, ts[2].Edges)
+	}
+}
+
+func TestMigrateEdges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	// Simulate a pre-edges schema, then open with Open to verify migration.
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE tokens; CREATE TABLE tokens (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		tenant TEXT NOT NULL,
+		box TEXT NOT NULL DEFAULT '',
+		port TEXT NOT NULL DEFAULT '',
+		secret TEXT NOT NULL UNIQUE,
+		format TEXT NOT NULL,
+		note TEXT NOT NULL DEFAULT '',
+		created INTEGER NOT NULL,
+		expires INTEGER
+	); INSERT INTO tokens (tenant, box, port, secret, format, note, created) VALUES ('default', 'b', '', 'sec', 'plain', '', 100);`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen migrated db: %v", err)
+	}
+	defer s.Close()
+	ts, err := s.List()
+	if err != nil || len(ts) != 1 || !ts[0].ForEdge("local") || ts[0].ForEdge("edge") {
+		t.Fatalf("migrated list: %+v %v", ts, err)
+	}
+}

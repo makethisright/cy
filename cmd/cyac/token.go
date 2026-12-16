@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/proxy"
 )
 
 // defaultExpiry is how long a new token works unless --expires says.
@@ -53,6 +54,7 @@ func tokenCmd() *cobra.Command {
 	}
 
 	var expires, note, tenant string
+	var onEdge bool
 	create := &cobra.Command{
 		Use:   "create (--tenant <tenant> | <box> [<pname>])",
 		Short: "Make a token for every box of a tenant, a box, or one named port of it",
@@ -67,6 +69,9 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
 			req := api.NewToken{Tenant: tenant, Note: note}
+			if onEdge {
+				req.Edges = []string{proxy.RemoteEdge}
+			}
 			if len(args) > 0 {
 				req.Box = boxName(args[0])
 			}
@@ -88,6 +93,7 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 	create.Flags().StringVar(&expires, "expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
 	create.Flags().StringVar(&note, "note", "", "what it's for, shown by ls")
 	create.Flags().StringVar(&tenant, "tenant", "", "open every box of this tenant")
+	create.Flags().BoolVar(&onEdge, "edge", false, "scope this token to the remote edge instead of the local proxy")
 	create.RegisterFlagCompletionFunc("tenant", completeTenant)
 	create.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
 
@@ -193,11 +199,17 @@ func printToken(t api.Token) {
 		exp = "expires " + t.Expires.Local().Format("2006-01-02 15:04") + " (" + until(t.Expires) + ")"
 	}
 	fmt.Printf("#%d  %s  %s", t.ID, scope, exp)
+	if len(t.Edges) > 0 {
+		fmt.Printf("  [%s]", strings.Join(t.Edges, ","))
+	}
 	if t.Note != "" {
 		fmt.Printf("  %q", t.Note)
 	}
 	fmt.Println()
-	fmt.Printf("  token: %s\n  login: %s\n", t.Secret, t.Login)
+	fmt.Printf("  token: %s\n", t.Secret)
+	if t.Login != "" {
+		fmt.Printf("  login: %s\n", t.Login)
+	}
 	for _, h := range t.Hosts {
 		fmt.Printf("  opens: %s\n", h)
 	}

@@ -114,6 +114,8 @@ to boxes on the broker socket.`,
 	f.StringVar(&d.Group, "group", "", "let this group use the API socket, like the docker group (root only if empty)")
 	f.StringVar(&d.ProxyGroup, "proxy-group", "", "let this group, the proxy's, use the broker socket (root only if empty)")
 	f.StringVar(&d.Broker, "broker", proxy.DefaultBroker, "the broker socket")
+	f.StringVar(&d.EdgeGroup, "edge-group", "", "let this group, the edge connector's, use the edge broker socket (root only if empty)")
+	f.StringVar(&d.EdgeBroker, "edge-broker", proxy.DefaultEdgeBroker, "the edge broker socket (empty to disable)")
 
 	var p proxyOptions
 	proxyCmd := &cobra.Command{
@@ -250,6 +252,8 @@ type daemonOptions struct {
 	Group      string // of the API socket
 	ProxyGroup string // of the broker socket
 	Broker     string
+	EdgeGroup  string // of the edge broker socket
+	EdgeBroker string
 }
 
 // daemon owns the state directory: it serves the API on the unix socket,
@@ -279,14 +283,21 @@ func daemon(socket string, o daemonOptions) error {
 	if err != nil {
 		return err
 	}
-	table := &proxy.Table{Conf: confDir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain}
-	if err := table.Reload(); err != nil {
+	table := &proxy.Table{Conf: confDir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain, Edge: proxy.LocalEdge}
+	edgeTable := &proxy.Table{Conf: confDir, Leases: table.Leases, Routes: routes, Tokens: tokens, Edge: proxy.RemoteEdge}
+	reloadTables := func() error {
+		if err := table.Reload(); err != nil {
+			return err
+		}
+		return edgeTable.Reload()
+	}
+	if err := reloadTables(); err != nil {
 		return err
 	}
 	// Boxes come and go with their units and their files; pick that up.
 	go func() {
 		for range time.Tick(5 * time.Second) {
-			if err := table.Reload(); err != nil {
+			if err := reloadTables(); err != nil {
 				slog.Error("routes reload", "err", err)
 			}
 		}
@@ -298,8 +309,11 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	srv := &server.Server{
-		Conf: confDir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: table.Reload, Tokens: tokens, Run: rn,
+		Conf: confDir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
 		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
+	}
+	edgeTable.HostFunc = func(box, port string) (string, bool) {
+		return srv.EndpointHost(proxy.RemoteEdge, box, port)
 	}
 	// Boxes get their files once they run, and again when they change.
 	go func() {
@@ -323,16 +337,27 @@ func daemon(socket string, o daemonOptions) error {
 		}
 	}()
 
+	dialBox := func(t proxy.Target) (net.Conn, error) {
+		return rn.Dial(t.Box, t.Addr)
+	}
 	bl, err := listenUnix(o.Broker, o.ProxyGroup)
 	if err != nil {
 		return err
 	}
 	slog.Info("proxy broker listening", "socket", o.Broker)
 	go func() {
-		log.Fatal(proxy.ServeBroker(bl.(*net.UnixListener), table, func(t proxy.Target) (net.Conn, error) {
-			return rn.Dial(t.Box, t.Addr)
-		}))
+		log.Fatal(proxy.ServeBroker(bl.(*net.UnixListener), table, dialBox))
 	}()
+	if o.EdgeBroker != "" {
+		ebl, err := listenUnix(o.EdgeBroker, o.EdgeGroup)
+		if err != nil {
+			return err
+		}
+		slog.Info("edge broker listening", "socket", o.EdgeBroker)
+		go func() {
+			log.Fatal(proxy.ServeBroker(ebl.(*net.UnixListener), edgeTable, dialBox))
+		}()
+	}
 
 	// Boxes are their units' business; they outlive the daemon.
 	sigs := make(chan os.Signal, 1)

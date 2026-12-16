@@ -14,18 +14,60 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+// DefaultEdge is the local proxy endpoint name.
+const DefaultEdge = "local"
+
 // Scope is what a token opens: every exposed port of the tenant's boxes,
 // or of one box (Box), or one named port of it (Box and Port).
+// Edges restricts which endpoints accept the token; empty means ["local"].
 type Scope struct {
-	Tenant string `json:"tenant"`
-	Box    string `json:"box,omitempty"`
-	Port   string `json:"port,omitempty"`
+	Tenant string   `json:"tenant"`
+	Box    string   `json:"box,omitempty"`
+	Port   string   `json:"port,omitempty"`
+	Edges  []string `json:"edges,omitempty"`
+}
+
+// EffectiveEdges returns the endpoints s covers, defaulting to ["local"].
+func (s Scope) EffectiveEdges() []string {
+	if len(s.Edges) == 0 {
+		return []string{DefaultEdge}
+	}
+	return s.Edges
+}
+
+// ForEdge reports whether s is valid on edge.
+func (s Scope) ForEdge(edge string) bool {
+	if edge == "" {
+		edge = DefaultEdge
+	}
+	return slices.Contains(s.EffectiveEdges(), edge)
+}
+
+// NormalizeEdges returns a sorted, deduplicated edge list, or nil when
+// it is empty or contains only DefaultEdge.
+func NormalizeEdges(edges []string) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(edges))
+	for _, e := range edges {
+		if e != "" {
+			out = append(out, e)
+		}
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) == 0 || (len(out) == 1 && out[0] == DefaultEdge) {
+		return nil
+	}
+	return out
 }
 
 // Covers reports whether s opens named port port of box, in tenant. Box is
@@ -89,6 +131,7 @@ const schema = `CREATE TABLE IF NOT EXISTS tokens (
 	tenant  TEXT NOT NULL,
 	box     TEXT NOT NULL DEFAULT '',
 	port    TEXT NOT NULL DEFAULT '',
+	edges   TEXT NOT NULL DEFAULT '',
 	secret  TEXT NOT NULL UNIQUE,
 	format  TEXT NOT NULL,     -- how secret is stored: 'plain'
 	note    TEXT NOT NULL DEFAULT '',
@@ -111,7 +154,36 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := migrateEdges(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return &Store{db}, nil
+}
+
+func migrateEdges(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(tokens)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "edges" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE tokens ADD COLUMN edges TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -127,14 +199,15 @@ func (s *Store) Add(t Token) (Token, error) {
 	if t.Tenant == "" || t.Box == "" && t.Port != "" || t.Secret == "" {
 		return t, fmt.Errorf("bad token for %+v", t.Scope)
 	}
+	t.Edges = NormalizeEdges(t.Edges)
 	t.Format = Plain
 	if t.Created.IsZero() {
 		t.Created = time.Now()
 	}
 	t.Created = t.Created.Truncate(time.Second)
 	t.Expires = t.Expires.Truncate(time.Second)
-	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, secret, format, note, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Tenant, t.Box, t.Port, t.Secret, t.Format, t.Note, t.Created.Unix(), unix(t.Expires))
+	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, edges, secret, format, note, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Tenant, t.Box, t.Port, strings.Join(t.Edges, ","), t.Secret, t.Format, t.Note, t.Created.Unix(), unix(t.Expires))
 	if err != nil {
 		return t, err
 	}
@@ -144,7 +217,7 @@ func (s *Store) Add(t Token) (Token, error) {
 
 // List returns every token, expired ones too, oldest first.
 func (s *Store) List() ([]Token, error) {
-	rows, err := s.db.Query(`SELECT id, tenant, box, port, secret, format, note, created, expires FROM tokens ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, tenant, box, port, edges, secret, format, note, created, expires FROM tokens ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -152,10 +225,14 @@ func (s *Store) List() ([]Token, error) {
 	var ts []Token
 	for rows.Next() {
 		var t Token
+		var edges string
 		var created int64
 		var expires sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &t.Secret, &t.Format, &t.Note, &created, &expires); err != nil {
+		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &edges, &t.Secret, &t.Format, &t.Note, &created, &expires); err != nil {
 			return nil, err
+		}
+		if edges != "" {
+			t.Edges = NormalizeEdges(strings.Split(edges, ","))
 		}
 		t.Created = time.Unix(created, 0)
 		if expires.Valid {

@@ -67,6 +67,9 @@ type Server struct {
 	// files is what SyncBoxFiles last wrote into each running box, by
 	// name and path; a box that starts or stops loses its entry.
 	files map[string]map[string]boxFileWrite
+
+	endpointMu sync.Mutex
+	endpoints  *EndpointRegistry
 }
 
 func (s *Server) Handler() http.Handler {
@@ -91,6 +94,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tokens", s.createToken)
 	mux.HandleFunc("POST /v1/tokens/{id}/expire", s.expireToken)
 	mux.HandleFunc("DELETE /v1/tokens/{id}", s.deleteToken)
+	mux.HandleFunc("GET /v1/endpoints", s.listEndpoints)
+	mux.HandleFunc("PUT /v1/endpoints/{name}", s.attachEndpoint)
+	mux.HandleFunc("DELETE /v1/endpoints/{name}", s.detachEndpoint)
 	return logRequests(mux)
 }
 
@@ -177,10 +183,29 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 			v.IP = b.Address.String()
 		}
 		if rt, ok := routes[name]; ok {
-			v.Route = &api.Route{Hosts: proxy.Hosts(name, s.Domain, rt)}
-			for _, n := range slices.Sorted(maps.Keys(rt.Public)) {
-				v.Route.Public = append(v.Route.Public, proxy.Host(n, name, s.Domain))
+			ar := &api.Route{Hosts: map[string]int{}}
+			for _, ep := range s.Endpoints().Active() {
+				for _, n := range slices.Sorted(maps.Keys(rt.Ports)) {
+					if !rt.OnEdge(n, ep.Name()) {
+						continue
+					}
+					h, ok := ep.HostFor(name, n)
+					if !ok {
+						continue
+					}
+					ar.Hosts[h] = rt.Ports[n]
+					if rt.Public[n] {
+						ar.Public = append(ar.Public, h)
+					}
+					if ep.Name() != proxy.LocalEdge {
+						if ar.Endpoints == nil {
+							ar.Endpoints = map[string]string{}
+						}
+						ar.Endpoints[h] = ep.Name()
+					}
+				}
 			}
+			v.Route = ar
 		}
 		out = append(out, v)
 	}
@@ -348,6 +373,14 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if req.Public && len(req.Ports) == 0 {
 		return nil, errors.New("--public needs the ports to make public, as <name>=<port>")
 	}
+	if req.Only && len(req.Edges) == 0 {
+		return nil, errors.New("--only requires --edge")
+	}
+	for _, e := range req.Edges {
+		if !conf.ValidName(e) {
+			return nil, fmt.Errorf("invalid edge name %q", e)
+		}
+	}
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {
 		return nil, err
@@ -374,11 +407,42 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			delete(public, n)
 		}
 	}
-	route := &proxy.Route{Ports: ports, Public: public}
+	edges := map[string][]string{}
+	for n, es := range old.Edges {
+		if _, ok := ports[n]; ok && len(es) > 0 {
+			edges[n] = slices.Clone(es)
+		}
+	}
+	targetPorts := req.Ports
+	if len(targetPorts) == 0 {
+		targetPorts = ports
+	}
+	reqEdges := req.Edges
+	if len(reqEdges) == 0 {
+		reqEdges = []string{proxy.LocalEdge}
+	}
+	for n := range targetPorts {
+		var next []string
+		if req.Only {
+			next = slices.Clone(reqEdges)
+		} else {
+			if _, existed := old.Ports[n]; existed {
+				next = append(slices.Clone(old.PortEdges(n)), reqEdges...)
+			} else {
+				next = append([]string{proxy.LocalEdge}, reqEdges...)
+			}
+		}
+		if norm := token.NormalizeEdges(next); len(norm) > 0 {
+			edges[n] = norm
+		} else {
+			delete(edges, n)
+		}
+	}
+	route := &proxy.Route{Ports: ports, Public: public, Edges: edges}
 	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
 		return nil, err
 	}
-	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)))
+	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)), "edges", edges)
 	go s.SyncBoxFiles()
 	return route, s.RoutesChanged()
 }
@@ -403,36 +467,48 @@ func (s *Server) checkPorts(name string, ports map[string]int) error {
 	return nil
 }
 
-// exposed is what expose answers: every host, with how many live tokens
-// open it, and whether it takes none.
+// exposed is what expose answers: every host across active endpoints, with
+// how many live tokens open it, and whether it takes none.
 func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	if r == nil {
 		return nil
 	}
 	toks, _ := s.Tokens.List()
+	now := time.Now()
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
-	for n, port := range r.Ports {
-		h := api.Host{Port: port, Public: r.Public[n]}
-		for _, t := range toks {
-			if t.Live(time.Now()) && t.Covers(conf.TenantOf(name), name, n) {
-				h.Tokens++
+	for _, ep := range s.Endpoints().Active() {
+		for n, port := range r.Ports {
+			if !r.OnEdge(n, ep.Name()) {
+				continue
 			}
+			host, ok := ep.HostFor(name, n)
+			if !ok {
+				continue
+			}
+			h := api.Host{Port: port, Public: r.Public[n], Endpoint: ep.Name()}
+			for _, t := range toks {
+				if t.Live(now) && t.ForEdge(ep.Name()) && t.Covers(conf.TenantOf(name), name, n) {
+					h.Tokens++
+				}
+			}
+			e.Hosts[host] = h
 		}
-		e.Hosts[proxy.Host(n, name, s.Domain)] = h
 	}
 	return e
 }
 
 // unexpose removes the ports named in ?port= from the box's route, with
-// their port tokens, or the whole route if none are named.
+// their port tokens, or the whole route if none are named. With ?edge=,
+// only those endpoints are removed from the selected ports; a port with
+// no remaining endpoints is removed completely.
 func (s *Server) unexpose(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := r.PathValue("name")
-	reply(w, struct{}{}, s.removePorts(name, r.URL.Query()["port"]))
+	reply(w, struct{}{}, s.removePorts(name, r.URL.Query()["port"], r.URL.Query()["edge"]))
 }
 
-func (s *Server) removePorts(name string, names []string) error {
+func (s *Server) removePorts(name string, names, edges []string) error {
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {
 		return err
@@ -445,11 +521,43 @@ func (s *Server) removePorts(name string, names []string) error {
 		if _, ok := route.Ports[n]; !ok {
 			return fmt.Errorf("%s has no port named %q", name, n)
 		}
-		delete(route.Ports, n)
-		delete(route.Public, n)
 	}
-	if len(names) == 0 {
-		clear(route.Ports)
+	if len(edges) == 0 {
+		for _, n := range names {
+			delete(route.Ports, n)
+			delete(route.Public, n)
+			delete(route.Edges, n)
+		}
+		if len(names) == 0 {
+			clear(route.Ports)
+			clear(route.Public)
+			clear(route.Edges)
+		}
+	} else {
+		targets := names
+		if len(targets) == 0 {
+			targets = slices.Collect(maps.Keys(route.Ports))
+		}
+		for _, n := range targets {
+			var keep []string
+			for _, e := range route.PortEdges(n) {
+				if !slices.Contains(edges, e) {
+					keep = append(keep, e)
+				}
+			}
+			if len(keep) == 0 {
+				delete(route.Ports, n)
+				delete(route.Public, n)
+				delete(route.Edges, n)
+			} else if norm := token.NormalizeEdges(keep); len(norm) > 0 {
+				if route.Edges == nil {
+					route.Edges = map[string][]string{}
+				}
+				route.Edges[n] = norm
+			} else {
+				delete(route.Edges, n)
+			}
+		}
 	}
 	// Tokens first, so a failure leaves the route to try again with.
 	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(route.Ports))); err != nil {
@@ -462,7 +570,7 @@ func (s *Server) removePorts(name string, names []string) error {
 	if err := proxy.SaveRoute(s.Routes, name, saved); err != nil {
 		return err
 	}
-	slog.Info("unexposed", "box", name, "ports", names, "left", slices.Sorted(maps.Keys(route.Ports)))
+	slog.Info("unexposed", "box", name, "ports", names, "edges", edges, "left", slices.Sorted(maps.Keys(route.Ports)))
 	go s.SyncBoxFiles()
 	return s.RoutesChanged()
 }

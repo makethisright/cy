@@ -36,8 +36,11 @@ import (
 // The proxy can only name hosts, so it reaches exposed ports and nothing
 // else, not the VMs' exec agents either.
 
-// DefaultBroker is where the daemon serves the proxy.
+// DefaultBroker is where the daemon serves the local proxy.
 const DefaultBroker = "/run/cyac/proxy.sock"
+
+// DefaultEdgeBroker is where the daemon serves the edge connector.
+const DefaultEdgeBroker = "/run/cyac/edge.sock"
 
 type brokerRequest struct {
 	Op   string `json:"op"`

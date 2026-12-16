@@ -773,3 +773,91 @@ func TestLogin(t *testing.T) {
 		t.Errorf("framed ticket: %d", w.Code)
 	}
 }
+
+func TestTableEdgeFilter(t *testing.T) {
+	confDir, leases, routes := t.TempDir(), t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(confDir, "default"), 0o755)
+	os.WriteFile(filepath.Join(confDir, "default", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
+	os.WriteFile(filepath.Join(confDir, "default", "b.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
+	c, _, err := conf.Load(confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Assign(leases, c, func(string, string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveRoute(routes, "b", &Route{
+		Ports: map[string]int{"localonly": 8080, "both": 8081, "edgeonly": 8082},
+		Edges: map[string][]string{
+			"both":     {LocalEdge, RemoteEdge},
+			"edgeonly": {RemoteEdge},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	localTok, err := store.Create(token.Scope{Tenant: "default", Box: "b"}, "local", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeTok, err := store.Create(token.Scope{Tenant: "default", Box: "b", Edges: []string{RemoteEdge}}, "edge", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localTable := &Table{Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Domain: "local.test", Edge: LocalEdge}
+	if err := localTable.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	localState, err := localTable.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := localState.Hosts["localonly.b.local.test"]; !ok {
+		t.Errorf("local missing localonly: %+v", localState.Hosts)
+	}
+	if _, ok := localState.Hosts["both.b.local.test"]; !ok {
+		t.Errorf("local missing both: %+v", localState.Hosts)
+	}
+	if _, ok := localState.Hosts["edgeonly.b.local.test"]; ok {
+		t.Errorf("local leaked edgeonly: %+v", localState.Hosts)
+	}
+	if len(localState.Grants) != 1 || localState.Grants[0].Hash != token.Hash(localTok.Secret) {
+		t.Errorf("local grants = %+v", localState.Grants)
+	}
+
+	edgeTable := &Table{
+		Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Edge: RemoteEdge,
+		HostFunc: func(box, port string) (string, bool) {
+			if box == "b" && port == "both" {
+				return "both.b-abcd.edge.test", true
+			}
+			return Host(port, box, "edge.test"), true
+		},
+	}
+	if err := edgeTable.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	edgeState, err := edgeTable.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := edgeState.Hosts["localonly.b.edge.test"]; ok {
+		t.Errorf("edge leaked localonly: %+v", edgeState.Hosts)
+	}
+	if _, ok := edgeState.Hosts["both.b-abcd.edge.test"]; !ok {
+		t.Errorf("edge missing assigned host for both: %+v", edgeState.Hosts)
+	}
+	if _, ok := edgeState.Hosts["edgeonly.b.edge.test"]; !ok {
+		t.Errorf("edge missing edgeonly: %+v", edgeState.Hosts)
+	}
+	if len(edgeState.Grants) != 1 || edgeState.Grants[0].Hash != token.Hash(edgeTok.Secret) {
+		t.Errorf("edge grants = %+v", edgeState.Grants)
+	}
+}
