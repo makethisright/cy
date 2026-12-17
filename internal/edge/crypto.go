@@ -30,11 +30,12 @@ import (
 const ALPN = "cyac-edge/1"
 
 // PQCCurves restricts TLS 1.3 key exchange to hybrid post-quantum ML-KEM
-// groups (policy as of 2026-12: NIST Level 3+ floor, Level 5 default;
-// classical-only groups are excluded):
-//   - SecP384r1MLKEM1024 (preferred; NIST Level 5 / P-384 + ML-KEM-1024)
+// groups (policy as of 2026-12: NIST Level 3+ floor; classical-only groups are
+// excluded). Note that Go's TLS 1.3 treats CurvePreferences as an allowlist and
+// selects X25519MLKEM768 first when all three are enabled:
 //   - X25519MLKEM768     (NIST Level 3 / X25519 + ML-KEM-768)
 //   - SecP256r1MLKEM768  (NIST Level 3 / P-256 + ML-KEM-768)
+//   - SecP384r1MLKEM1024 (NIST Level 5 / P-384 + ML-KEM-1024)
 var PQCCurves = []tls.CurveID{
 	tls.SecP384r1MLKEM1024,
 	tls.X25519MLKEM768,
@@ -154,6 +155,10 @@ func GenerateKeyFile(path string, force bool) (*Identity, error) {
 	}
 	f, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
 		return nil, err
 	}
 	if _, err := f.Write(block); err != nil {

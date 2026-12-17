@@ -224,6 +224,7 @@ type HostRecord struct {
 	Public bool   `json:"public,omitempty"`
 	Port   uint16 `json:"port"`
 	Edge   string `json:"edge,omitempty"` // endpoint name; empty means LocalEdge
+	Peer   string `json:"peer,omitempty"` // authenticated remote peer; empty for local
 }
 
 // Grant is what the proxy knows of a token: the hash of its secret, and
@@ -232,6 +233,7 @@ type Grant struct {
 	Hash string `json:"hash"`
 	token.Scope
 	Expires time.Time `json:"expires,omitzero"`
+	Peer    string    `json:"peer,omitempty"` // authenticated remote peer; empty for local
 }
 
 // State is everything the proxy gets from the daemon.
@@ -340,7 +342,7 @@ func (s *Server) setState(st State, fresh time.Time) {
 func targetsChanged(old, cur map[string]HostRecord) bool {
 	for h, o := range old {
 		n, ok := cur[h]
-		if !ok || o.Box != n.Box || o.Name != n.Name || o.Port != n.Port {
+		if !ok || o.Box != n.Box || o.Name != n.Name || o.Port != n.Port || o.Edge != n.Edge || o.Peer != n.Peer {
 			return true
 		}
 	}
@@ -417,7 +419,7 @@ func (s *Server) grant(h *HostRecord, tok string) (g Grant, ok bool) {
 	hash := token.Hash(tok)
 	s.cached(func() {
 		g, ok = s.grants[hash]
-		ok = ok && (g.Expires.IsZero() || time.Now().Before(g.Expires)) && (h == nil || (g.Covers(h.Tenant, h.Box, h.Name) && g.ForEdge(h.Edge)))
+		ok = ok && (g.Expires.IsZero() || time.Now().Before(g.Expires)) && (h == nil || (g.Covers(h.Tenant, h.Box, h.Name) && g.ForEdge(h.Edge) && g.Peer == h.Peer))
 	}, &ok)
 	return g, ok
 }
@@ -450,13 +452,13 @@ func (s *Server) cached(find func(), ok *bool) {
 type dialHostKey struct{}
 
 // poolHost returns a synthetic host key for http.Transport's connection pool
-// that binds reuse to (Box, Name, host), preventing a reassigned host from
-// reusing a connection to its previous box.
+// that binds reuse to (Peer, Edge, Box, Name, host), preventing a reassigned
+// or taken-over host from reusing a connection to a different box or backend.
 func poolHost(host string, h HostRecord) string {
-	if h.Box == "" && h.Name == "" {
+	if h.Box == "" && h.Name == "" && h.Edge == "" && h.Peer == "" {
 		return host
 	}
-	return fmt.Sprintf("%d.%s.%s.%s", len(h.Box), h.Box, h.Name, host)
+	return fmt.Sprintf("%d.%s.%d.%s.%d.%s.%s.%s", len(h.Peer), h.Peer, len(h.Edge), h.Edge, len(h.Box), h.Box, h.Name, host)
 }
 
 // boxTransport reaches boxes through connections the daemon opens. Boxes

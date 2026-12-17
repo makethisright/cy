@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -156,6 +157,9 @@ func serveEdge(o edgeServeOptions) error {
 		if err := checkDomain(&o.TunnelName); err != nil {
 			return fmt.Errorf("--tunnel-name: %w", err)
 		}
+		if strings.EqualFold(o.TunnelName, o.Domain) {
+			return errors.New("--tunnel-name must differ from --domain")
+		}
 	}
 	peers, err := parsePeers(o.Peers)
 	if err != nil {
@@ -222,8 +226,9 @@ func serveEdge(o edgeServeOptions) error {
 		slog.Info("edge peer disconnected", "peer", peer, "err", err)
 	}
 
+	var tln net.Listener
 	if o.TunnelListen != "" {
-		tln, err := net.Listen("tcp", o.TunnelListen)
+		tln, err = net.Listen("tcp", o.TunnelListen)
 		if err != nil {
 			return err
 		}
@@ -247,6 +252,10 @@ func serveEdge(o edgeServeOptions) error {
 						tc.Close()
 						return
 					}
+					if tc.ConnectionState().NegotiatedProtocol != edge.ALPN {
+						tc.Close()
+						return
+					}
 					peer, ok := edge.PeerName(tc, peers)
 					if !ok {
 						tc.Close()
@@ -258,9 +267,25 @@ func serveEdge(o edgeServeOptions) error {
 		}()
 	}
 
-	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
-
+	httpSrv := proxyServer(":80", http80)
 	httpsSrv := proxyServer(":443", px)
+	go func() {
+		<-ctx.Done()
+		if tln != nil {
+			tln.Close()
+		}
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		_ = httpsSrv.Shutdown(shutCtx)
+	}()
+
+	go func() {
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
 	if o.TunnelName != "" {
 		raw443, err := net.Listen("tcp", ":443")
 		if err != nil {
@@ -268,11 +293,17 @@ func serveEdge(o edgeServeOptions) error {
 		}
 		demux := edge.NewDemuxListener(raw443, o.TunnelName, edgeTLS, httpsTLS, peers, onTunnel)
 		slog.Info("edge proxy listening", "version", version, "domain", o.Domain, "tunnel_name", o.TunnelName, "broker", o.Broker)
-		return httpsSrv.Serve(demux)
+		if err := httpsSrv.Serve(demux); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
 	}
 	httpsSrv.TLSConfig = httpsTLS
 	slog.Info("edge proxy listening", "version", version, "domain", o.Domain, "tunnel_listen", o.TunnelListen, "broker", o.Broker)
-	return httpsSrv.ListenAndServeTLS("", "")
+	if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 type edgeConnectOptions struct {
@@ -300,9 +331,9 @@ func connectEdge(o edgeConnectOptions) error {
 		return fmt.Errorf("bad --server %q: want tls://<host>:<port> or tcp://<host>:<port>", o.Server)
 	}
 	addr := u.Host
-	if _, _, err := net.SplitHostPort(addr); err != nil {
+	if u.Port() == "" {
 		if u.Scheme == "tls" {
-			addr = net.JoinHostPort(addr, "443")
+			addr = net.JoinHostPort(u.Hostname(), "443")
 		} else {
 			return fmt.Errorf("bad --server %q: port required for tcp://", o.Server)
 		}
@@ -328,12 +359,13 @@ func connectEdge(o edgeConnectOptions) error {
 	apiCli := client.New(o.Socket).WithTimeout(5 * time.Second)
 	tlsCfg := edge.ClientTLSConfig(id, serverName, serverPin)
 
-	detach := func() {
+	detach := func() error {
 		if err := apiCli.Do("DELETE", "/v1/endpoints/"+proxy.RemoteEdge, nil, nil); err != nil {
 			slog.Warn("edge detach failed", "err", err)
+			return err
 		}
+		return nil
 	}
-	defer detach()
 
 	conn := &edge.Connector{
 		Broker:   &proxy.UnixBroker{Socket: o.Broker},
@@ -345,7 +377,7 @@ func connectEdge(o edgeConnectOptions) error {
 			}
 			return d.DialContext(ctx, "tcp", addr)
 		},
-		OnAttach: func(ack edge.StateAck, sessions int, rtt time.Duration) {
+		OnAttach: func(ack edge.StateAck, sessions int, rtt time.Duration) error {
 			req := api.EdgeAttach{
 				Domain:   ack.Domain,
 				Hosts:    ack.Hosts,
@@ -354,13 +386,14 @@ func connectEdge(o edgeConnectOptions) error {
 			}
 			if err := apiCli.Do("PUT", "/v1/endpoints/"+proxy.RemoteEdge, req, nil); err != nil {
 				slog.Warn("edge attach failed", "err", err)
-				return
+				return err
 			}
 			slog.Info("edge attached", "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond), "hosts", len(ack.Hosts))
+			return nil
 		},
-		OnDetach: func() {
+		OnDetach: func() error {
 			slog.Info("all edge sessions down, detaching")
-			detach()
+			return detach()
 		},
 	}
 	_ = conn.Run(ctx)

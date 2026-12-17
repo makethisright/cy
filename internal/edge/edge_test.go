@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -57,6 +58,17 @@ func TestKeygenPinAndPQCHandshake(t *testing.T) {
 	// Refuses to overwrite without force.
 	if _, err := GenerateKeyFile(srvPath, false); err == nil {
 		t.Fatal("overwrote existing key without force")
+	}
+	// With force, an existing overly permissive file (0644) must be tightened to 0600.
+	if err := os.Chmod(srvPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srvID, err = GenerateKeyFile(srvPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(srvPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("forced key mode = %v, err = %v, want 0600", fi.Mode().Perm(), err)
 	}
 	loaded, err := LoadIdentity(srvPath)
 	if err != nil {
@@ -316,11 +328,12 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			return (&tls.Dialer{Config: ClientTLSConfig(cliID, "tunnel.edge.test", srvID.Hash)}).DialContext(ctx, "tcp", rawLn.Addr().String())
 		},
-		OnAttach: func(ack StateAck, sessions int, rtt time.Duration) {
+		OnAttach: func(ack StateAck, sessions int, rtt time.Duration) error {
 			select {
 			case attached <- ack:
 			default:
 			}
+			return nil
 		},
 	}
 	go conn.Run(ctx)
@@ -394,6 +407,47 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 	px.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("local token opened home box: %d", w.Code)
+	}
+
+	// 4. Forged local-scope grant from a remote peer must be rejected, and
+	//    peer A's grant must not authorize peer B's identically named box.
+	forgedLocalTok := "forged-local-token"
+	peerBTok := "peer-b-token"
+	tb.reconcilePeer("home", proxy.State{
+		Hosts: map[string]proxy.HostRecord{
+			"web.app.edge.test": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: proxy.RemoteEdge},
+		},
+		Grants: []proxy.Grant{
+			{Hash: token.Hash(homeTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{proxy.RemoteEdge}}},
+			{Hash: token.Hash(forgedLocalTok), Scope: token.Scope{Tenant: "default", Edges: []string{proxy.LocalEdge, proxy.RemoteEdge}}},
+		},
+	})
+	tb.reconcilePeer("peerB", proxy.State{
+		Hosts: map[string]proxy.HostRecord{
+			"web.app": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: proxy.RemoteEdge},
+		},
+		Grants: []proxy.Grant{
+			{Hash: token.Hash(peerBTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{proxy.RemoteEdge}}},
+		},
+	})
+	if err := px.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	// Forged local grant must NOT open localbox.
+	r = httptest.NewRequest("GET", "https://web.localbox.edge.test/", nil)
+	r.Header.Set("Authorization", "Bearer "+forgedLocalTok)
+	w = httptest.NewRecorder()
+	px.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("forged local grant from tunnel opened local box: %d", w.Code)
+	}
+	// Peer B's grant must NOT open home's web.app.edge.test.
+	r = httptest.NewRequest("GET", "https://web.app.edge.test/", nil)
+	r.Header.Set("Authorization", "Bearer "+peerBTok)
+	w = httptest.NewRecorder()
+	px.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("peer B grant opened home box: %d", w.Code)
 	}
 }
 

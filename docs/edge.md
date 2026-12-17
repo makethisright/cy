@@ -4,12 +4,12 @@
 
 ## Cryptographic Policy (2026-12)
 
-Baseline: **NIST Level 3+ / 192-bit+ floor**, **NIST Level 5 default**, no classical-only key exchange, open to future `crypto/x509` key implementations.
+Baseline: **NIST Level 3+ / 192-bit+ floor**, **ML-DSA-87 (Level 5) identity default**, no classical-only key exchange, open to future `crypto/x509` key implementations.
 
 | Layer | Allowed | Default | Disallowed |
 | :--- | :--- | :--- | :--- |
 | Protocol | TLS 1.3 only, ALPN `cyac-edge/1` | TLS 1.3 | TLS 1.2 and earlier |
-| Key exchange | `SecP384r1MLKEM1024` (Level 5), `X25519MLKEM768` (Level 3), `SecP256r1MLKEM768` (Level 3) | `SecP384r1MLKEM1024` (Level 5) | Classical-only groups (`X25519`, `P-256`, `P-384`, `P-521`) |
+| Key exchange | `X25519MLKEM768` (Level 3), `SecP256r1MLKEM768` (Level 3), `SecP384r1MLKEM1024` (Level 5) | `X25519MLKEM768` (Go TLS 1.3 fixed preference order among allowed hybrids) | Classical-only groups (`X25519`, `P-256`, `P-384`, `P-521`) |
 | Identity / peer keys | `ML-DSA-87` (Level 5), `ML-DSA-65` (Level 3), `ECDSA P-384` (192-bit), `ECDSA P-521` (256-bit), and future `crypto/x509` key types | `ML-DSA-87` (Level 5) | `ML-DSA-44` (Level 2), `ECDSA P-224`/`P-256`, `Ed25519`, `RSA` |
 | Peer authentication | mTLS with `sha256/<base64>` SPKI pinning (`RequireAnyClientCert`, no CA) | SPKI pin | Unpinned / CA-only peers |
 
@@ -56,14 +56,17 @@ Print the pin of an existing key with `cyac edge pin <key-file>`.
 
 ## NixOS Configuration
 
+Serving examples use Let's Encrypt by default, which requires `security.acme.acceptTerms = true` (or `services.cyac.proxy.localCA.enable = true` for a local CA). Set `keyFile` to the path where you generated or provisioned the key (for example `/var/lib/cyac-edge/server.key`, `/etc/cyac/edge.key`, or a secrets manager path such as `/run/secrets/cyac-edge.key`).
+
 ### Standalone Edge Server (no ZFS / no daemon)
 
 ```nix
+security.acme.acceptTerms = true;
 services.cyac.edge.serve = {
   enable = true;
   domain = "edge.example.com";
   tunnelName = "tunnel.edge.example.com";
-  keyFile = "/run/secrets/cyac-edge.key";
+  keyFile = "/var/lib/cyac-edge/server.key";
   peers.home = "sha256/...";
   openFirewall = true;
 };
@@ -74,6 +77,7 @@ services.cyac.edge.serve = {
 When both `services.cyac.enable = true` and `services.cyac.edge.serve.enable = true` are set, `cyac-proxy.service` serves both local boxes (from `/run/cyac/proxy.sock`) and tunneled peers on `:80`/`:443` under `services.cyac.proxy.domain`:
 
 ```nix
+security.acme.acceptTerms = true;
 services.cyac = {
   enable = true;
   dataset = "rpool/cyac";
@@ -85,7 +89,7 @@ services.cyac = {
   edge.serve = {
     enable = true;
     tunnelName = "tunnel.perimeter.example.com";
-    keyFile = "/run/secrets/cyac-edge.key";
+    keyFile = "/var/lib/cyac-edge/server.key";
     peers.home = "sha256/...";
   };
 };
@@ -99,6 +103,6 @@ services.cyac.edge.connect = {
   server = "tls://perimeter.example.com:443";
   serverName = "tunnel.perimeter.example.com";
   serverPin = "sha256/...";
-  keyFile = "/run/secrets/cyac-edge.key";
+  keyFile = "/etc/cyac/edge.key";
 };
 ```

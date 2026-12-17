@@ -306,6 +306,15 @@ in
   };
 
   config = lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = !edgeConnect.enable || cfg.enable;
+          message = "services.cyac.edge.connect requires services.cyac.enable = true.";
+        }
+      ];
+    }
+
     (lib.mkIf (cfg.enable || edgeServe.enable) {
       environment.systemPackages = [ cfg.package ];
 
@@ -331,8 +340,8 @@ in
           message = "services.cyac.edge.serve: domain is required when services.cyac.enable is false.";
         }
         {
-          assertion = !edgeConnect.enable || cfg.enable;
-          message = "services.cyac.edge.connect requires services.cyac.enable = true.";
+          assertion = !(cfg.enable && edgeServe.enable) || edgeServe.domain == null || edgeServe.domain == cfg.proxy.domain;
+          message = "services.cyac.edge.serve: in combined mode (services.cyac.enable = true), edge.serve.domain must be null or match services.cyac.proxy.domain.";
         }
       ];
 

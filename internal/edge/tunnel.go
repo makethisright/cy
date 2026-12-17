@@ -136,8 +136,7 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 			}
 			return err
 		}
-		assigned, hosts := b.Alloc.Sync(peer, st.Hosts)
-		b.updatePeer(peer, hosts, st.Grants)
+		assigned := b.reconcilePeer(peer, st)
 		if !maps.Equal(assigned, lastAssigned) {
 			if err := enc.Encode(StateAck{Domain: b.Domain, Hosts: assigned}); err != nil {
 				return err
@@ -169,20 +168,41 @@ func (b *TunnelBackend) removeSession(peer string, sess *yamux.Session) {
 		ps.sessions = slices.DeleteFunc(ps.sessions, func(s *yamux.Session) bool { return s == sess })
 		if len(ps.sessions) == 0 {
 			empty = true
+			b.Alloc.PeerDisconnected(peer)
 		}
 	}
 	b.mu.Unlock()
-	if empty {
-		b.Alloc.PeerDisconnected(peer)
-		if b.OnChange != nil {
-			b.OnChange()
-		}
+	if empty && b.OnChange != nil {
+		b.OnChange()
 	}
 }
 
-func (b *TunnelBackend) updatePeer(peer string, hosts map[string]proxy.HostRecord, grants []proxy.Grant) {
+// reconcilePeer atomically updates hostname allocations, peer host ownership,
+// and peer-bound grants under b.mu so concurrent sessions cannot publish an
+// obsolete snapshot out of order.
+func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	assigned, hosts := b.Alloc.Sync(peer, st.Hosts)
+	for h, rec := range hosts {
+		rec.Edge = proxy.RemoteEdge
+		rec.Peer = peer
+		hosts[h] = rec
+	}
+
+	// Never trust local edge scope from a remote peer; bind every accepted
+	// grant to proxy.RemoteEdge and the authenticated peer name.
+	grants := make([]proxy.Grant, 0, len(st.Grants))
+	for _, g := range st.Grants {
+		if !g.ForEdge(proxy.RemoteEdge) {
+			continue
+		}
+		g.Edges = []string{proxy.RemoteEdge}
+		g.Peer = peer
+		grants = append(grants, g)
+	}
+
 	ps := b.peers[peer]
 	if ps == nil {
 		ps = &peerState{}
@@ -199,6 +219,7 @@ func (b *TunnelBackend) updatePeer(peer string, hosts map[string]proxy.HostRecor
 	for h := range hosts {
 		b.hostOwner[h] = peer
 	}
+	return assigned
 }
 
 // State implements proxy.Backend, returning all non-stale hosts and grants
@@ -243,13 +264,19 @@ func (b *TunnelBackend) Dial(ctx context.Context, host string, port uint16) (net
 	var stream net.Conn
 	var lastErr error
 	for i := range len(sessions) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		sess := sessions[(start+i)%len(sessions)]
 		if sess.IsClosed() {
 			continue
 		}
-		s, err := sess.OpenStream()
+		s, err := openStreamContext(ctx, sess)
 		if err != nil {
 			lastErr = err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			continue
 		}
 		stream = s
@@ -286,6 +313,32 @@ func (b *TunnelBackend) Dial(ctx context.Context, host string, port uint16) (net
 	}
 	stream.SetDeadline(time.Time{})
 	return stream, nil
+}
+
+func openStreamContext(ctx context.Context, sess *yamux.Session) (*yamux.Stream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type res struct {
+		s   *yamux.Stream
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		s, err := sess.OpenStream()
+		ch <- res{s, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.s, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-ch; r.s != nil {
+				r.s.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 // MultiBackend combines a local UnixBroker with a TunnelBackend so a single
@@ -378,21 +431,41 @@ type Connector struct {
 	Dial         func(ctx context.Context) (net.Conn, error)
 	Sessions     int           // concurrent sessions; default 2
 	PollInterval time.Duration // state push interval; default 5s
-	OnAttach     func(ack StateAck, sessions int, rtt time.Duration)
-	OnDetach     func()
+	OnAttach     func(ack StateAck, sessions int, rtt time.Duration) error
+	OnDetach     func() error
 
-	mu     sync.Mutex
-	active int
-	ack    StateAck
-	rtt    time.Duration
+	mu      sync.Mutex
+	live    map[*yamux.Session]struct{}
+	ack     StateAck
+	rtt     time.Duration
+	pubCh   chan struct{}
+	pubOnce sync.Once
 }
 
-// Run maintains Connector's sessions until ctx is cancelled.
+func (c *Connector) notifyPublish() {
+	c.pubOnce.Do(func() { c.pubCh = make(chan struct{}, 1) })
+	select {
+	case c.pubCh <- struct{}{}:
+	default:
+	}
+}
+
+// Run maintains Connector's sessions until ctx is cancelled, publishing
+// endpoint attach/detach state in strict order from a single reconciler.
 func (c *Connector) Run(ctx context.Context) error {
+	c.pubOnce.Do(func() { c.pubCh = make(chan struct{}, 1) })
 	n := c.Sessions
 	if n <= 0 {
 		n = 2
 	}
+
+	reconcileDone := make(chan struct{})
+	stopReconcile := make(chan struct{})
+	go func() {
+		defer close(reconcileDone)
+		c.runReconciler(stopReconcile)
+	}()
+
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
@@ -400,7 +473,64 @@ func (c *Connector) Run(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
+
+	close(stopReconcile)
+	<-reconcileDone
 	return ctx.Err()
+}
+
+func (c *Connector) runReconciler(stop <-chan struct{}) {
+	const retryInterval = 5 * time.Second
+	ticker := time.NewTicker(retryInterval)
+	defer ticker.Stop()
+
+	attached := false
+	needsRetry := false
+
+	reconcile := func() {
+		c.mu.Lock()
+		active := len(c.live)
+		ack := StateAck{Domain: c.ack.Domain, Hosts: maps.Clone(c.ack.Hosts)}
+		rtt := c.rtt
+		c.mu.Unlock()
+
+		if active > 0 && ack.Domain != "" {
+			if c.OnAttach != nil {
+				if err := c.OnAttach(ack, active, rtt); err != nil {
+					needsRetry = true
+					return
+				}
+			}
+			attached = true
+			needsRetry = false
+		} else if active == 0 && (attached || needsRetry) {
+			if c.OnDetach != nil {
+				if err := c.OnDetach(); err != nil {
+					needsRetry = true
+					return
+				}
+			}
+			attached = false
+			needsRetry = false
+		}
+	}
+
+	for {
+		select {
+		case <-c.pubCh:
+			reconcile()
+		case <-ticker.C:
+			if needsRetry {
+				reconcile()
+			}
+		case <-stop:
+			// Final ordered detach if still attached on shutdown.
+			if attached && c.OnDetach != nil {
+				_ = c.OnDetach()
+			}
+			return
+		}
+	}
 }
 
 func (c *Connector) runWorker(ctx context.Context, id int) {
@@ -440,8 +570,8 @@ func (c *Connector) runSession(ctx context.Context) error {
 	defer sess.Close()
 
 	rtt, _ := sess.Ping()
-	c.sessionUp(rtt)
-	defer c.sessionDown()
+	c.sessionUp(sess, rtt)
+	defer c.sessionDown(sess)
 
 	done := make(chan struct{})
 	defer close(done)
@@ -462,35 +592,31 @@ func (c *Connector) runSession(ctx context.Context) error {
 	}
 }
 
-func (c *Connector) sessionUp(rtt time.Duration) {
+func (c *Connector) sessionUp(sess *yamux.Session, rtt time.Duration) {
 	c.mu.Lock()
-	c.active++
+	if c.live == nil {
+		c.live = map[*yamux.Session]struct{}{}
+	}
+	c.live[sess] = struct{}{}
 	if rtt > 0 {
 		c.rtt = rtt
 	}
-	active, ack, curRTT := c.active, c.ack, c.rtt
+	hasDomain := c.ack.Domain != ""
 	c.mu.Unlock()
-	if ack.Domain != "" && c.OnAttach != nil {
-		c.OnAttach(ack, active, curRTT)
+	if hasDomain {
+		c.notifyPublish()
 	}
 }
 
-func (c *Connector) sessionDown() {
+func (c *Connector) sessionDown(sess *yamux.Session) {
 	c.mu.Lock()
-	c.active--
-	active, ack, curRTT := c.active, c.ack, c.rtt
-	if active == 0 {
+	delete(c.live, sess)
+	if len(c.live) == 0 {
 		c.ack = StateAck{}
 		c.rtt = 0
 	}
 	c.mu.Unlock()
-	if active == 0 {
-		if c.OnDetach != nil {
-			c.OnDetach()
-		}
-	} else if ack.Domain != "" && c.OnAttach != nil {
-		c.OnAttach(ack, active, curRTT)
-	}
+	c.notifyPublish()
 }
 
 func (c *Connector) handleStream(ctx context.Context, sess *yamux.Session, stream *yamux.Stream) {
@@ -508,7 +634,7 @@ func (c *Connector) handleStream(ctx context.Context, sess *yamux.Session, strea
 	case "state":
 		c.serveState(ctx, sess, stream)
 	case "dial":
-		c.serveDial(ctx, stream, req.Host, req.Port)
+		c.serveDial(ctx, sess, stream, req.Host, req.Port)
 	default:
 		fmt.Fprintf(stream, "ERR unknown op %q\n", req.Op)
 	}
@@ -549,17 +675,24 @@ func (c *Connector) serveState(ctx context.Context, sess *yamux.Session, stream 
 			if err := dec.Decode(&ack); err != nil {
 				return
 			}
-			rtt, _ := sess.Ping()
+			rtt, pingErr := sess.Ping()
 			c.mu.Lock()
+			_, stillLive := c.live[sess]
+			if !stillLive || sess.IsClosed() || pingErr != nil {
+				c.mu.Unlock()
+				return
+			}
+			// Preserve existing assigned hostnames when a newly joined session
+			// receives an initial domain-only ack (Hosts == nil).
+			if ack.Hosts == nil && c.ack.Domain == ack.Domain && len(c.ack.Hosts) > 0 {
+				ack.Hosts = maps.Clone(c.ack.Hosts)
+			}
 			c.ack = ack
 			if rtt > 0 {
 				c.rtt = rtt
 			}
-			active, curRTT := c.active, c.rtt
 			c.mu.Unlock()
-			if c.OnAttach != nil {
-				c.OnAttach(ack, active, curRTT)
-			}
+			c.notifyPublish()
 			select {
 			case nudge <- struct{}{}:
 			default:
@@ -596,7 +729,7 @@ func (c *Connector) serveState(ctx context.Context, sess *yamux.Session, stream 
 	}
 }
 
-func (c *Connector) serveDial(ctx context.Context, stream *yamux.Stream, host string, port uint16) {
+func (c *Connector) serveDial(ctx context.Context, sess *yamux.Session, stream *yamux.Stream, host string, port uint16) {
 	boxConn, err := c.Broker.Dial(ctx, host, port)
 	if err != nil {
 		fmt.Fprintf(stream, "ERR %v\n", err)
@@ -606,6 +739,20 @@ func (c *Connector) serveDial(ctx context.Context, stream *yamux.Stream, host st
 	if _, err := io.WriteString(stream, "OK\n"); err != nil {
 		return
 	}
+
+	// If the tunnel session closes or ctx is cancelled, close boxConn so a
+	// silent backend does not keep the response copy blocked indefinitely.
+	copyDone := make(chan struct{})
+	defer close(copyDone)
+	go func() {
+		select {
+		case <-sess.CloseChan():
+			boxConn.Close()
+		case <-ctx.Done():
+			boxConn.Close()
+		case <-copyDone:
+		}
+	}()
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -632,6 +779,7 @@ type DemuxListener struct {
 	conns  chan net.Conn
 	closed chan struct{}
 	once   sync.Once
+	wg     sync.WaitGroup
 }
 
 // NewDemuxListener wraps base to separate edge tunnels from public HTTPS on one port.
@@ -661,13 +809,20 @@ func NewDemuxListener(base net.Listener, tunnelName string, edgeTLS, httpsTLS *t
 }
 
 func (d *DemuxListener) acceptLoop() {
-	defer close(d.conns)
+	defer func() {
+		d.wg.Wait()
+		close(d.conns)
+	}()
 	for {
 		raw, err := d.base.Accept()
 		if err != nil {
 			return
 		}
-		go d.handshake(raw)
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			d.handshake(raw)
+		}()
 	}
 }
 
@@ -685,7 +840,9 @@ func (d *DemuxListener) handshake(raw net.Conn) {
 			tc.Close()
 			return
 		}
-		d.onTunnel(tc, peer)
+		// Run the long-lived tunnel handler outside d.wg so Close() only waits
+		// for in-flight handshakes before closing d.conns.
+		go d.onTunnel(tc, peer)
 		return
 	}
 	select {
