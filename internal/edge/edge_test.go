@@ -51,8 +51,7 @@ func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 func TestKeygenPinAndPQCHandshake(t *testing.T) {
 	dir := t.TempDir()
 	srvPath := filepath.Join(dir, "server.key")
-	srvID, err := GenerateKeyFile(srvPath, false)
-	if err != nil {
+	if _, err := GenerateKeyFile(srvPath, false); err != nil {
 		t.Fatal(err)
 	}
 	// Refuses to overwrite without force.
@@ -63,7 +62,7 @@ func TestKeygenPinAndPQCHandshake(t *testing.T) {
 	if err := os.Chmod(srvPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srvID, err = GenerateKeyFile(srvPath, true)
+	srvID, err := GenerateKeyFile(srvPath, true)
 	if err != nil {
 		t.Fatal(err)
 	}
