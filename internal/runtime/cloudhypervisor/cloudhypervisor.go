@@ -14,6 +14,7 @@ package cloudhypervisor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,7 @@ type Runtime struct {
 var (
 	_ driver.Runtime    = Runtime{}
 	_ driver.FileSyncer = Runtime{}
+	_ driver.Ballooner  = Runtime{}
 )
 
 func (Runtime) LinkKind() driver.LinkKind        { return driver.Tap }
@@ -107,6 +109,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 		"--cmdline", cmdline,
 		"--cpus", fmt.Sprintf("boot=%d", m.CPUs),
 		"--memory", fmt.Sprintf("size=%dM", m.MemMiB),
+		"--balloon", "size=0,deflate_on_oom=on,free_page_reporting=on",
 		"--net", fmt.Sprintf("tap=%s,mac=%s,id=eth0", m.Link.HostIface, m.MAC),
 		"--vsock", "cid=3,socket=" + vsock(m),
 		"--serial", "tty",
@@ -154,7 +157,7 @@ func (Runtime) Stop(m *driver.Machine) error {
 	// ACPI power button covers a guest whose agent is gone, if systemd-logind
 	// runs there. Either way the VMM exits once the guest powers off.
 	agent.PowerOff(vsock(m))
-	api(m, "vm.power-button")
+	api(m, "vm.power-button", nil)
 	for range 60 {
 		if pid(m) == 0 {
 			return nil
@@ -189,6 +192,13 @@ func (Runtime) RemoveFile(m *driver.Machine, path string) error {
 	return agent.RemoveFile(vsock(m), path)
 }
 
+// ResizeBalloon sets the VM's virtio-balloon target size in bytes.
+func (Runtime) ResizeBalloon(m *driver.Machine, size uint64) error {
+	return api(m, "vm.resize", struct {
+		DesiredBalloon uint64 `json:"desired_balloon"`
+	}{DesiredBalloon: size})
+}
+
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -218,8 +228,9 @@ func pid(m *driver.Machine) int {
 	return p
 }
 
-// api makes one PUT request without a body to Cloud Hypervisor's API over its unix socket.
-func api(m *driver.Machine, action string) error {
+// api makes one PUT request to Cloud Hypervisor's API over its unix socket,
+// encoding body as JSON when non-nil.
+func api(m *driver.Machine, action string, body any) error {
 	sock := socket(m)
 	client := http.Client{
 		Timeout: 5 * time.Second,
@@ -227,9 +238,20 @@ func api(m *driver.Machine, action string) error {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		}},
 	}
-	req, err := http.NewRequest(http.MethodPut, "http://localhost/api/v1/"+action, nil)
+	var r io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(http.MethodPut, "http://localhost/api/v1/"+action, r)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -107,3 +107,112 @@ func TestWatchedRun(t *testing.T) {
 		t.Errorf("a new run: %v, unresponsive %v", last, unresp)
 	}
 }
+
+func TestNextBalloon(t *testing.T) {
+	const MiB = 1 << 20
+	for _, tc := range []struct {
+		name       string
+		cur        uint64
+		maxB, minB uint64
+		avail      uint64
+		want       uint64
+		wantChange bool
+	}{
+		{
+			name: "idle inflates gradually",
+			cur:  0, maxB: 4096 * MiB, minB: 1024 * MiB, avail: 3500 * MiB,
+			want: 256 * MiB, wantChange: true,
+		},
+		{
+			name: "caps at max minus min",
+			cur:  2900 * MiB, maxB: 4096 * MiB, minB: 1024 * MiB, avail: 2000 * MiB,
+			want: 3072 * MiB, wantChange: true,
+		},
+		{
+			name: "deadband holds steady",
+			cur:  1024 * MiB, maxB: 4096 * MiB, minB: 1024 * MiB, avail: 550 * MiB,
+			want: 1024 * MiB, wantChange: false,
+		},
+		{
+			name: "below headroom deflates",
+			cur:  1024 * MiB, maxB: 4096 * MiB, minB: 1024 * MiB, avail: 400 * MiB,
+			want: 800 * MiB, wantChange: true,
+		},
+		{
+			name: "below half headroom drops to zero",
+			cur:  1024 * MiB, maxB: 4096 * MiB, minB: 1024 * MiB, avail: 200 * MiB,
+			want: 0, wantChange: true,
+		},
+		{
+			name: "min equals max disables inflation",
+			cur:  0, maxB: 1024 * MiB, minB: 1024 * MiB, avail: 900 * MiB,
+			want: 0, wantChange: false,
+		},
+		{
+			name: "min raised above current shrinks balloon",
+			cur:  2048 * MiB, maxB: 4096 * MiB, minB: 3072 * MiB, avail: 1000 * MiB,
+			want: 1024 * MiB, wantChange: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, change := nextBalloon(tc.cur, tc.maxB, tc.minB, tc.avail)
+			if got != tc.want || change != tc.wantChange {
+				t.Errorf("nextBalloon = (%d, %v), want (%d, %v)", got, change, tc.want, tc.wantChange)
+			}
+		})
+	}
+}
+
+type fakeBalloonVM struct {
+	driver.Runtime
+	hung    bool
+	avail   uint64
+	resizes []uint64
+	fail    error
+}
+
+func (*fakeBalloonVM) Name() string                 { return "vm" }
+func (*fakeBalloonVM) Running(*driver.Machine) bool { return true }
+func (f *fakeBalloonVM) Metrics(*driver.Machine) (api.Metrics, error) {
+	if f.hung {
+		return api.Metrics{}, errors.New("no answer")
+	}
+	return api.Metrics{MemTotal: 1024 << 20, MemAvailable: f.avail}, nil
+}
+func (f *fakeBalloonVM) ResizeBalloon(_ *driver.Machine, bytes uint64) error {
+	if f.fail != nil {
+		return f.fail
+	}
+	f.resizes = append(f.resizes, bytes)
+	return nil
+}
+
+func TestPollMetricsBalloon(t *testing.T) {
+	s := testServer(t)
+	s.Leases = t.TempDir()
+	vm := &fakeBalloonVM{avail: 900 << 20}
+	s.Run.Runtimes = []driver.Runtime{vm}
+	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+
+	// Idle 1G box inflates on first poll.
+	s.PollMetrics()
+	if len(vm.resizes) != 1 || vm.resizes[0] == 0 {
+		t.Fatalf("after idle poll: resizes = %v, want one non-zero inflate", vm.resizes)
+	}
+
+	// Agent stops answering: balloon deflates immediately to 0.
+	vm.hung = true
+	s.PollMetrics()
+	if len(vm.resizes) != 2 || vm.resizes[1] != 0 {
+		t.Fatalf("after hung poll: resizes = %v, want deflate to 0", vm.resizes)
+	}
+
+	// Resize failure disables further attempts for this run.
+	vm.hung = false
+	vm.fail = errors.New("no balloon device")
+	s.PollMetrics()
+	if !s.watches["a"].noBalloon {
+		t.Fatalf("expected noBalloon after resize error")
+	}
+}

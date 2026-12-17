@@ -25,6 +25,11 @@ import (
 
 // serveAgent serves the guest HTTP/WebSocket API on vsock port 52.
 func serveAgent() error {
+	// Keep the agent out of the OOM killer's path so the host can still
+	// poll metrics and deflate the memory balloon under pressure.
+	if err := setOOMScoreAdj("/proc/self/oom_score_adj", -1000); err != nil {
+		logf("oom_score_adj: %v", err)
+	}
 	ln, err := listenVsock(agent.Port)
 	if err != nil {
 		return err
@@ -35,6 +40,10 @@ func serveAgent() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.Serve(ln)
+}
+
+func setOOMScoreAdj(path string, score int) error {
+	return os.WriteFile(path, []byte(strconv.Itoa(score)), 0o644)
 }
 
 func defaultPowerOff() error {
@@ -343,6 +352,9 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tty.Close()
+	// Reset oom_score_adj on the child so exec'd commands don't inherit
+	// the agent's OOM-killer immunity.
+	_ = setOOMScoreAdj(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), 0)
 
 	// Input ends when the host hangs up; closing the pty then hangs up the
 	// command, as a dropped ssh session would.

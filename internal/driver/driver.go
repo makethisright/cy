@@ -125,6 +125,12 @@ type FileSyncer interface {
 	RemoveFile(m *Machine, path string) error
 }
 
+// Ballooner is implemented by runtimes whose guest memory balloon can be
+// resized while running.
+type Ballooner interface {
+	ResizeBalloon(m *Machine, bytes uint64) error
+}
+
 // ErrNoMetrics is what Runtime.Metrics returns where nothing in the box
 // can answer: there is no agent to ask, so its silence says nothing.
 var ErrNoMetrics = errors.New("no metrics: only VMs have an agent to ask")

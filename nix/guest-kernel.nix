@@ -26,6 +26,7 @@ let
     "VIRTIO_PCI"
     "VIRTIO_BLK"
     "VIRTIO_NET"
+    "VIRTIO_BALLOON"
     "SERIAL_8250"
     "SERIAL_8250_CONSOLE"
     "IP_PNP"

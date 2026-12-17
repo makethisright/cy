@@ -166,11 +166,24 @@ func link(third byte, index int) (netip.Prefix, netip.Prefix) {
 	return netip.PrefixFrom(a, 31), netip.PrefixFrom(a.Next(), 31)
 }
 
+// DefaultMemoryMB is a workload's Memory= when omitted, in MiB.
+const DefaultMemoryMB = 1024
+
+// DefaultMemoryMinMB is a box's inferred lower memory bound for ballooning
+// when MemoryMin= is omitted: a quarter of memMB, at least 256 MiB, capped
+// at memMB.
+func DefaultMemoryMinMB(memMB int) int {
+	return min(memMB, max(256, memMB/4))
+}
+
 // Box is a VM (or runc container) with a disk, in one network.
 type Box struct {
 	Name     string // full name (see FullName)
 	Tenant   string
 	Workload Workload
+	// MemoryMinMB is the lower memory bound for VM memory ballooning
+	// (MemoryMin=). Zero means DefaultMemoryMinMB.
+	MemoryMinMB int
 	// Volumes are paths kept on the box's data disk, on top of its
 	// image's VOLUMEs: they outlive a reseed (Volume=, repeatable).
 	Volumes   []string
@@ -508,6 +521,16 @@ func (c *Config) parseBox(name, tenant string, ref func(string) string, f *field
 	var err error
 	if b.Workload, err = parseWorkload(f); err != nil {
 		return err
+	}
+	memMin, err := f.one("MemoryMin")
+	if err != nil {
+		return err
+	}
+	if b.MemoryMinMB, err = sizeMB(memMin, "MemoryMin"); err != nil {
+		return err
+	}
+	if effMem := cmp.Or(b.Workload.MemoryMB, DefaultMemoryMB); b.MemoryMinMB > effMem {
+		return bad("MemoryMin", memMin, fmt.Sprintf("exceeds Memory (%dM)", effMem))
 	}
 	for _, v := range f.all("Volume") {
 		if !agent.VolumeOK(v) {
