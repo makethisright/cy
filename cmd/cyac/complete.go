@@ -54,7 +54,15 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 		if b.Name != boxName(args[0]) || b.Route == nil {
 			continue
 		}
-		// A host is <pname>.<box>.<root domain>.
+		if len(b.Route.Ports) > 0 {
+			for _, pname := range slices.Sorted(maps.Keys(b.Route.Ports)) {
+				if !slices.Contains(args[1:], pname) {
+					out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", b.Route.Ports[pname])))
+				}
+			}
+			continue
+		}
+		// Fallback for older daemons: a host is <pname>.<box>.<root domain>.
 		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
 			pname, _, _ := strings.Cut(h, ".")
 			if !slices.Contains(args[1:], pname) {

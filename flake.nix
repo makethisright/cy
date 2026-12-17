@@ -6,7 +6,18 @@
   outputs =
     { self, nixpkgs }:
     let
-      forAllSystems = f: nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (s: f nixpkgs.legacyPackages.${s});
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              # GHSA-v7p5-939x-236r affects QCOW2; cyac only uses raw ZFS zvols.
+              config.permittedInsecurePackages = [ "cloud-hypervisor-53.1" ];
+            }
+          )
+        );
     in
     {
       # The cyac binary, wrapped so every tool it shells out to is on its PATH.

@@ -20,12 +20,21 @@ func TestEndpointRegistryAndAPI(t *testing.T) {
 		t.Fatalf("initial endpoints: %d %+v", code, eps)
 	}
 
-	// Cannot attach or detach local.
+	// Cannot attach or detach local, or attach unsupported names or duplicate hosts.
 	if code := call(t, h, "PUT", "/v1/endpoints/local", api.EdgeAttach{Domain: "other.test"}, nil); code == 200 {
 		t.Error("attached local endpoint")
 	}
+	if code := call(t, h, "PUT", "/v1/endpoints/west", api.EdgeAttach{Domain: "west.test"}, nil); code == 200 {
+		t.Error("attached unsupported endpoint name")
+	}
 	if code := call(t, h, "DELETE", "/v1/endpoints/local", nil, nil); code == 200 {
 		t.Error("detached local endpoint")
+	}
+	if code := call(t, h, "PUT", "/v1/endpoints/edge", api.EdgeAttach{
+		Domain: "edge.example.com",
+		Hosts:  map[string]string{"a/web": "dup.edge.example.com", "b/web": "DUP.edge.example.com"},
+	}, nil); code == 200 {
+		t.Error("attached duplicate hostnames")
 	}
 
 	// Attach edge with a VPS-assigned fallback host for a/web.
@@ -146,7 +155,7 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 		t.Errorf("edge-only api still present after unexpose --edge: %+v", routes["a"])
 	}
 
-	// 6. Detaching edge removes edge hosts and login URL from edge token.
+	// Detaching edge removes edge hosts and login URL from edge token.
 	if code := call(t, h, "DELETE", "/v1/endpoints/edge", nil, nil); code != 200 {
 		t.Fatalf("detach: %d", code)
 	}
@@ -156,5 +165,56 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	}
 	if toks[1].Login != "" || len(toks[1].Hosts) != 0 {
 		t.Errorf("edge token after detach: %+v", toks[1])
+	}
+}
+
+func TestEdgeValidationLoginAndPortNames(t *testing.T) {
+	s := testServer(t)
+	s.Leases = t.TempDir()
+	h := s.Handler()
+
+	// Unsupported edge names are rejected on expose and token create.
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"api": 3000}, Edges: []string{"west"}}, nil); code == 200 {
+		t.Error("exposed on unsupported edge")
+	}
+	if code := call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Edges: []string{"west"}}, nil); code == 200 {
+		t.Error("created token for unsupported edge")
+	}
+
+	// Attach edge with a custom hostname that doesn't start with the logical port name.
+	if code := call(t, h, "PUT", "/v1/endpoints/edge", api.EdgeAttach{
+		Domain: "edge.test",
+		Hosts:  map[string]string{"a/api": "custom.edge.test"},
+	}, nil); code != 200 {
+		t.Fatalf("attach: %d", code)
+	}
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"api": 3000}, Edges: []string{"edge"}, Only: true}, nil); code != 200 {
+		t.Fatalf("expose: %d", code)
+	}
+
+	// GET /v1/boxes preserves logical port names separately from assigned hostnames.
+	var boxes []api.Box
+	if code := call(t, h, "GET", "/v1/boxes", nil, &boxes); code != 200 {
+		t.Fatalf("list boxes: %d", code)
+	}
+	var boxA *api.Box
+	for i := range boxes {
+		if boxes[i].Name == "a" {
+			boxA = &boxes[i]
+		}
+	}
+	if boxA == nil || boxA.Route == nil || boxA.Route.Ports["api"] != 3000 || boxA.Route.PortNames["custom.edge.test"] != "api" {
+		t.Fatalf("boxA route: %+v", boxA)
+	}
+
+	// A token covering both local and edge whose only covered host is edge-only
+	// must build its login URL for the edge domain, not local.
+	var tok api.Token
+	if code := call(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Edges: []string{"local", "edge"}}, &tok); code != 200 {
+		t.Fatalf("create token: %d", code)
+	}
+	wantLogin := "https://edge.test/__cyac/login?to=custom.edge.test&token=" + tok.Secret
+	if tok.Login != wantLogin || !slices.Equal(tok.Hosts, []string{"https://custom.edge.test"}) {
+		t.Errorf("multi-edge token = %+v, want login %q", tok, wantLogin)
 	}
 }

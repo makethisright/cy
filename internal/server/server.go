@@ -183,7 +183,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 			v.IP = b.Address.String()
 		}
 		if rt, ok := routes[name]; ok {
-			ar := &api.Route{Hosts: map[string]int{}}
+			ar := &api.Route{Hosts: map[string]int{}, Ports: maps.Clone(rt.Ports)}
 			for _, ep := range s.Endpoints().Active() {
 				for _, n := range slices.Sorted(maps.Keys(rt.Ports)) {
 					if !rt.OnEdge(n, ep.Name()) {
@@ -203,6 +203,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 						}
 						ar.Endpoints[h] = ep.Name()
 					}
+					if ar.PortNames == nil {
+						ar.PortNames = map[string]string{}
+					}
+					ar.PortNames[h] = n
 				}
 			}
 			v.Route = ar
@@ -377,8 +381,8 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		return nil, errors.New("--only requires --edge")
 	}
 	for _, e := range req.Edges {
-		if !conf.ValidName(e) {
-			return nil, fmt.Errorf("invalid edge name %q", e)
+		if !validEdge(e) {
+			return nil, fmt.Errorf("unsupported edge name %q", e)
 		}
 	}
 	routes, err := proxy.LoadRoutes(s.Routes)

@@ -860,4 +860,70 @@ func TestTableEdgeFilter(t *testing.T) {
 	if len(edgeState.Grants) != 1 || edgeState.Grants[0].Hash != token.Hash(edgeTok.Secret) {
 		t.Errorf("edge grants = %+v", edgeState.Grants)
 	}
+
+	// Detached edge (HostFunc returns ok=false) must serve no hosts.
+	edgeTable.HostFunc = func(string, string) (string, bool) { return "", false }
+	if err := edgeTable.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	detachedState, err := edgeTable.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detachedState.Hosts) != 0 {
+		t.Errorf("detached edge still served hosts: %+v", detachedState.Hosts)
+	}
+}
+
+func TestReassignedHostDoesNotReuseConnection(t *testing.T) {
+	boxA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("box-a"))
+	}))
+	defer boxA.Close()
+	boxB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("box-b"))
+	}))
+	defer boxB.Close()
+
+	target := boxA.Listener.Addr().String()
+	s := &Server{
+		Domain: "edge.test",
+		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
+			if host != "shared.edge.test" || port != 8080 {
+				return nil, errors.New("unexpected dial target: " + host)
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", target)
+		},
+	}
+	s.setState(State{
+		Hosts: map[string]HostRecord{
+			"shared.edge.test": {Tenant: "default", Box: "a", Name: "web", Public: true, Port: 8080},
+		},
+	}, time.Now())
+
+	req := func() string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "https://shared.edge.test/", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %q", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	if got := req(); got != "box-a" {
+		t.Fatalf("first request = %q, want box-a", got)
+	}
+
+	// Reassign the same host and port to box B; pooled keep-alive connection to A must not be reused.
+	target = boxB.Listener.Addr().String()
+	s.setState(State{
+		Hosts: map[string]HostRecord{
+			"shared.edge.test": {Tenant: "default", Box: "b", Name: "web", Public: true, Port: 8080},
+		},
+	}, time.Now())
+
+	if got := req(); got != "box-b" {
+		t.Fatalf("after reassignment = %q, want box-b", got)
+	}
 }

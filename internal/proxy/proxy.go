@@ -23,8 +23,10 @@ package proxy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +43,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/makethisright/cy/internal/conf"
@@ -149,16 +152,19 @@ func (t *Table) edge() string {
 	return t.Edge
 }
 
-func (t *Table) hostFor(box, port string) string {
+func (t *Table) hostFor(box, port string) (string, bool) {
 	if t.HostFunc != nil {
 		if h, ok := t.HostFunc(box, port); ok && h != "" {
-			return hostname(h)
+			return hostname(h), true
+		}
+		if t.edge() != LocalEdge {
+			return "", false
 		}
 	}
 	if t.Domain != "" {
-		return Host(port, box, t.Domain)
+		return Host(port, box, t.Domain), true
 	}
-	return strings.ToLower(port + "." + box)
+	return strings.ToLower(port + "." + box), true
 }
 
 // Reload rebuilds the table from the routes and the conf. A route whose
@@ -188,7 +194,11 @@ func (t *Table) Reload() error {
 			if !r.OnEdge(pname, edge) {
 				continue
 			}
-			hosts[t.hostFor(name, pname)] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
+			h, ok := t.hostFor(name, pname)
+			if !ok {
+				continue
+			}
+			hosts[h] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
 		}
 	}
 	t.mu.Lock()
@@ -215,6 +225,8 @@ type HostRecord struct {
 	Name   string `json:"name"`
 	Public bool   `json:"public,omitempty"`
 	Port   uint16 `json:"port"`
+	Edge   string `json:"edge,omitempty"` // endpoint name; empty means LocalEdge
+	Peer   string `json:"peer,omitempty"` // authenticated remote peer; empty for local
 }
 
 // Grant is what the proxy knows of a token: the hash of its secret, and
@@ -223,6 +235,7 @@ type Grant struct {
 	Hash string `json:"hash"`
 	token.Scope
 	Expires time.Time `json:"expires,omitzero"`
+	Peer    string    `json:"peer,omitempty"` // authenticated remote peer; empty for local
 }
 
 // State is everything the proxy gets from the daemon.
@@ -234,15 +247,19 @@ type State struct {
 // state returns every exposed host and every live token.
 func (t *Table) state() (State, error) {
 	st := State{Hosts: map[string]HostRecord{}}
+	edge := t.edge()
 	t.mu.RLock()
 	for h, tg := range t.hosts {
-		st.Hosts[h] = HostRecord{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
+		rec := HostRecord{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
+		if edge != LocalEdge {
+			rec.Edge = edge
+		}
+		st.Hosts[h] = rec
 	}
 	t.mu.RUnlock()
 	if t.Tokens == nil {
 		return st, nil
 	}
-	edge := t.edge()
 	toks, err := t.Tokens.List()
 	for _, tok := range toks {
 		if tok.Live(time.Now()) && tok.ForEdge(edge) {
@@ -282,7 +299,7 @@ type Server struct {
 	tickets  map[string]ticket // see hop
 
 	once      sync.Once
-	transport *http.Transport
+	transport atomic.Pointer[http.Transport]
 	// dial connects to an exposed host's port; the broker unless a test
 	// says.
 	dial func(ctx context.Context, host string, port uint16) (net.Conn, error)
@@ -314,8 +331,24 @@ func (s *Server) setState(st State, fresh time.Time) {
 		grants[g.Hash] = g
 	}
 	s.mu.Lock()
+	changed := targetsChanged(s.hosts, st.Hosts)
 	s.hosts, s.grants, s.fresh = st.Hosts, grants, fresh
 	s.mu.Unlock()
+	if changed {
+		if tr := s.transport.Load(); tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
+}
+
+func targetsChanged(old, cur map[string]HostRecord) bool {
+	for h, o := range old {
+		n, ok := cur[h]
+		if !ok || o.Box != n.Box || o.Name != n.Name || o.Port != n.Port || o.Edge != n.Edge || o.Peer != n.Peer {
+			return true
+		}
+	}
+	return false
 }
 
 // LoadRoutes reads the routes in dir, one <box>.json each.
@@ -388,7 +421,7 @@ func (s *Server) grant(h *HostRecord, tok string) (g Grant, ok bool) {
 	hash := token.Hash(tok)
 	s.cached(func() {
 		g, ok = s.grants[hash]
-		ok = ok && (g.Expires.IsZero() || time.Now().Before(g.Expires)) && (h == nil || g.Covers(h.Tenant, h.Box, h.Name))
+		ok = ok && (g.Expires.IsZero() || time.Now().Before(g.Expires)) && (h == nil || (g.Covers(h.Tenant, h.Box, h.Name) && g.ForEdge(h.Edge) && g.Peer == h.Peer))
 	}, &ok)
 	return g, ok
 }
@@ -418,6 +451,34 @@ func (s *Server) cached(find func(), ok *bool) {
 	try()
 }
 
+type dialHostKey struct{}
+
+type dialTargetKey struct{}
+
+type dialTarget struct {
+	peer string
+	edge string
+}
+
+// DialTarget returns the authenticated (peer, edge) that authorized the
+// request being dialed, if present in ctx.
+func DialTarget(ctx context.Context) (peer, edge string, ok bool) {
+	t, ok := ctx.Value(dialTargetKey{}).(dialTarget)
+	return t.peer, t.edge, ok
+}
+
+// poolHost returns a normalization-stable synthetic host key for
+// http.Transport's connection pool that binds reuse to (Peer, Edge, Box, Name,
+// host), preventing a reassigned or taken-over host from reusing a connection
+// to a different box or backend.
+func poolHost(host string, h HostRecord) string {
+	if h.Box == "" && h.Name == "" && h.Edge == "" && h.Peer == "" {
+		return host
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s|%d:%s|%d:%s|%d:%s", len(h.Peer), h.Peer, len(h.Edge), h.Edge, len(h.Box), h.Box, len(h.Name), h.Name)))
+	return hex.EncodeToString(sum[:16]) + "." + host
+}
+
 // boxTransport reaches boxes through connections the daemon opens. Boxes
 // are local, so connecting is quick or not happening. Nothing else has a
 // limit: a box may hold a long poll open before it answers, and the
@@ -428,12 +489,15 @@ func (s *Server) boxTransport() *http.Transport {
 		if dial == nil {
 			dial = s.Backend.Dial
 		}
-		s.transport = &http.Transport{
+		s.transport.Store(&http.Transport{
 			Proxy: nil, // never an outbound proxy from the environment
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
+				}
+				if realHost, ok := ctx.Value(dialHostKey{}).(string); ok && realHost != "" {
+					host = realHost
 				}
 				p, err := strconv.ParseUint(port, 10, 16)
 				if err != nil {
@@ -444,9 +508,9 @@ func (s *Server) boxTransport() *http.Transport {
 			ExpectContinueTimeout: time.Second,
 			IdleConnTimeout:       90 * time.Second,
 			MaxIdleConnsPerHost:   16,
-		}
+		})
 	})
-	return s.transport
+	return s.transport.Load()
 }
 
 // HostPolicy only lets ACME issue certificates for the root domain and
@@ -545,8 +609,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, o
 		Transport: s.boxTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// The transport asks the daemon for this host and port (see
-			// ServeBroker), and the port keys its connection pool.
-			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(hostname(pr.In.Host), strconv.Itoa(int(h.Port)))})
+			// ServeBroker), and poolHost + port keys its connection pool.
+			host := hostname(pr.In.Host)
+			ctx := context.WithValue(pr.Out.Context(), dialHostKey{}, host)
+			ctx = context.WithValue(ctx, dialTargetKey{}, dialTarget{peer: h.Peer, edge: h.Edge})
+			pr.Out = pr.Out.WithContext(ctx)
+			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(poolHost(host, h), strconv.Itoa(int(h.Port)))})
 			pr.Out.Host = pr.In.Host // apps see the public hostname
 			pr.SetXForwarded()
 			for k := range pr.Out.Header {

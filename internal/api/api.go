@@ -84,9 +84,11 @@ const (
 )
 
 type Route struct {
-	Hosts     map[string]int    `json:"hosts"`               // host → port in the box
-	Public    []string          `json:"public,omitempty"`    // hosts that take no token
-	Endpoints map[string]string `json:"endpoints,omitempty"` // host → endpoint name
+	Hosts     map[string]int    `json:"hosts"`                // host → port in the box
+	Public    []string          `json:"public,omitempty"`     // hosts that take no token
+	Endpoints map[string]string `json:"endpoints,omitempty"`  // host → endpoint name
+	Ports     map[string]int    `json:"ports,omitempty"`      // logical port name → port in the box
+	PortNames map[string]string `json:"port_names,omitempty"` // host → logical port name
 }
 
 // Metrics is what a running VM's agent last measured in it. The

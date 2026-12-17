@@ -86,7 +86,7 @@ whose file sets no Runtime=.`,
 	root.AddCommand(boxCmds()...)
 	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
-	root.AddCommand(tokenCmd(), credentialCmd())
+	root.AddCommand(tokenCmd(), credentialCmd(), edgeCmd())
 	root.AddCommand(hostCmds()...)
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
@@ -402,23 +402,39 @@ func serveProxy(o proxyOptions) error {
 	// handshake for an exposed host; every other name, and a handshake
 	// without one, is refused with unrecognized_name.
 	https := proxyServer(":443", px)
+	tlsCfg, http80, err := buildProxyTLS(o, px.HostPolicy, px.KnownNamesOnly)
+	if err != nil {
+		return err
+	}
+	https.TLSConfig = tlsCfg
+	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
+	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
+	return https.ListenAndServeTLS("", "")
+}
+
+func buildProxyTLS(
+	o proxyOptions,
+	hostPolicy func(context.Context, string) error,
+	wrapGetCert func(func(*tls.ClientHelloInfo) (*tls.Certificate, error)) func(*tls.ClientHelloInfo) (*tls.Certificate, error),
+) (*tls.Config, http.Handler, error) {
+	var tlsCfg *tls.Config
 	var http80 http.Handler
 	if o.LocalCA || o.CACert != "" || o.CAKey != "" {
 		var ca *localca.CA
 		var err error
 		if o.CACert != "" || o.CAKey != "" {
 			if o.CACert == "" || o.CAKey == "" {
-				return errors.New("--ca-cert and --ca-key go together")
+				return nil, nil, errors.New("--ca-cert and --ca-key go together")
 			}
 			ca, err = localca.Load(o.CACert, o.CAKey)
 		} else {
 			ca, err = localca.LoadOrCreate(filepath.Join(o.State, "ca"), o.Domain)
 		}
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		ca.HostPolicy = px.HostPolicy
-		https.TLSConfig = &tls.Config{GetCertificate: ca.GetCertificate}
+		ca.HostPolicy = hostPolicy
+		tlsCfg = &tls.Config{GetCertificate: ca.GetCertificate}
 		// :80 hands out the CA certificate on the root domain, for
 		// clients to trust, and redirects everything else to HTTPS.
 		http80 = caHandler(o.Domain, ca.PEM())
@@ -427,17 +443,15 @@ func serveProxy(o proxyOptions) error {
 		m := &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
 			Email:      o.Email,
-			HostPolicy: px.HostPolicy,
+			HostPolicy: hostPolicy,
 			Cache:      autocert.DirCache(filepath.Join(o.State, "acme")),
 		}
-		https.TLSConfig = m.TLSConfig()
+		tlsCfg = m.TLSConfig()
 		// :80 answers ACME challenges and redirects everything else to HTTPS.
 		http80 = m.HTTPHandler(nil)
 	}
-	https.TLSConfig.GetCertificate = px.KnownNamesOnly(https.TLSConfig.GetCertificate)
-	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
-	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
-	return https.ListenAndServeTLS("", "")
+	tlsCfg.GetCertificate = wrapGetCert(tlsCfg.GetCertificate)
+	return tlsCfg, http80, nil
 }
 
 func checkDomain(domain *string) error {
@@ -569,19 +583,29 @@ func describe(st api.State) string {
 }
 
 func printExposed(e api.Exposed) {
-	bare := false
+	bareLocal, bareEdge := false, false
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
-		fmt.Printf("https://%s → :%d", h, e.Hosts[h].Port)
+		host := e.Hosts[h]
+		fmt.Printf("https://%s → :%d", h, host.Port)
 		switch {
-		case e.Hosts[h].Public:
+		case host.Public:
 			fmt.Print("  (public: takes no token, anyone may use it)")
-		case e.Hosts[h].Tokens == 0:
+		case host.Tokens == 0:
 			fmt.Print("  (no token opens it yet)")
-			bare = true
+			if host.Endpoint != "" && host.Endpoint != proxy.LocalEdge {
+				bareEdge = true
+			} else {
+				bareLocal = true
+			}
 		}
 		fmt.Println()
 	}
-	if bare {
+	switch {
+	case bareLocal && bareEdge:
+		fmt.Println("make one with: cyac token create <box> [<pname>] (or with --edge for edge hosts)")
+	case bareEdge:
+		fmt.Println("make one with: cyac token create --edge <box> [<pname>]")
+	case bareLocal:
 		fmt.Println("make one with: cyac token create <box> [<pname>]")
 	}
 }
