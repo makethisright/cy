@@ -283,4 +283,50 @@ func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
 			t.Fatalf("noBalloon=%v resizes=%v, want true and empty", s.watches["a"].noBalloon, vm.resizes)
 		}
 	})
+
+	t.Run("timed-out first inflate reconciles and still deflates", func(t *testing.T) {
+		s := testServer(t)
+		s.Leases = t.TempDir()
+		vm := &fakeBalloonVM{memSize: 4096 * MiB, avail: 3500 * MiB, fail: errors.New("i/o timeout")}
+		s.Run.Runtimes = []driver.Runtime{vm}
+		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+
+		// First inflate errors after the VMM actually applied 256 MiB.
+		s.PollMetrics()
+		vm.balloon = 256 * MiB
+		if s.watches["a"].balloonInit {
+			t.Fatalf("balloonInit should be false after uncertain resize error")
+		}
+
+		// Agent goes silent: deflateBalloon reconciles via BalloonInfo and sends 0.
+		vm.fail = nil
+		vm.hung = true
+		s.PollMetrics()
+		if len(vm.resizes) != 1 || vm.resizes[0] != 0 {
+			t.Fatalf("resizes = %v, want [0]", vm.resizes)
+		}
+	})
+
+	t.Run("stale watch does not resize replacement VM run", func(t *testing.T) {
+		s := testServer(t)
+		s.Leases = t.TempDir()
+		vm := &fakeBalloonVM{memSize: 4096 * MiB, avail: 3500 * MiB}
+		s.Run.Runtimes = []driver.Runtime{vm}
+		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+
+		t1 := time.Now().Add(-time.Minute)
+		s.states = map[string]api.State{"cybox/a": {Phase: api.Running, Since: t1}}
+		s.PollMetrics()
+		oldWatch := s.watches["a"]
+
+		// Box restarts with a newer Since before a stale adjustBalloon runs.
+		s.states["cybox/a"] = api.State{Phase: api.Running, Since: time.Now()}
+		vm.resizes = nil
+		s.adjustBalloon("a", vm, &driver.Machine{Name: "a"}, oldWatch, 4096*MiB, 1024*MiB, api.Metrics{MemAvailable: 3500 * MiB})
+		if len(vm.resizes) != 0 {
+			t.Fatalf("stale watch resized replacement VM: %v", vm.resizes)
+		}
+	})
 }

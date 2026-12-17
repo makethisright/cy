@@ -36,6 +36,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		fatal(serveAgent())
 	}
+	if len(os.Args) > 2 && os.Args[1] == "exec" {
+		fatal(execResetOOM(os.Args[2:]))
+	}
 	// Manual / legacy poweroff helper; the host normally calls POST /poweroff.
 	if len(os.Args) > 1 && os.Args[1] == "poweroff" {
 		fatal(syscall.Kill(1, agent.PowerOffSignal))

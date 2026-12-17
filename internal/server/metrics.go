@@ -135,9 +135,25 @@ const (
 	balloonMaxHead    = 512 << 20 // 512 MiB maximum MemAvailable headroom
 )
 
+// sameRun reports whether box name is still on the same run that w was
+// created for (not stopped or restarted since w was captured).
+func (s *Server) sameRun(name string, w *watch) bool {
+	st := s.state(conf.KindBox, name)
+	if st.Phase != api.Running || st.Since.After(w.since) {
+		return false
+	}
+	s.watchMu.Lock()
+	cur := s.watches[name]
+	s.watchMu.Unlock()
+	return cur == w
+}
+
 // initBalloon reconciles w's balloon state from the VMM once per run,
 // returning whether the VM has a balloon device and its state is known.
 func (s *Server) initBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) bool {
+	if !s.sameRun(name, w) {
+		return false
+	}
 	s.watchMu.Lock()
 	if w.noBalloon {
 		s.watchMu.Unlock()
@@ -158,6 +174,9 @@ func (s *Server) initBalloon(name string, b driver.Ballooner, m *driver.Machine,
 	}
 	if err != nil {
 		slog.Warn("balloon info failed", "box", name, "err", err)
+		return false
+	}
+	if !s.sameRun(name, w) {
 		return false
 	}
 	s.watchMu.Lock()
@@ -184,7 +203,7 @@ func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machin
 	minBytes = min(minBytes, maxBytes)
 
 	target, change := nextBalloon(cur, maxBytes, minBytes, met.MemAvailable)
-	if !change {
+	if !change || !s.sameRun(name, w) {
 		return
 	}
 	if err := b.ResizeBalloon(m, target); err != nil {
@@ -194,6 +213,11 @@ func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machin
 			s.watchMu.Unlock()
 			return
 		}
+		// The VMM may have applied target before the error/timeout; force
+		// reconciliation on the next poll instead of trusting cached state.
+		s.watchMu.Lock()
+		w.balloonInit = false
+		s.watchMu.Unlock()
 		slog.Warn("balloon resize failed", "box", name, "bytes", target, "err", err)
 		return
 	}
@@ -205,6 +229,9 @@ func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machin
 // deflateBalloon drops the balloon to 0 when a VM's agent stops answering,
 // in case it is thrashing under memory pressure.
 func (s *Server) deflateBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) {
+	if !s.sameRun(name, w) {
+		return
+	}
 	s.watchMu.Lock()
 	if w.noBalloon {
 		s.watchMu.Unlock()
@@ -227,7 +254,7 @@ func (s *Server) deflateBalloon(name string, b driver.Ballooner, m *driver.Machi
 			}
 		}
 	}
-	if inited && cur == 0 {
+	if (inited && cur == 0) || !s.sameRun(name, w) {
 		return
 	}
 	if err := b.ResizeBalloon(m, 0); err != nil {
@@ -237,6 +264,9 @@ func (s *Server) deflateBalloon(name string, b driver.Ballooner, m *driver.Machi
 			s.watchMu.Unlock()
 			return
 		}
+		s.watchMu.Lock()
+		w.balloonInit = false
+		s.watchMu.Unlock()
 		slog.Warn("balloon deflate failed", "box", name, "err", err)
 		return
 	}
