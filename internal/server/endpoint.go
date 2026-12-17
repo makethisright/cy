@@ -13,9 +13,12 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/proxy"
 )
+
+func validEdge(name string) bool {
+	return name == proxy.LocalEdge || name == proxy.RemoteEdge
+}
 
 // Endpoint is a proxy serving exposed ports under a root domain: either
 // the local proxy or an attached remote edge.
@@ -117,16 +120,25 @@ func NewEndpointRegistry(localDomain string) *EndpointRegistry {
 // Attach marks remote endpoint name active with req's domain and assigned
 // hostnames.
 func (r *EndpointRegistry) Attach(name string, req api.EdgeAttach) error {
-	if name == "" || name == proxy.LocalEdge || !conf.ValidName(name) {
-		return fmt.Errorf("invalid endpoint name %q", name)
+	if name != proxy.RemoteEdge {
+		return fmt.Errorf("unsupported endpoint name %q", name)
 	}
 	domain := strings.TrimSuffix(strings.ToLower(req.Domain), ".")
 	if domain == "" {
 		return errors.New("endpoint domain is required")
 	}
 	hosts := make(map[string]string, len(req.Hosts))
+	seen := make(map[string]bool, len(req.Hosts))
 	for k, v := range req.Hosts {
-		hosts[k] = strings.ToLower(v)
+		v = strings.TrimSuffix(strings.ToLower(v), ".")
+		if v == "" {
+			return fmt.Errorf("empty host for %q", k)
+		}
+		if seen[v] {
+			return fmt.Errorf("host %q is assigned to more than one port", v)
+		}
+		seen[v] = true
+		hosts[k] = v
 	}
 	r.mu.Lock()
 	ep, ok := r.remotes[name]

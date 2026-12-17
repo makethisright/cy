@@ -46,24 +46,31 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 		ID: t.ID, Tenant: t.Tenant, Box: t.Box, Port: t.Port, Edges: t.Edges, Secret: t.Secret, Note: t.Note,
 		Created: t.Created, Expires: t.Expires, Hosts: []string{},
 	}
-	var loginDomain string
+	var fallbackDomain, hostDomain string
 	for _, ep := range s.Endpoints().Active() {
 		if !t.ForEdge(ep.Name()) {
 			continue
 		}
-		if loginDomain == "" {
-			loginDomain = ep.Domain()
+		if fallbackDomain == "" {
+			fallbackDomain = ep.Domain()
 		}
 		for _, box := range slices.Sorted(maps.Keys(routes)) {
 			r := routes[box]
 			for _, n := range slices.Sorted(maps.Keys(r.Ports)) {
 				if r.OnEdge(n, ep.Name()) && t.Covers(conf.TenantOf(box), box, n) {
 					if h, ok := ep.HostFor(box, n); ok {
+						if hostDomain == "" {
+							hostDomain = ep.Domain()
+						}
 						v.Hosts = append(v.Hosts, "https://"+h)
 					}
 				}
 			}
 		}
+	}
+	loginDomain := hostDomain
+	if loginDomain == "" {
+		loginDomain = fallbackDomain
 	}
 	if loginDomain != "" {
 		to := ""
@@ -111,8 +118,8 @@ func (s *Server) newToken(req api.NewToken) (token.Token, error) {
 		return token.Token{}, err
 	}
 	for _, e := range req.Edges {
-		if !conf.ValidName(e) {
-			return token.Token{}, fmt.Errorf("invalid edge name %q", e)
+		if !validEdge(e) {
+			return token.Token{}, fmt.Errorf("unsupported edge name %q", e)
 		}
 	}
 	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges)}

@@ -250,8 +250,11 @@ func listRoutes(c *client.Client, q, box string) error {
 			continue
 		}
 		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
-			// A host is <pname>.<box>.<root domain>.
-			pname, _, _ := strings.Cut(h, ".")
+			pname := b.Route.PortNames[h]
+			if pname == "" {
+				// Fallback for older daemons: <pname>.<box>.<root domain>.
+				pname, _, _ = strings.Cut(h, ".")
+			}
 			access := "token"
 			if slices.Contains(b.Route.Public, h) {
 				access = "public"
