@@ -125,9 +125,21 @@ type FileSyncer interface {
 	RemoveFile(m *Machine, path string) error
 }
 
+// BalloonInfo is the VMM's view of a running VM's memory and balloon,
+// in bytes.
+type BalloonInfo struct {
+	MemSize     uint64 // boot-time guest RAM size
+	BalloonSize uint64 // current target balloon size
+}
+
+// ErrNoBalloon is returned by a Ballooner when the running VM was started
+// without a balloon device.
+var ErrNoBalloon = errors.New("no balloon device")
+
 // Ballooner is implemented by runtimes whose guest memory balloon can be
-// resized while running.
+// inspected and resized while running.
 type Ballooner interface {
+	BalloonInfo(m *Machine) (BalloonInfo, error)
 	ResizeBalloon(m *Machine, bytes uint64) error
 }
 

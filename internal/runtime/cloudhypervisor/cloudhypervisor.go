@@ -157,7 +157,7 @@ func (Runtime) Stop(m *driver.Machine) error {
 	// ACPI power button covers a guest whose agent is gone, if systemd-logind
 	// runs there. Either way the VMM exits once the guest powers off.
 	agent.PowerOff(vsock(m))
-	api(m, "vm.power-button", nil)
+	api(m, http.MethodPut, "vm.power-button", nil, nil)
 	for range 60 {
 		if pid(m) == 0 {
 			return nil
@@ -192,11 +192,36 @@ func (Runtime) RemoveFile(m *driver.Machine, path string) error {
 	return agent.RemoveFile(vsock(m), path)
 }
 
+// BalloonInfo reads the VM's boot memory and current balloon size from
+// Cloud Hypervisor's vm.info endpoint.
+func (Runtime) BalloonInfo(m *driver.Machine) (driver.BalloonInfo, error) {
+	var info struct {
+		Config struct {
+			Memory struct {
+				Size uint64 `json:"size"`
+			} `json:"memory"`
+			Balloon *struct {
+				Size uint64 `json:"size"`
+			} `json:"balloon"`
+		} `json:"config"`
+	}
+	if err := api(m, http.MethodGet, "vm.info", nil, &info); err != nil {
+		return driver.BalloonInfo{}, err
+	}
+	if info.Config.Balloon == nil {
+		return driver.BalloonInfo{}, driver.ErrNoBalloon
+	}
+	return driver.BalloonInfo{
+		MemSize:     info.Config.Memory.Size,
+		BalloonSize: info.Config.Balloon.Size,
+	}, nil
+}
+
 // ResizeBalloon sets the VM's virtio-balloon target size in bytes.
 func (Runtime) ResizeBalloon(m *driver.Machine, size uint64) error {
-	return api(m, "vm.resize", struct {
+	return api(m, http.MethodPut, "vm.resize", struct {
 		DesiredBalloon uint64 `json:"desired_balloon"`
-	}{DesiredBalloon: size})
+	}{DesiredBalloon: size}, nil)
 }
 
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
@@ -228,29 +253,34 @@ func pid(m *driver.Machine) int {
 	return p
 }
 
-// api makes one PUT request to Cloud Hypervisor's API over its unix socket,
-// encoding body as JSON when non-nil.
-func api(m *driver.Machine, action string, body any) error {
+// api makes one request to Cloud Hypervisor's API over its unix socket,
+// encoding reqBody as JSON when non-nil and decoding JSON into respBody
+// when non-nil.
+func api(m *driver.Machine, method, action string, reqBody, respBody any) error {
 	sock := socket(m)
 	client := http.Client{
 		Timeout: 5 * time.Second,
-		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
-		}},
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			},
+		},
 	}
+	defer client.CloseIdleConnections()
 	var r io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
+	if reqBody != nil {
+		data, err := json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
 		r = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(http.MethodPut, "http://localhost/api/v1/"+action, r)
+	req, err := http.NewRequest(method, "http://localhost/api/v1/"+action, r)
 	if err != nil {
 		return err
 	}
-	if body != nil {
+	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
@@ -262,6 +292,9 @@ func api(m *driver.Machine, action string, body any) error {
 		var msg strings.Builder
 		io.Copy(&msg, resp.Body)
 		return fmt.Errorf("cloud-hypervisor %s: %s: %s", action, resp.Status, msg.String())
+	}
+	if respBody != nil {
+		return json.NewDecoder(resp.Body).Decode(respBody)
 	}
 	return nil
 }

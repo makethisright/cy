@@ -27,9 +27,10 @@ type watch struct {
 	last        *api.Metrics // the last answer, nil until one comes
 	noAgent     bool         // its runtime has nothing to ask
 	silent      bool         // logged as unresponsive
-	balloon     uint64       // last desired_balloon sent to the VMM, in bytes
-	balloonInit bool         // whether we have checked/set the balloon on this run
-	noBalloon   bool         // VMM rejected vm.resize (e.g. started without a balloon)
+	memSize     uint64       // boot-time guest RAM size from the VMM, in bytes
+	balloon     uint64       // last known desired_balloon, in bytes
+	balloonInit bool         // whether we have reconciled the balloon from the VMM
+	noBalloon   bool         // VMM confirmed the VM has no balloon device
 }
 
 // unresponsive reports whether w's box has had silentAfter to answer,
@@ -134,38 +135,70 @@ const (
 	balloonMaxHead    = 512 << 20 // 512 MiB maximum MemAvailable headroom
 )
 
-// adjustBalloon inflates or deflates box name's memory balloon based on its
-// last metrics, keeping MemAvailable near headroom without going below minBytes.
-func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch, maxBytes, minBytes uint64, met api.Metrics) {
+// initBalloon reconciles w's balloon state from the VMM once per run,
+// returning whether the VM has a balloon device and its state is known.
+func (s *Server) initBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) bool {
 	s.watchMu.Lock()
 	if w.noBalloon {
 		s.watchMu.Unlock()
-		return
+		return false
 	}
-	cur, inited := w.balloon, w.balloonInit
+	if w.balloonInit {
+		s.watchMu.Unlock()
+		return true
+	}
 	s.watchMu.Unlock()
 
-	target, change := nextBalloon(cur, maxBytes, minBytes, met.MemAvailable)
-	if !change && !inited && met.MemAvailable < balloonHeadroom(maxBytes) {
-		// After a daemon restart, ensure any pre-existing balloon is deflated
-		// when the guest is already low on available memory.
-		target, change = 0, true
-	}
-	if !change {
-		s.watchMu.Lock()
-		w.balloonInit = true
-		s.watchMu.Unlock()
-		return
-	}
-	if err := b.ResizeBalloon(m, target); err != nil {
-		slog.Warn("balloon resize failed, disabling for this run", "box", name, "bytes", target, "err", err)
+	info, err := b.BalloonInfo(m)
+	if errors.Is(err, driver.ErrNoBalloon) {
 		s.watchMu.Lock()
 		w.noBalloon = true
 		s.watchMu.Unlock()
+		return false
+	}
+	if err != nil {
+		slog.Warn("balloon info failed", "box", name, "err", err)
+		return false
+	}
+	s.watchMu.Lock()
+	w.memSize = info.MemSize
+	w.balloon = info.BalloonSize
+	w.balloonInit = true
+	s.watchMu.Unlock()
+	return true
+}
+
+// adjustBalloon inflates or deflates box name's memory balloon based on its
+// last metrics, keeping MemAvailable near headroom without going below minBytes.
+func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch, maxBytes, minBytes uint64, met api.Metrics) {
+	if !s.initBalloon(name, b, m, w) {
 		return
 	}
 	s.watchMu.Lock()
-	w.balloon, w.balloonInit = target, true
+	cur, memSize := w.balloon, w.memSize
+	s.watchMu.Unlock()
+
+	if memSize > 0 {
+		maxBytes = memSize
+	}
+	minBytes = min(minBytes, maxBytes)
+
+	target, change := nextBalloon(cur, maxBytes, minBytes, met.MemAvailable)
+	if !change {
+		return
+	}
+	if err := b.ResizeBalloon(m, target); err != nil {
+		if errors.Is(err, driver.ErrNoBalloon) {
+			s.watchMu.Lock()
+			w.noBalloon = true
+			s.watchMu.Unlock()
+			return
+		}
+		slog.Warn("balloon resize failed", "box", name, "bytes", target, "err", err)
+		return
+	}
+	s.watchMu.Lock()
+	w.balloon = target
 	s.watchMu.Unlock()
 }
 
@@ -173,13 +206,37 @@ func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machin
 // in case it is thrashing under memory pressure.
 func (s *Server) deflateBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) {
 	s.watchMu.Lock()
-	if w.noBalloon || w.balloon == 0 {
+	if w.noBalloon {
 		s.watchMu.Unlock()
 		return
 	}
+	inited, cur := w.balloonInit, w.balloon
 	s.watchMu.Unlock()
 
+	if !inited {
+		if s.initBalloon(name, b, m, w) {
+			s.watchMu.Lock()
+			inited, cur = w.balloonInit, w.balloon
+			s.watchMu.Unlock()
+		} else {
+			s.watchMu.Lock()
+			noBalloon := w.noBalloon
+			s.watchMu.Unlock()
+			if noBalloon {
+				return
+			}
+		}
+	}
+	if inited && cur == 0 {
+		return
+	}
 	if err := b.ResizeBalloon(m, 0); err != nil {
+		if errors.Is(err, driver.ErrNoBalloon) {
+			s.watchMu.Lock()
+			w.noBalloon = true
+			s.watchMu.Unlock()
+			return
+		}
 		slog.Warn("balloon deflate failed", "box", name, "err", err)
 		return
 	}
@@ -214,7 +271,7 @@ func nextBalloon(current, maxBytes, minBytes, memAvail uint64) (uint64, bool) {
 		if deflate >= current {
 			return 0, true
 		}
-		target := (current - deflate) &^ (balloonAlign - 1)
+		target := min((current-deflate)&^(balloonAlign-1), maxBalloon)
 		return target, target != current
 	}
 	if current > maxBalloon {

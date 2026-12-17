@@ -153,6 +153,11 @@ func TestNextBalloon(t *testing.T) {
 			cur:  2048 * MiB, maxB: 4096 * MiB, minB: 3072 * MiB, avail: 1000 * MiB,
 			want: 1024 * MiB, wantChange: true,
 		},
+		{
+			name: "min raised above current in low memory respects ceiling",
+			cur:  2048 * MiB, maxB: 4096 * MiB, minB: 3072 * MiB, avail: 400 * MiB,
+			want: 1024 * MiB, wantChange: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, change := nextBalloon(tc.cur, tc.maxB, tc.minB, tc.avail)
@@ -167,6 +172,9 @@ type fakeBalloonVM struct {
 	driver.Runtime
 	hung    bool
 	avail   uint64
+	memSize uint64
+	balloon uint64
+	infoErr error
 	resizes []uint64
 	fail    error
 }
@@ -179,10 +187,17 @@ func (f *fakeBalloonVM) Metrics(*driver.Machine) (api.Metrics, error) {
 	}
 	return api.Metrics{MemTotal: 1024 << 20, MemAvailable: f.avail}, nil
 }
+func (f *fakeBalloonVM) BalloonInfo(*driver.Machine) (driver.BalloonInfo, error) {
+	if f.infoErr != nil {
+		return driver.BalloonInfo{}, f.infoErr
+	}
+	return driver.BalloonInfo{MemSize: f.memSize, BalloonSize: f.balloon}, nil
+}
 func (f *fakeBalloonVM) ResizeBalloon(_ *driver.Machine, bytes uint64) error {
 	if f.fail != nil {
 		return f.fail
 	}
+	f.balloon = bytes
 	f.resizes = append(f.resizes, bytes)
 	return nil
 }
@@ -190,7 +205,7 @@ func (f *fakeBalloonVM) ResizeBalloon(_ *driver.Machine, bytes uint64) error {
 func TestPollMetricsBalloon(t *testing.T) {
 	s := testServer(t)
 	s.Leases = t.TempDir()
-	vm := &fakeBalloonVM{avail: 900 << 20}
+	vm := &fakeBalloonVM{avail: 900 << 20, memSize: 1024 << 20}
 	s.Run.Runtimes = []driver.Runtime{vm}
 	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
 	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
@@ -201,18 +216,71 @@ func TestPollMetricsBalloon(t *testing.T) {
 		t.Fatalf("after idle poll: resizes = %v, want one non-zero inflate", vm.resizes)
 	}
 
-	// Agent stops answering: balloon deflates immediately to 0.
+	// Transient resize error does not disable ballooning or emergency deflation.
+	vm.fail = errors.New("i/o timeout")
+	s.PollMetrics()
+	if s.watches["a"].noBalloon {
+		t.Fatalf("transient resize error should not set noBalloon")
+	}
+
+	// Agent stops answering after transient error clears: balloon deflates to 0.
+	vm.fail = nil
 	vm.hung = true
 	s.PollMetrics()
 	if len(vm.resizes) != 2 || vm.resizes[1] != 0 {
 		t.Fatalf("after hung poll: resizes = %v, want deflate to 0", vm.resizes)
 	}
+}
 
-	// Resize failure disables further attempts for this run.
-	vm.hung = false
-	vm.fail = errors.New("no balloon device")
-	s.PollMetrics()
-	if !s.watches["a"].noBalloon {
-		t.Fatalf("expected noBalloon after resize error")
-	}
+func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
+	const MiB = 1 << 20
+
+	t.Run("deadband then low memory deflates adopted balloon", func(t *testing.T) {
+		s := testServer(t)
+		s.Leases = t.TempDir()
+		vm := &fakeBalloonVM{memSize: 4096 * MiB, balloon: 1024 * MiB, avail: 550 * MiB}
+		s.Run.Runtimes = []driver.Runtime{vm}
+		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+
+		// First poll in deadband reconciles balloon=1024 MiB without resizing.
+		s.PollMetrics()
+		if len(vm.resizes) != 0 {
+			t.Fatalf("deadband poll resized: %v", vm.resizes)
+		}
+		// Subsequent low-memory poll deflates the adopted balloon to 0.
+		vm.avail = 200 * MiB
+		s.PollMetrics()
+		if len(vm.resizes) != 1 || vm.resizes[0] != 0 {
+			t.Fatalf("low-memory poll resizes = %v, want [0]", vm.resizes)
+		}
+	})
+
+	t.Run("failed first metrics poll deflates adopted balloon", func(t *testing.T) {
+		s := testServer(t)
+		s.Leases = t.TempDir()
+		vm := &fakeBalloonVM{memSize: 4096 * MiB, balloon: 1024 * MiB, hung: true}
+		s.Run.Runtimes = []driver.Runtime{vm}
+		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+
+		s.PollMetrics()
+		if len(vm.resizes) != 1 || vm.resizes[0] != 0 {
+			t.Fatalf("hung first poll resizes = %v, want [0]", vm.resizes)
+		}
+	})
+
+	t.Run("missing balloon device disables controller", func(t *testing.T) {
+		s := testServer(t)
+		s.Leases = t.TempDir()
+		vm := &fakeBalloonVM{avail: 900 * MiB, infoErr: driver.ErrNoBalloon}
+		s.Run.Runtimes = []driver.Runtime{vm}
+		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+
+		s.PollMetrics()
+		if !s.watches["a"].noBalloon || len(vm.resizes) != 0 {
+			t.Fatalf("noBalloon=%v resizes=%v, want true and empty", s.watches["a"].noBalloon, vm.resizes)
+		}
+	})
 }
