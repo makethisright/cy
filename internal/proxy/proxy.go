@@ -63,12 +63,36 @@ const (
 //go:embed splash.html
 var splash []byte
 
+// Endpoint names used in Route.Edges and token.Scope.Edges.
+const (
+	LocalEdge  = token.DefaultEdge
+	RemoteEdge = "edge"
+)
+
 // Route exposes a box's named ports. Nothing is reachable without one.
 type Route struct {
 	// Ports maps names to ports in the box; see Hosts.
 	Ports map[string]int `json:"ports,omitempty"`
 	// Public names take no token: anyone may use them.
 	Public map[string]bool `json:"public_ports,omitempty"`
+	// Edges maps port names to endpoints ("local", "edge"); absent means ["local"].
+	Edges map[string][]string `json:"edges,omitempty"`
+}
+
+// PortEdges returns the endpoints serving port name, defaulting to ["local"].
+func (r Route) PortEdges(name string) []string {
+	if edges := r.Edges[name]; len(edges) > 0 {
+		return edges
+	}
+	return []string{LocalEdge}
+}
+
+// OnEdge reports whether port name is exposed on edge.
+func (r Route) OnEdge(name, edge string) bool {
+	if edge == "" {
+		edge = LocalEdge
+	}
+	return slices.Contains(r.PortEdges(name), edge)
 }
 
 // Hosts returns the hosts box answers at under domain, with their ports:
@@ -106,10 +130,35 @@ type Table struct {
 	Tokens *token.Store // what opens the hosts
 	// Domain is the root domain; port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
+	// Edge selects which endpoint this table serves; empty means LocalEdge.
+	Edge string
+	// HostFunc optionally resolves the hostname for (box, port). When nil or
+	// returning ok=false, Host(port, box, Domain) is used (or <port>.<box>
+	// if Domain is empty).
+	HostFunc func(box, port string) (string, bool)
 
 	reloadMu sync.Mutex // one Reload at a time, so an older read can't publish last
 	mu       sync.RWMutex
 	hosts    map[string]Target // by lowercased host
+}
+
+func (t *Table) edge() string {
+	if t.Edge == "" {
+		return LocalEdge
+	}
+	return t.Edge
+}
+
+func (t *Table) hostFor(box, port string) string {
+	if t.HostFunc != nil {
+		if h, ok := t.HostFunc(box, port); ok && h != "" {
+			return hostname(h)
+		}
+	}
+	if t.Domain != "" {
+		return Host(port, box, t.Domain)
+	}
+	return strings.ToLower(port + "." + box)
 }
 
 // Reload rebuilds the table from the routes and the conf. A route whose
@@ -128,6 +177,7 @@ func (t *Table) Reload() error {
 	if err != nil {
 		return err
 	}
+	edge := t.edge()
 	hosts := map[string]Target{}
 	for name, r := range saved {
 		b := c.Boxes[name]
@@ -135,7 +185,10 @@ func (t *Table) Reload() error {
 			continue
 		}
 		for pname, port := range r.Ports {
-			hosts[Host(pname, name, t.Domain)] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
+			if !r.OnEdge(pname, edge) {
+				continue
+			}
+			hosts[t.hostFor(name, pname)] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
 		}
 	}
 	t.mu.Lock()
@@ -189,9 +242,10 @@ func (t *Table) state() (State, error) {
 	if t.Tokens == nil {
 		return st, nil
 	}
+	edge := t.edge()
 	toks, err := t.Tokens.List()
 	for _, tok := range toks {
-		if tok.Live(time.Now()) {
+		if tok.Live(time.Now()) && tok.ForEdge(edge) {
 			st.Grants = append(st.Grants, Grant{Hash: token.Hash(tok.Secret), Scope: tok.Scope, Expires: tok.Expires})
 		}
 	}
@@ -203,12 +257,19 @@ func (t *Table) state() (State, error) {
 // outlive a daemon that stopped answering.
 const staleAfter = 15 * time.Second
 
+// Backend supplies the proxy with exposed hosts, live token grants, and
+// connections to exposed ports.
+type Backend interface {
+	State(ctx context.Context) (State, error)
+	Dial(ctx context.Context, host string, port uint16) (net.Conn, error)
+}
+
 // Server is the proxy. It runs as its own unprivileged user, on no box's
-// network: the daemon tells it the exposed hosts and hands it
-// connections to them (see ServeBroker).
+// network: Backend tells it the exposed hosts and hands it connections to
+// them.
 type Server struct {
-	Domain string // the root domain
-	Broker string // the daemon's broker socket
+	Domain  string  // the root domain
+	Backend Backend // supplies routes, grants, and box connections
 
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
@@ -227,7 +288,7 @@ type Server struct {
 	dial func(ctx context.Context, host string, port uint16) (net.Conn, error)
 }
 
-// Refresh fetches the exposed hosts from the daemon.
+// Refresh fetches the exposed hosts from the backend.
 func (s *Server) Refresh() error {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
@@ -235,8 +296,11 @@ func (s *Server) Refresh() error {
 }
 
 func (s *Server) refresh() error {
+	if s.Backend == nil {
+		return nil
+	}
 	s.tried = time.Now()
-	st, err := fetchState(s.Broker)
+	st, err := s.Backend.State(context.Background())
 	if err != nil {
 		return err
 	}
@@ -337,11 +401,11 @@ func (s *Server) cached(find func(), ok *bool) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		*ok = false
-		if s.Broker == "" || time.Since(s.fresh) <= staleAfter {
+		if s.Backend == nil || time.Since(s.fresh) <= staleAfter {
 			find()
 		}
 	}
-	if try(); *ok || s.Broker == "" {
+	if try(); *ok || s.Backend == nil {
 		return
 	}
 	s.refreshMu.Lock()
@@ -362,9 +426,7 @@ func (s *Server) boxTransport() *http.Transport {
 	s.once.Do(func() {
 		dial := s.dial
 		if dial == nil {
-			dial = func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-				return dialBroker(ctx, s.Broker, host, port)
-			}
+			dial = s.Backend.Dial
 		}
 		s.transport = &http.Transport{
 			Proxy: nil, // never an outbound proxy from the environment

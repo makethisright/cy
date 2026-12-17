@@ -86,7 +86,7 @@ func (s *Server) SyncBoxFiles() {
 
 // boxFiles is what SyncBoxFiles keeps in box name, with r its route.
 func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
-	data, err := json.Marshal(boxInfo(name, s.Domain, r))
+	data, err := json.Marshal(boxInfoForEndpoints(name, s.Domain, s.Endpoints().Active(), r))
 	if err != nil {
 		return nil
 	}
@@ -187,12 +187,34 @@ type boxFileWrite struct {
 	ok   bool
 }
 
-// boxInfo is what box name learns about itself, with r its route.
+// boxInfo is what box name learns about itself, with r its route on domain.
 func boxInfo(name, domain string, r proxy.Route) api.BoxInfo {
+	return boxInfoForEndpoints(name, domain, []Endpoint{&LocalEndpoint{domain: strings.ToLower(domain)}}, r)
+}
+
+// boxInfoForEndpoints builds BoxInfo for box name across all active endpoints.
+func boxInfoForEndpoints(name, domain string, endpoints []Endpoint, r proxy.Route) api.BoxInfo {
 	info := api.BoxInfo{Name: conf.NameOf(name), Tenant: conf.TenantOf(name), Domain: domain, Internal: conf.NameOf(name) + "." + render.Domain, Ports: map[string]api.BoxPort{}}
 	for n, port := range r.Ports {
-		h := proxy.Host(n, name, domain)
-		info.Ports[n] = api.BoxPort{Port: port, Host: h, URL: "https://" + h + "/"}
+		var hosts, urls []string
+		for _, ep := range endpoints {
+			if !ep.Active() || !r.OnEdge(n, ep.Name()) {
+				continue
+			}
+			if h, ok := ep.HostFor(name, n); ok && h != "" {
+				hosts = append(hosts, h)
+				urls = append(urls, "https://"+h+"/")
+			}
+		}
+		if len(hosts) == 0 {
+			continue
+		}
+		bp := api.BoxPort{Port: port, Host: hosts[0], URL: urls[0]}
+		if len(hosts) > 1 {
+			bp.Hosts = hosts
+			bp.URLs = urls
+		}
+		info.Ports[n] = bp
 	}
 	return info
 }

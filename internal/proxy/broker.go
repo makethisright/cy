@@ -36,8 +36,11 @@ import (
 // The proxy can only name hosts, so it reaches exposed ports and nothing
 // else, not the VMs' exec agents either.
 
-// DefaultBroker is where the daemon serves the proxy.
+// DefaultBroker is where the daemon serves the local proxy.
 const DefaultBroker = "/run/cyac/proxy.sock"
+
+// DefaultEdgeBroker is where the daemon serves the edge connector.
+const DefaultEdgeBroker = "/run/cyac/edge.sock"
 
 type brokerRequest struct {
 	Op   string `json:"op"`
@@ -128,10 +131,25 @@ func brokerCall(ctx context.Context, sock string, req brokerRequest) (*net.UnixC
 	return c.(*net.UnixConn), nil
 }
 
+// UnixBroker talks to the daemon over its local Unix broker socket.
+type UnixBroker struct {
+	Socket string
+}
+
+// State fetches the exposed hosts and live tokens from the daemon.
+func (u *UnixBroker) State(ctx context.Context) (State, error) {
+	return fetchState(ctx, u.Socket)
+}
+
+// Dial asks the daemon for a connection to host's box on port.
+func (u *UnixBroker) Dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
+	return dialBroker(ctx, u.Socket, host, port)
+}
+
 // fetchState asks the daemon for the exposed hosts and live tokens.
-func fetchState(sock string) (State, error) {
+func fetchState(ctx context.Context, sock string) (State, error) {
 	var st State
-	c, err := brokerCall(context.Background(), sock, brokerRequest{Op: "state"})
+	c, err := brokerCall(ctx, sock, brokerRequest{Op: "state"})
 	if err != nil {
 		return st, err
 	}

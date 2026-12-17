@@ -16,6 +16,7 @@ import (
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/client"
 	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cy/internal/proxy"
 )
 
 // apiClient talks to the daemon on $CYAC_SOCKET.
@@ -91,7 +92,7 @@ image (a tag that moved), or always with --force; restarts it if it runs.`,
 	}
 	reseed.Flags().BoolVar(&force, "force", false, "reseed even if the image is the same")
 
-	var public bool
+	var public, onEdge, edgeOnly bool
 	expose := &cobra.Command{
 		Use:     "expose <box> [<pname>=<port>...]",
 		GroupID: "access",
@@ -99,7 +100,8 @@ image (a tag that moved), or always with --force; restarts it if it runs.`,
 		Long: `Serves each <pname>=<port> at https://<pname>.<box>.<root domain>, along
 with the image's cyac.nullvoid.space/expose.<pname>=<port> labels; ports
 exposed before stay. A host takes any token that covers it; with --public,
-the ports given take none, without it they take one.`,
+the ports given take none, without it they take one. With --edge, the ports
+are also served on the remote edge; with --edge --only, only on the edge.`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -115,8 +117,12 @@ the ports given take none, without it they take one.`,
 				}
 				ports[name] = port
 			}
+			req := api.Expose{Ports: ports, Public: public, Only: edgeOnly}
+			if onEdge {
+				req.Edges = []string{proxy.RemoteEdge}
+			}
 			var e api.Exposed
-			if err := apiClient().Do("PUT", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route", api.Expose{Ports: ports, Public: public}, &e); err != nil {
+			if err := apiClient().Do("PUT", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route", req, &e); err != nil {
 				return err
 			}
 			printExposed(e)
@@ -124,7 +130,10 @@ the ports given take none, without it they take one.`,
 		},
 	}
 	expose.Flags().BoolVar(&public, "public", false, "the ports given take no token: anyone may use them")
+	expose.Flags().BoolVar(&onEdge, "edge", false, "also expose on the remote edge")
+	expose.Flags().BoolVar(&edgeOnly, "only", false, "expose only on the selected edge (with --edge)")
 
+	var unexposeEdge bool
 	unexpose := &cobra.Command{
 		Use:               "unexpose <box> [<pname>...]",
 		GroupID:           "access",
@@ -133,9 +142,13 @@ the ports given take none, without it they take one.`,
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
 			q := url.Values{"port": args[1:]}
+			if unexposeEdge {
+				q.Add("edge", proxy.RemoteEdge)
+			}
 			return apiClient().Do("DELETE", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route?"+q.Encode(), nil, nil)
 		},
 	}
+	unexpose.Flags().BoolVar(&unexposeEdge, "edge", false, "remove from the remote edge only (keeps local)")
 
 	var routesIn tenants
 	routes := &cobra.Command{
@@ -231,7 +244,7 @@ func listRoutes(c *client.Client, q, box string) error {
 		return fmt.Errorf("no box %q", box)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "BOX\tPNAME\tHOST\tPORT\tACCESS")
+	fmt.Fprintln(w, "BOX\tPNAME\tHOST\tPORT\tACCESS\tENDPOINT")
 	for _, b := range boxes {
 		if (box != "" && b.Name != box) || b.Route == nil {
 			continue
@@ -243,7 +256,11 @@ func listRoutes(c *client.Client, q, box string) error {
 			if slices.Contains(b.Route.Public, h) {
 				access = "public"
 			}
-			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\n", shortName(b.Name), pname, h, b.Route.Hosts[h], access)
+			ep := b.Route.Endpoints[h]
+			if ep == "" {
+				ep = proxy.LocalEdge
+			}
+			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\t%s\n", shortName(b.Name), pname, h, b.Route.Hosts[h], access, ep)
 		}
 	}
 	return w.Flush()
