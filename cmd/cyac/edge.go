@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -269,15 +270,19 @@ func serveEdge(o edgeServeOptions) error {
 
 	httpSrv := proxyServer(":80", http80)
 	httpsSrv := proxyServer(":443", px)
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		if tln != nil {
 			tln.Close()
 		}
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(shutCtx)
-		_ = httpsSrv.Shutdown(shutCtx)
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = httpSrv.Shutdown(shutCtx) })
+		wg.Go(func() { _ = httpsSrv.Shutdown(shutCtx) })
+		wg.Wait()
 	}()
 
 	go func() {
@@ -296,6 +301,7 @@ func serveEdge(o edgeServeOptions) error {
 		if err := httpsSrv.Serve(demux); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
+		<-shutdownDone
 		return nil
 	}
 	httpsSrv.TLSConfig = httpsTLS
@@ -303,6 +309,7 @@ func serveEdge(o edgeServeOptions) error {
 	if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-shutdownDone
 	return nil
 }
 

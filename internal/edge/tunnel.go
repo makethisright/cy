@@ -294,11 +294,21 @@ func (b *TunnelBackend) Dial(ctx context.Context, host string, port uint16) (net
 		deadline = d
 	}
 	stream.SetDeadline(deadline)
+	hsDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			stream.SetDeadline(time.Now())
+		case <-hsDone:
+		}
+	}()
 	if err := json.NewEncoder(stream).Encode(streamRequest{Op: "dial", Host: host, Port: port}); err != nil {
+		close(hsDone)
 		stream.Close()
 		return nil, err
 	}
 	line, err := readLine(stream, 512)
+	close(hsDone)
 	if err != nil {
 		stream.Close()
 		return nil, err
@@ -524,8 +534,8 @@ func (c *Connector) runReconciler(stop <-chan struct{}) {
 				reconcile()
 			}
 		case <-stop:
-			// Final ordered detach if still attached on shutdown.
-			if attached && c.OnDetach != nil {
+			// Final ordered detach if attached or if a prior attach may have been applied.
+			if (attached || needsRetry) && c.OnDetach != nil {
 				_ = c.OnDetach()
 			}
 			return

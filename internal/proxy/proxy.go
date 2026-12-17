@@ -23,8 +23,10 @@ package proxy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -451,14 +453,16 @@ func (s *Server) cached(find func(), ok *bool) {
 
 type dialHostKey struct{}
 
-// poolHost returns a synthetic host key for http.Transport's connection pool
-// that binds reuse to (Peer, Edge, Box, Name, host), preventing a reassigned
-// or taken-over host from reusing a connection to a different box or backend.
+// poolHost returns a normalization-stable synthetic host key for
+// http.Transport's connection pool that binds reuse to (Peer, Edge, Box, Name,
+// host), preventing a reassigned or taken-over host from reusing a connection
+// to a different box or backend.
 func poolHost(host string, h HostRecord) string {
 	if h.Box == "" && h.Name == "" && h.Edge == "" && h.Peer == "" {
 		return host
 	}
-	return fmt.Sprintf("%d.%s.%d.%s.%d.%s.%s.%s", len(h.Peer), h.Peer, len(h.Edge), h.Edge, len(h.Box), h.Box, h.Name, host)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s|%d:%s|%d:%s|%d:%s", len(h.Peer), h.Peer, len(h.Edge), h.Edge, len(h.Box), h.Box, len(h.Name), h.Name)))
+	return hex.EncodeToString(sum[:16]) + "." + host
 }
 
 // boxTransport reaches boxes through connections the daemon opens. Boxes
