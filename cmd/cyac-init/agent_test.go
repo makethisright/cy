@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -121,6 +122,11 @@ func TestExecWebSocket(t *testing.T) {
 }
 
 func TestExecWebSocketResize(t *testing.T) {
+	sttyPath, err := exec.LookPath("stty")
+	if err != nil {
+		t.Skipf("stty not found in PATH: %v", err)
+	}
+
 	uds := startTestAgent(t, "/proc", configPath, func() error { return nil })
 	ws, err := agent.DialExec(uds)
 	if err != nil {
@@ -131,7 +137,7 @@ func TestExecWebSocketResize(t *testing.T) {
 	// Wait for a line so resize arrives before stty reads the PTY size.
 	raw, _ := json.Marshal(agent.ExecMessage{
 		Type: "start",
-		Args: []string{"sh", "-c", "read _; stty size"},
+		Args: []string{"sh", "-c", `read _; "$1" size`, "sh", sttyPath},
 		Rows: 24,
 		Cols: 80,
 	})
