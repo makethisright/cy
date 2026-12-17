@@ -259,6 +259,9 @@ func (b *TunnelBackend) Dial(ctx context.Context, host string, port uint16) (net
 	if !ok || ps == nil || len(sessions) == 0 {
 		return nil, fmt.Errorf("no active tunnel for %s", host)
 	}
+	if wantPeer, _, hasTarget := proxy.DialTarget(ctx); hasTarget && wantPeer != "" && peer != wantPeer {
+		return nil, fmt.Errorf("host %s is no longer owned by peer %s", host, wantPeer)
+	}
 
 	start := int(ps.next.Add(1) - 1)
 	var stream net.Conn
@@ -295,21 +298,27 @@ func (b *TunnelBackend) Dial(ctx context.Context, host string, port uint16) (net
 	}
 	stream.SetDeadline(deadline)
 	hsDone := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-ctx.Done():
 			stream.SetDeadline(time.Now())
 		case <-hsDone:
 		}
 	}()
-	if err := json.NewEncoder(stream).Encode(streamRequest{Op: "dial", Host: host, Port: port}); err != nil {
-		close(hsDone)
+	err := json.NewEncoder(stream).Encode(streamRequest{Op: "dial", Host: host, Port: port})
+	var line string
+	if err == nil {
+		line, err = readLine(stream, 512)
+	}
+	close(hsDone)
+	<-watchDone
+	if err != nil {
 		stream.Close()
 		return nil, err
 	}
-	line, err := readLine(stream, 512)
-	close(hsDone)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		stream.Close()
 		return nil, err
 	}
@@ -416,8 +425,21 @@ func (m *MultiBackend) State(ctx context.Context) (proxy.State, error) {
 	return merged, nil
 }
 
-// Dial routes to Local for local hosts and to Tunnel otherwise.
+// Dial routes to Local for local hosts and to Tunnel otherwise, honoring the
+// authorized (peer, edge) target in ctx when present.
 func (m *MultiBackend) Dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
+	if _, edgeName, ok := proxy.DialTarget(ctx); ok {
+		if edgeName == "" || edgeName == proxy.LocalEdge {
+			if m.Local == nil {
+				return nil, fmt.Errorf("no local backend for %s", host)
+			}
+			return m.Local.Dial(ctx, host, port)
+		}
+		if m.Tunnel == nil {
+			return nil, fmt.Errorf("no tunnel backend for %s", host)
+		}
+		return m.Tunnel.Dial(ctx, host, port)
+	}
 	lh := strings.ToLower(host)
 	m.mu.RLock()
 	isLocal := m.localHosts[lh]

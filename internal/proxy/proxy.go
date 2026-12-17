@@ -453,6 +453,20 @@ func (s *Server) cached(find func(), ok *bool) {
 
 type dialHostKey struct{}
 
+type dialTargetKey struct{}
+
+type dialTarget struct {
+	peer string
+	edge string
+}
+
+// DialTarget returns the authenticated (peer, edge) that authorized the
+// request being dialed, if present in ctx.
+func DialTarget(ctx context.Context) (peer, edge string, ok bool) {
+	t, ok := ctx.Value(dialTargetKey{}).(dialTarget)
+	return t.peer, t.edge, ok
+}
+
 // poolHost returns a normalization-stable synthetic host key for
 // http.Transport's connection pool that binds reuse to (Peer, Edge, Box, Name,
 // host), preventing a reassigned or taken-over host from reusing a connection
@@ -597,7 +611,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, o
 			// The transport asks the daemon for this host and port (see
 			// ServeBroker), and poolHost + port keys its connection pool.
 			host := hostname(pr.In.Host)
-			pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), dialHostKey{}, host))
+			ctx := context.WithValue(pr.Out.Context(), dialHostKey{}, host)
+			ctx = context.WithValue(ctx, dialTargetKey{}, dialTarget{peer: h.Peer, edge: h.Edge})
+			pr.Out = pr.Out.WithContext(ctx)
 			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(poolHost(host, h), strconv.Itoa(int(h.Port)))})
 			pr.Out.Host = pr.In.Host // apps see the public hostname
 			pr.SetXForwarded()
