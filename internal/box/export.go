@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -14,9 +13,7 @@ import (
 )
 
 // Snapshot snapshots name's dataset and its disks as snap, all at one
-// instant: a running workload's disks as if its power was cut then. It
-// returns the disks there are to send (see Send), the dataset's own files
-// as "" first.
+// instant, returning the disks to send ("" for the dataset's own files first).
 func (s Store) Snapshot(name, snap string) ([]string, error) {
 	if err := sh.Run("zfs", "snapshot", "-r", s.dataset(name)+"@"+snap); err != nil {
 		return nil, err
@@ -25,7 +22,6 @@ func (s Store) Snapshot(name, snap string) ([]string, error) {
 	for _, d := range []string{Root, Data, Prev} {
 		ok, err := exists(s.volume(name, d) + "@" + snap)
 		if err == nil && !ok && d == Root {
-			// A reseed is between its renames.
 			err = fmt.Errorf("%s has no root disk right now; try again", name)
 		}
 		if err != nil {
@@ -43,41 +39,29 @@ func (s Store) DropSnapshot(name, snap string) error {
 	return sh.Run("zfs", "destroy", "-r", s.dataset(name)+"@"+snap)
 }
 
-// Send returns a zfs send of disk of name as at snap, or of the dataset's
-// own files for "": a full stream, even of a disk cloned from an image,
-// so a host without that image can receive it. Closing it waits for zfs
-// send.
-func (s Store) Send(name, disk, snap string) (io.ReadCloser, error) {
+// Send streams a full `zfs send` of disk of name at snap (or the dataset
+// itself for "") to fn and waits for zfs send to finish.
+func (s Store) Send(name, disk, snap string, fn func(io.Reader) error) error {
 	at := s.of(name, disk) + "@" + snap
 	cmd := exec.Command("zfs", "send", at)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
-	if err == nil {
-		err = cmd.Start()
-	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &send{ReadCloser: out, cmd: cmd, stderr: &stderr, at: at}, nil
-}
-
-type send struct {
-	io.ReadCloser
-	cmd    *exec.Cmd
-	stderr *strings.Builder
-	at     string
-}
-
-func (s *send) Close() error {
-	s.ReadCloser.Close()
-	if err := s.cmd.Wait(); err != nil {
-		return fmt.Errorf("zfs send %s: %v: %s", s.at, err, strings.TrimSpace(s.stderr.String()))
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	return nil
+	fnErr := fn(out)
+	out.Close()
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		waitErr = fmt.Errorf("zfs send %s: %v: %s", at, waitErr, strings.TrimSpace(stderr.String()))
+	}
+	return errors.Join(fnErr, waitErr)
 }
 
-// of is name's dataset, or its zvol disk.
 func (s Store) of(name, disk string) string {
 	if disk == "" {
 		return s.dataset(name)
@@ -85,35 +69,34 @@ func (s Store) of(name, disk string) string {
 	return s.volume(name, disk)
 }
 
-// Receive makes disk of name, or its dataset for "", from a stream Send
-// made, of this or another workload, on this host or another. The
-// dataset comes first, and must not exist yet; it is left unmounted, for
-// Mount to mount. The stream may come from anywhere, so what it made
-// must be what was asked for: a filesystem with nothing in it, or a zvol.
+// Receive creates disk of name (or its unmounted dataset for "") from a
+// Send stream. Streams may come from untrusted exports, so it verifies the
+// received object is strictly a single filesystem or volume as requested.
 func (s Store) Receive(name, disk string, r io.Reader) error {
-	args := []string{"receive", "-u", "-o", "volmode=dev", s.volume(name, disk)}
+	ds := s.of(name, disk)
+	args := []string{"receive", "-u", "-o", "volmode=dev", ds}
 	want := "volume"
-	switch {
-	case disk == "":
-		if err := sh.Run("zfs", "create", "-p", path.Dir(s.dataset(name))); err != nil {
+	switch disk {
+	case "":
+		if err := sh.Run("zfs", "create", "-p", path.Dir(ds)); err != nil {
 			return err
 		}
-		args = []string{"receive", "-u", "-o", "mountpoint=" + s.Files(name), s.dataset(name)}
+		args = []string{"receive", "-u", "-o", "mountpoint=" + s.Files(name), ds}
 		want = "filesystem"
-	case disk != Root && disk != Data && disk != Prev:
+	case Root, Data, Prev:
+	default:
 		return fmt.Errorf("no disk %q", disk)
 	}
-	ds := s.of(name, disk)
 	cmd := exec.Command("zfs", args...)
 	cmd.Stdin = r
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("zfs receive %s: %v: %s", ds, err, strings.TrimSpace(string(out)))
 	}
-	out, err := exec.Command("zfs", "list", "-H", "-o", "name,type", "-r", "-t", "filesystem,volume", ds).Output()
+	got, err := sh.Output("zfs", "list", "-H", "-o", "name,type", "-r", "-t", "filesystem,volume", ds)
 	if err != nil {
-		return fmt.Errorf("zfs list %s: %w", ds, err)
+		return err
 	}
-	if got := strings.TrimSpace(string(out)); got != ds+"\t"+want {
+	if got != ds+"\t"+want {
 		return fmt.Errorf("the stream for %s made %q, not one %s", ds, got, want)
 	}
 	if disk == "" {
@@ -122,8 +105,7 @@ func (s Store) Receive(name, disk string, r io.Reader) error {
 	return waitDevice(ds)
 }
 
-// HasDataset reports whether name has a dataset, failing when zfs can't
-// say.
+// HasDataset reports whether name has a dataset.
 func (s Store) HasDataset(name string) (bool, error) { return exists(s.dataset(name)) }
 
 // DestroyAll destroys name's dataset, with its disks and files.
@@ -131,24 +113,20 @@ func (s Store) DestroyAll(name string) error {
 	return sh.Run("zfs", "destroy", "-r", s.dataset(name))
 }
 
-// exists reports whether ds exists. Unlike Exists, it fails when zfs
-// can't say, rather than take that for no.
+// exists reports whether ds exists, failing when zfs can't say.
 func exists(ds string) (bool, error) {
-	out, err := exec.Command("zfs", "list", "-H", "-o", "name", ds).CombinedOutput()
-	switch {
-	case err == nil:
+	err := sh.Run("zfs", "list", "-H", "-o", "name", ds)
+	if err == nil {
 		return true, nil
-	case strings.Contains(string(out), "dataset does not exist"):
+	}
+	if strings.Contains(err.Error(), "dataset does not exist") {
 		return false, nil
 	}
-	return false, fmt.Errorf("zfs list %s: %v: %s", ds, err, strings.TrimSpace(string(out)))
+	return false, err
 }
 
-// Reidentify changes what the workload's root disk says about who it is,
-// for a copy that should be told apart from the workload it came from:
-// with newKeys, it removes its SSH host keys, which sshd makes anew on
-// the next boot; and if oldHost is set and its hostname is still that, it
-// removes it and /etc/hosts, which the next start writes for the new name.
+// Reidentify removes SSH host keys (when newKeys) and /etc/hostname +
+// /etc/hosts (when hostname still equals oldHost) on the workload's root disk.
 func (s Store) Reidentify(name, oldHost string, newKeys bool) error {
 	return s.mounted(name, func(dirs []string) error {
 		root, err := os.OpenRoot(dirs[0])
@@ -162,11 +140,11 @@ func (s Store) Reidentify(name, oldHost string, newKeys bool) error {
 				return err
 			}
 		}
-		if host, err := fs.ReadFile(root.FS(), "etc/hostname"); err == nil && oldHost != "" && strings.TrimSpace(string(host)) == oldHost {
+		if host, err := root.ReadFile("etc/hostname"); err == nil && oldHost != "" && strings.TrimSpace(string(host)) == oldHost {
 			drop = append(drop, "etc/hostname", "etc/hosts")
 		}
 		for _, name := range drop {
-			if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}

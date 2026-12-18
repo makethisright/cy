@@ -1,7 +1,6 @@
 package run
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,15 +39,11 @@ func (r *Runner) ExportBox(name string) (*Export, error) {
 // takes them: "box" for the dataset's own files, then "disk/<disk>".
 func (e *Export) Each(fn func(stream string, r io.Reader) error) error {
 	for _, d := range e.disks {
-		rc, err := e.st.Send(e.name, d, e.Snap)
-		if err != nil {
-			return err
-		}
 		name := "box"
 		if d != "" {
 			name = "disk/" + d
 		}
-		if err := errors.Join(fn(name, rc), rc.Close()); err != nil {
+		if err := e.st.Send(e.name, d, e.Snap, func(r io.Reader) error { return fn(name, r) }); err != nil {
 			return err
 		}
 	}

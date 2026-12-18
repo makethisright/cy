@@ -19,10 +19,8 @@ import (
 
 // A workload's supervisor is its unit's `cyac run start`: it knows what
 // the workload is doing (api.State), tells the daemon of every change
-// (Runner.Report), and answers GET /state on a socket next to its record,
-// so a daemon that restarts can ask (see Supervised). Its ExecStopPost,
-// `cyac run stop`, reports the cleanup and the end the same way, without
-// a socket.
+// (Runner.Report), and serves its state on a unix socket next to its
+// record so a restarted daemon can query it (see Supervised).
 type supervisor struct {
 	kind, name string
 	report     func(kind, name string, st api.State) error
@@ -45,11 +43,9 @@ func (r *Runner) supervise(kind, name string) *supervisor {
 	return s
 }
 
-// reporter sends the latest state after every change. A change made while
-// a report is on its way goes in the next one; states in between are
-// skipped. A report that fails is sent again every few seconds until one
-// gets through. It stops once kick is closed and the last report is sent,
-// or has failed once more.
+// reporter sends the latest state after every change, coalescing bursts
+// and retrying failures every 2s until kick is closed and the final state
+// is sent (or fails once more).
 func (s *supervisor) reporter() {
 	defer close(s.done)
 	var retry <-chan time.Time
@@ -85,9 +81,6 @@ func (s *supervisor) state() api.State {
 }
 
 func (s *supervisor) update(fn func(st *api.State)) {
-	if s == nil {
-		return // a gateway's or network's run
-	}
 	s.mu.Lock()
 	old := s.st
 	fn(&s.st)
@@ -97,16 +90,14 @@ func (s *supervisor) update(fn func(st *api.State)) {
 	s.mu.Unlock()
 	select {
 	case s.kick <- struct{}{}:
-	default: // one is pending already
+	default:
 	}
 }
 
-// set moves to phase, busy with op.
 func (s *supervisor) set(phase, op string) {
 	s.update(func(st *api.State) { st.Phase, st.Op = phase, op })
 }
 
-// op is the Op of the current phase, for box.Store.Op.
 func (s *supervisor) op(op string) {
 	s.update(func(st *api.State) { st.Op = op })
 }
@@ -115,14 +106,13 @@ func (s *supervisor) running(runtime string) {
 	s.update(func(st *api.State) { st.Phase, st.Op, st.Runtime = api.Running, "", runtime })
 }
 
-// fail records err, if any, as why the workload is stopping.
 func (s *supervisor) fail(err error) {
 	if err != nil {
 		s.update(func(st *api.State) { st.Error = err.Error() })
 	}
 }
 
-// serve answers GET /state on path, until close.
+// serve answers GET /state on path until close.
 func (s *supervisor) serve(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -142,9 +132,7 @@ func (s *supervisor) serve(path string) error {
 	return nil
 }
 
-// close stops serving, and gives the reports still to go out time to:
-// one in flight and the last, each within the client's timeout. A daemon
-// that isn't running fails them at once.
+// close stops serving and waits up to 12s for pending reports to finish.
 func (s *supervisor) close() {
 	if s.ln != nil {
 		s.ln.Close() // removes the socket file
@@ -163,9 +151,7 @@ func (r *Runner) socket(kind, name string) string {
 
 func isWorkload(kind string) bool { return kind == conf.KindBox || kind == conf.KindService }
 
-// Supervised asks every supervisor that answers on its socket for its
-// state, and calls fn with each. A socket nobody answers on is a
-// supervisor that died, whose unit's cleanup reports the end.
+// Supervised asks every live supervisor socket for its state and calls fn.
 func (r *Runner) Supervised(fn func(kind, name string, st api.State)) error {
 	socks, err := filepath.Glob(filepath.Join(r.Dir, "*.sock"))
 	if err != nil {
@@ -180,11 +166,9 @@ func (r *Runner) Supervised(fn func(kind, name string, st api.State)) error {
 		if !isWorkload(kind) || !conf.ValidFullName(name) {
 			continue
 		}
-		st, err := askState(path)
-		if err != nil {
-			continue
+		if st, err := askState(path); err == nil {
+			fn(kind, name, st)
 		}
-		fn(kind, name, st)
 	}
 	return nil
 }

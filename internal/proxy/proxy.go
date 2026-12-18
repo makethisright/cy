@@ -21,6 +21,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -30,7 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -98,16 +99,6 @@ func (r Route) OnEdge(name, edge string) bool {
 	return slices.Contains(r.PortEdges(name), edge)
 }
 
-// Hosts returns the hosts box answers at under domain, with their ports:
-// <name>.<box>.<domain> for each named port.
-func Hosts(box, domain string, r Route) map[string]int {
-	hosts := map[string]int{}
-	for name, port := range r.Ports {
-		hosts[Host(name, box, domain)] = port
-	}
-	return hosts
-}
-
 // Host is where port name of box answers: <name>.<box>.<domain>.
 func Host(name, box, domain string) string {
 	return strings.ToLower(name + "." + box + "." + domain)
@@ -145,12 +136,7 @@ type Table struct {
 	hosts    map[string]Target // by lowercased host
 }
 
-func (t *Table) edge() string {
-	if t.Edge == "" {
-		return LocalEdge
-	}
-	return t.Edge
-}
+func (t *Table) edge() string { return cmp.Or(t.Edge, LocalEdge) }
 
 func (t *Table) hostFor(box, port string) (string, bool) {
 	if t.HostFunc != nil {
@@ -161,10 +147,7 @@ func (t *Table) hostFor(box, port string) (string, bool) {
 			return "", false
 		}
 	}
-	if t.Domain != "" {
-		return Host(port, box, t.Domain), true
-	}
-	return strings.ToLower(port + "." + box), true
+	return Host(port, box, t.Domain), true
 }
 
 // Reload rebuilds the table from the routes and the conf. A route whose
@@ -303,6 +286,7 @@ type Server struct {
 	tickets  map[string]ticket // see hop
 
 	once      sync.Once
+	rp        *httputil.ReverseProxy
 	transport atomic.Pointer[http.Transport]
 	// dial connects to an exposed host's port; the broker unless a test
 	// says.
@@ -347,8 +331,7 @@ func (s *Server) setState(st State, fresh time.Time) {
 
 func targetsChanged(old, cur map[string]HostRecord) bool {
 	for h, o := range old {
-		n, ok := cur[h]
-		if !ok || o.Box != n.Box || o.Name != n.Name || o.Port != n.Port || o.Edge != n.Edge || o.Peer != n.Peer {
+		if n, ok := cur[h]; !ok || o != n {
 			return true
 		}
 	}
@@ -438,6 +421,11 @@ func (s *Server) grant(h *HostRecord, tok string) (g Grant, ok bool) {
 	return g, ok
 }
 
+func (s *Server) hasGrant(h *HostRecord, tok string) bool {
+	_, ok := s.grant(h, tok)
+	return ok
+}
+
 // cached runs find on what the proxy last heard from the daemon, if that
 // isn't stale. A host or token find misses (*ok false) may be new since,
 // so it asks the daemon again, at most once a second, and finds again.
@@ -456,27 +444,26 @@ func (s *Server) cached(find func(), ok *bool) {
 	s.refreshMu.Lock()
 	if time.Since(s.tried) > time.Second {
 		if err := s.refresh(); err != nil {
-			log.Printf("proxy: %v", err)
+			slog.Warn("proxy refresh", "err", err)
 		}
 	}
 	s.refreshMu.Unlock()
 	try()
 }
 
-type dialHostKey struct{}
+type forwardCtxKey struct{}
 
-type dialTargetKey struct{}
-
-type dialTarget struct {
-	peer string
-	edge string
+type forwardMeta struct {
+	host string
+	h    HostRecord
+	ours bool
 }
 
 // DialTarget returns the authenticated (peer, edge) that authorized the
 // request being dialed, if present in ctx.
 func DialTarget(ctx context.Context) (peer, edge string, ok bool) {
-	t, ok := ctx.Value(dialTargetKey{}).(dialTarget)
-	return t.peer, t.edge, ok
+	m, ok := ctx.Value(forwardCtxKey{}).(forwardMeta)
+	return m.h.Peer, m.h.Edge, ok
 }
 
 // poolHost returns a normalization-stable synthetic host key for
@@ -491,25 +478,21 @@ func poolHost(host string, h HostRecord) string {
 	return hex.EncodeToString(sum[:16]) + "." + host
 }
 
-// boxTransport reaches boxes through connections the daemon opens. Boxes
-// are local, so connecting is quick or not happening. Nothing else has a
-// limit: a box may hold a long poll open before it answers, and the
-// request ends when the client goes away.
-func (s *Server) boxTransport() *http.Transport {
+func (s *Server) reverseProxy() *httputil.ReverseProxy {
 	s.once.Do(func() {
 		dial := s.dial
 		if dial == nil {
 			dial = s.Backend.Dial
 		}
-		s.transport.Store(&http.Transport{
+		tr := &http.Transport{
 			Proxy: nil, // never an outbound proxy from the environment
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
 				}
-				if realHost, ok := ctx.Value(dialHostKey{}).(string); ok && realHost != "" {
-					host = realHost
+				if m, ok := ctx.Value(forwardCtxKey{}).(forwardMeta); ok && m.host != "" {
+					host = m.host
 				}
 				p, err := strconv.ParseUint(port, 10, 16)
 				if err != nil {
@@ -520,9 +503,42 @@ func (s *Server) boxTransport() *http.Transport {
 			ExpectContinueTimeout: time.Second,
 			IdleConnTimeout:       90 * time.Second,
 			MaxIdleConnsPerHost:   16,
-		})
+		}
+		s.transport.Store(tr)
+		s.rp = &httputil.ReverseProxy{
+			Transport: tr,
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				m := pr.In.Context().Value(forwardCtxKey{}).(forwardMeta)
+				pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(poolHost(m.host, m.h), strconv.Itoa(int(m.h.Port)))})
+				pr.Out.Host = pr.In.Host // apps see the public hostname
+				pr.SetXForwarded()
+				for k := range pr.Out.Header {
+					if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cyac-") {
+						pr.Out.Header.Del(k)
+					}
+				}
+				// Our credentials are for the proxy, not the box.
+				pr.Out.Header.Del(exeHeader)
+				if m.ours {
+					pr.Out.Header.Del("Authorization")
+				}
+				stripCookie(pr.Out, cookieName)
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				resp.Header.Del("Origin-Agent-Cluster") // ours is already set
+				resp.Header.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
+				for i, c := range resp.Header["Set-Cookie"] {
+					resp.Header["Set-Cookie"][i] = hostOnly(c)
+				}
+				return nil
+			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				slog.Warn("proxy", "host", r.Host, "err", err)
+				boxUnavailable(w, r)
+			},
+		}
 	})
-	return s.transport.Load()
+	return s.rp
 }
 
 // HostPolicy only lets ACME issue certificates for the root domain and
@@ -580,20 +596,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Public {
 		// A token of ours in Authorization still isn't the box's. The
 		// server's timeouts stay: anyone may send these requests.
-		s.forward(w, r, h, authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok }))
+		s.forward(w, r, h, hasAuthToken(r, func(t string) bool { return s.hasGrant(nil, t) }))
 		return
 	}
 
 	// A header that isn't a token for this host is the app's own.
-	valid := func(tok string) bool { _, ok := s.grant(&h, tok); return ok }
-	tok, src := tokenFrom(r, valid)
+	authed, src := s.authFrom(r, &h)
 	// Any token of ours in Authorization is the proxy's, even one for
 	// other hosts, which this box mustn't see.
-	ours := src == fromBasic || src == fromBearer || authToken(r, func(t string) bool { _, ok := s.grant(nil, t); return ok })
-	if !valid(tok) {
+	ours := src == fromBasic || src == fromBearer || hasAuthToken(r, func(t string) bool { return s.hasGrant(nil, t) })
+	if !authed {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
 		if wantsPage(r) {
-			s.toRoot(w, r, url.Values{"to": {hostname(r.Host)}, "next": {r.URL.RequestURI()}})
+			s.toRoot(w, r, hostname(r.Host), r.URL.RequestURI())
 			return
 		}
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -614,50 +629,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.forward(w, r, h, ours)
 }
 
-// forward passes r on to host h, without our credentials: the cookie,
-// our headers, and Authorization if ours says it holds one of our tokens.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, ours bool) {
-	rp := &httputil.ReverseProxy{
-		Transport: s.boxTransport(),
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			// The transport asks the daemon for this host and port (see
-			// ServeBroker), and poolHost + port keys its connection pool.
-			host := hostname(pr.In.Host)
-			ctx := context.WithValue(pr.Out.Context(), dialHostKey{}, host)
-			ctx = context.WithValue(ctx, dialTargetKey{}, dialTarget{peer: h.Peer, edge: h.Edge})
-			pr.Out = pr.Out.WithContext(ctx)
-			pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(poolHost(host, h), strconv.Itoa(int(h.Port)))})
-			pr.Out.Host = pr.In.Host // apps see the public hostname
-			pr.SetXForwarded()
-			for k := range pr.Out.Header {
-				if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cyac-") {
-					pr.Out.Header.Del(k)
-				}
-			}
-			// Our credentials are for the proxy, not the box. An
-			// Authorization header that isn't one of our tokens is the app's.
-			pr.Out.Header.Del(exeHeader)
-			if ours {
-				pr.Out.Header.Del("Authorization")
-			}
-			stripCookies(pr.Out, cookieName)
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			resp.Header.Del("Origin-Agent-Cluster") // ours is already set
-			// What we let through depends on fetch metadata, so a browser
-			// mustn't hand a sibling what it cached for this host's pages.
-			resp.Header.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
-			for i, c := range resp.Header["Set-Cookie"] {
-				resp.Header["Set-Cookie"][i] = hostOnly(c)
-			}
-			return nil
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			log.Printf("proxy %s: %v", r.Host, err)
-			boxUnavailable(w, r)
-		},
-	}
-	rp.ServeHTTP(w, r)
+	ctx := context.WithValue(r.Context(), forwardCtxKey{}, forwardMeta{host: hostname(r.Host), h: h, ours: ours})
+	s.reverseProxy().ServeHTTP(w, r.WithContext(ctx))
 }
 
 // rootLogin is the root domain's login: it takes a token from a link
@@ -686,11 +660,11 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	have := rootTokens(r)
 	if tok != "" {
-		if _, ok := s.grant(h, tok); !ok {
+		if !s.hasGrant(h, tok) {
 			askToken(w, r, to, next, true)
 			return
 		}
-		have = slices.DeleteFunc(have, func(t string) bool { _, ok := s.grant(nil, t); return !ok || t == tok })
+		have = slices.DeleteFunc(have, func(t string) bool { return !s.hasGrant(nil, t) || t == tok })
 		have = append([]string{tok}, have...)[:min(len(have)+1, maxRootTokens)]
 		setCookie(w, strings.Join(have, "."), cookieAge)
 	}
@@ -703,7 +677,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, t := range have {
-		if _, ok := s.grant(h, t); ok {
+		if s.hasGrant(h, t) {
 			s.hop(w, r, to, t, next)
 			return
 		}
@@ -758,19 +732,19 @@ func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h HostRecord)
 		return
 	}
 	host := hostname(r.Host)
-	id := q.Get("ticket")
-	if id == "" {
-		s.toRoot(w, r, url.Values{"to": {host}, "next": {q.Get("next")}})
-		return
+	var t ticket
+	if id := q.Get("ticket"); id != "" {
+		s.ticketMu.Lock()
+		t, ok = s.tickets[id]
+		delete(s.tickets, id)
+		s.ticketMu.Unlock()
+	} else {
+		ok = false
 	}
-	s.ticketMu.Lock()
-	t, ok := s.tickets[id]
-	delete(s.tickets, id)
-	s.ticketMu.Unlock()
 	// The token may have gone since the root handed the ticket out.
 	g, live := s.grant(&h, t.tok)
 	if !ok || t.host != host || time.Now().After(t.exp) || !live {
-		s.toRoot(w, r, url.Values{"to": {host}, "next": {q.Get("next")}})
+		s.toRoot(w, r, host, q.Get("next"))
 		return
 	}
 	age := cookieAge
@@ -816,12 +790,14 @@ func LoginURL(domain, tok, to string) string {
 	return (&url.URL{Scheme: "https", Host: strings.ToLower(domain), Path: loginPath, RawQuery: q.Encode()}).String()
 }
 
-// toRoot sends the browser to the root's login with q, minus what's empty.
-func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, q url.Values) {
-	for k, v := range q {
-		if len(v) == 0 || v[0] == "" {
-			delete(q, k)
-		}
+// toRoot sends the browser to the root's login for to and next.
+func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, to, next string) {
+	q := url.Values{}
+	if to != "" {
+		q.Set("to", to)
+	}
+	if next != "" {
+		q.Set("next", next)
 	}
 	u := url.URL{Scheme: "https", Host: strings.ToLower(s.Domain), Path: loginPath, RawQuery: q.Encode()}
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
@@ -850,47 +826,44 @@ const (
 	exeHeader  = "X-Exedev-Authorization"
 )
 
-// tokenFrom finds the token for a host: a bearer token in
-// X-Cyac-Authorization or X-Exedev-Authorization, else a bearer token or
-// basic-auth password in Authorization if valid says it opens the host
-// (otherwise it belongs to the app), else the cookie.
-func tokenFrom(r *http.Request, valid func(string) bool) (tok string, src int) {
+// authFrom checks whether r carries a valid token for h, and reports its source.
+func (s *Server) authFrom(r *http.Request, h *HostRecord) (bool, int) {
 	for _, k := range []string{cyacHeader, exeHeader} {
 		if v := r.Header.Get(k); v != "" {
 			if b, ok := bearer(v); ok {
 				v = b
 			}
-			return v, fromHeader
+			return s.hasGrant(h, v), fromHeader
 		}
 	}
-	if v, ok := bearer(r.Header.Get("Authorization")); ok && valid(v) {
-		return v, fromBearer
+	if tok, src, ok := authCred(r.Header.Get("Authorization")); ok && s.hasGrant(h, tok) {
+		return true, src
 	}
-	if _, pw, ok := r.BasicAuth(); ok && valid(pw) {
-		return pw, fromBasic
+	if c, err := r.Cookie(cookieName); err == nil && s.hasGrant(h, c.Value) {
+		return true, fromCookie
 	}
-	if c, err := r.Cookie(cookieName); err == nil {
-		return c.Value, fromCookie
-	}
-	return "", fromCookie
+	return false, fromCookie
 }
 
-// bearer returns the token of a Bearer authorization; the scheme's name
-// is case-insensitive.
 func bearer(v string) (string, bool) {
 	scheme, tok, ok := strings.Cut(v, " ")
 	return strings.TrimSpace(tok), ok && strings.EqualFold(scheme, "Bearer")
 }
 
-// authToken reports whether any Authorization header holds a token valid
-// says is one, as a bearer token or basic-auth password.
-func authToken(r *http.Request, valid func(string) bool) bool {
+func authCred(v string) (tok string, src int, ok bool) {
+	if b, ok := bearer(v); ok {
+		return b, fromBearer, true
+	}
+	one := http.Request{Header: http.Header{"Authorization": {v}}}
+	if _, pw, ok := one.BasicAuth(); ok {
+		return pw, fromBasic, true
+	}
+	return "", 0, false
+}
+
+func hasAuthToken(r *http.Request, valid func(string) bool) bool {
 	for _, v := range r.Header.Values("Authorization") {
-		if b, ok := bearer(v); ok && valid(b) {
-			return true
-		}
-		one := http.Request{Header: http.Header{"Authorization": {v}}}
-		if _, pw, ok := one.BasicAuth(); ok && valid(pw) {
+		if tok, _, ok := authCred(v); ok && valid(tok) {
 			return true
 		}
 	}
@@ -935,11 +908,11 @@ func hostOnly(setCookie string) string {
 	return strings.Join(kept, ";")
 }
 
-func stripCookies(r *http.Request, names ...string) {
+func stripCookie(r *http.Request, name string) {
 	cookies := r.Cookies()
 	r.Header.Del("Cookie")
 	for _, c := range cookies {
-		if !slices.Contains(names, c.Name) {
+		if c.Name != name {
 			r.AddCookie(c)
 		}
 	}

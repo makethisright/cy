@@ -129,14 +129,7 @@ the daemon.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return serveProxy(p) },
 	}
-	f = proxyCmd.Flags()
-	f.StringVar(&p.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
-	f.StringVar(&p.Email, "acme-email", "", "contact address for Let's Encrypt")
-	f.BoolVar(&p.LocalCA, "local-ca", false, "issue certificates from a local CA in <state>/ca, made on first start, instead of Let's Encrypt")
-	f.StringVar(&p.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key, use this CA instead of making one")
-	f.StringVar(&p.CAKey, "ca-key", "", "local CA private key (PEM)")
-	f.StringVar(&p.Broker, "broker", proxy.DefaultBroker, "the daemon's broker socket")
-	f.StringVar(&p.State, "state", env("STATE_DIRECTORY", "/var/lib/cyac-proxy"), "where certificates are kept")
+	p.flags(proxyCmd, proxy.DefaultBroker, env("STATE_DIRECTORY", "/var/lib/cyac-proxy"))
 
 	return []*cobra.Command{daemonCmd, proxyCmd, {
 		Use:       "run (start|stop) <kind> <name>",
@@ -176,7 +169,7 @@ var errNoDataset = errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g
 
 // runUnit is ExecStart/ExecStop of a generated unit.
 func runUnit(args []string) error {
-	if len(args) != 3 || (args[0] != "start" && args[0] != "stop") {
+	if args[0] != "start" && args[0] != "stop" {
 		return errors.New("usage: cyac run start|stop <kind> <name>")
 	}
 	dir := stateDir
@@ -194,8 +187,6 @@ func runUnit(args []string) error {
 		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
 	}
 	if args[0] == "start" {
-		// systemd stops a box or service with SIGTERM; Start then stops
-		// the workload cleanly and returns.
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
 		return r.Start(ctx, args[1], args[2])
@@ -206,7 +197,7 @@ func runUnit(args []string) error {
 // serveDNS is cydns@<gateway>.service: the gateway's resolver, on port 53
 // of whatever netns the unit put it in (the gateway's).
 func serveDNS(args []string) error {
-	if len(args) != 1 || !conf.ValidFullName(args[0]) {
+	if !conf.ValidFullName(args[0]) {
 		return errors.New("usage: cyac dns <gateway>")
 	}
 	pc, err := net.ListenPacket("udp", ":53")
@@ -292,10 +283,7 @@ func daemon(socket string, o daemonOptions) error {
 			return err
 		}
 		edgeTablesMu.Lock()
-		ets := make([]*proxy.Table, 0, len(edgeTables))
-		for _, et := range edgeTables {
-			ets = append(ets, et)
-		}
+		ets := slices.Collect(maps.Values(edgeTables))
 		edgeTablesMu.Unlock()
 		for _, et := range ets {
 			if err := et.Reload(); err != nil {
@@ -308,13 +296,11 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	// Boxes come and go with their units and their files; pick that up.
-	go func() {
-		for range time.Tick(5 * time.Second) {
-			if err := reloadTables(); err != nil {
-				slog.Error("routes reload", "err", err)
-			}
+	every(context.Background(), 5*time.Second, func() {
+		if err := reloadTables(); err != nil {
+			slog.Error("routes reload", "err", err)
 		}
-	}()
+	})
 	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: ds, Runtimes: rts}
 
 	ln, err := listenUnix(socket, o.Group)
@@ -338,14 +324,8 @@ func daemon(socket string, o daemonOptions) error {
 			return et, nil
 		}
 		et := &proxy.Table{
-			Conf:   confDir,
-			Leases: table.Leases,
-			Routes: routes,
-			Tokens: tokens,
-			Edge:   edge,
-			HostFunc: func(box, port string) (string, bool) {
-				return srv.EndpointHost(edge, box, port)
-			},
+			Conf: confDir, Leases: table.Leases, Routes: routes, Tokens: tokens, Edge: edge,
+			HostFunc: func(box, port string) (string, bool) { return srv.EndpointHost(edge, box, port) },
 		}
 		if err := et.Reload(); err != nil {
 			return nil, err
@@ -353,48 +333,31 @@ func daemon(socket string, o daemonOptions) error {
 		edgeTables[edge] = et
 		return et, nil
 	}
-	// Boxes get their files once they run, and again when they change.
-	go func() {
-		for range time.Tick(5 * time.Second) {
-			srv.SyncBoxFiles()
-		}
-	}()
-	// Ask running boxes how they are, and notice when they stop answering.
-	go func() {
-		for range time.Tick(server.MetricsEvery) {
-			srv.PollMetrics()
-		}
-	}()
+	every(context.Background(), 5*time.Second, srv.SyncBoxFiles)
+	every(context.Background(), server.MetricsEvery, srv.PollMetrics)
 	slog.Info("API listening", "socket", socket)
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
 	go func() { log.Fatal(hs.Serve(ln)) }()
-	// Supervisors report changes from now on; ask them where things stand.
 	go func() {
 		if err := rn.Supervised(srv.Recovered); err != nil {
 			slog.Error("asking supervisors", "err", err)
 		}
 	}()
 
-	dialBox := func(t proxy.Target) (net.Conn, error) {
-		return rn.Dial(t.Box, t.Addr)
-	}
+	dialBox := func(t proxy.Target) (net.Conn, error) { return rn.Dial(t.Box, t.Addr) }
 	bl, err := listenUnix(o.Broker, o.ProxyGroup)
 	if err != nil {
 		return err
 	}
 	slog.Info("proxy broker listening", "socket", o.Broker)
-	go func() {
-		log.Fatal(proxy.ServeBroker(bl.(*net.UnixListener), table, dialBox))
-	}()
+	go func() { log.Fatal(proxy.ServeBroker(bl, table, dialBox)) }()
 	if o.EdgeBroker != "" {
 		ebl, err := listenUnix(o.EdgeBroker, o.EdgeGroup)
 		if err != nil {
 			return err
 		}
 		slog.Info("edge broker listening", "socket", o.EdgeBroker)
-		go func() {
-			log.Fatal(proxy.ServeBrokerFunc(ebl.(*net.UnixListener), edgeTableFor, dialBox))
-		}()
+		go func() { log.Fatal(proxy.ServeBrokerFunc(ebl, edgeTableFor, dialBox)) }()
 	}
 
 	// Boxes are their units' business; they outlive the daemon.
@@ -402,6 +365,21 @@ func daemon(socket string, o daemonOptions) error {
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	slog.Info("exiting", "signal", <-sigs)
 	return nil
+}
+
+func every(ctx context.Context, d time.Duration, fn func()) {
+	go func() {
+		t := time.NewTicker(d)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				fn()
+			}
+		}
+	}()
 }
 
 type proxyOptions struct {
@@ -414,47 +392,83 @@ type proxyOptions struct {
 	State   string // certificates
 }
 
-// serveProxy is the proxy: :80 and :443 for the exposed hosts, which it
-// learns from the daemon, as it does connections to their boxes (see
-// proxy.ServeBroker). It needs nothing of the host but those ports, the
-// broker socket and its own state dir for certificates.
+func (o *proxyOptions) flags(cmd *cobra.Command, defaultBroker, defaultState string) {
+	f := cmd.Flags()
+	f.StringVar(&o.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
+	f.StringVar(&o.Email, "acme-email", "", "contact address for Let's Encrypt")
+	f.BoolVar(&o.LocalCA, "local-ca", false, "issue certificates from a local CA in <state>/ca instead of Let's Encrypt")
+	f.StringVar(&o.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key")
+	f.StringVar(&o.CAKey, "ca-key", "", "local CA private key (PEM)")
+	f.StringVar(&o.Broker, "broker", defaultBroker, "daemon's broker socket")
+	f.StringVar(&o.State, "state", defaultState, "where certificates are kept")
+}
+
+// serveProxy serves :80 and :443 for exposed hosts reached through the daemon broker.
 func serveProxy(o proxyOptions) error {
 	if err := checkDomain(&o.Domain); err != nil {
 		return err
 	}
 	setupLog()
-
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
 	px := &proxy.Server{Domain: o.Domain, Backend: &proxy.UnixBroker{Socket: o.Broker}}
-	if err := px.Refresh(); err != nil {
-		slog.Warn("no routes from the daemon yet", "err", err)
-	}
-	go func() {
-		for range time.Tick(5 * time.Second) {
-			if err := px.Refresh(); err != nil {
-				slog.Error("routes", "err", err)
-			}
-		}
-	}()
+	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
+	return serveHTTPProxy(ctx, o, px, nil, nil)
+}
 
-	// Certificates are only issued on demand, during the first TLS
-	// handshake for an exposed host; every other name, and a handshake
-	// without one, is refused with unrecognized_name.
-	https := proxyServer(":443", px)
-	tlsCfg, http80, err := buildProxyTLS(o, px.HostPolicy, px.KnownNamesOnly)
+// serveHTTPProxy refreshes px's routes, builds TLS/HTTP handlers from o,
+// serves :80 and :443, and shuts both down when ctx is canceled.
+func serveHTTPProxy(
+	ctx context.Context,
+	o proxyOptions,
+	px *proxy.Server,
+	hostPolicy func(context.Context, string) error,
+	configure func(*http.Server, *tls.Config),
+) error {
+	if err := px.Refresh(); err != nil {
+		slog.Warn("initial routes refresh", "err", err)
+	}
+	every(ctx, 5*time.Second, func() {
+		if err := px.Refresh(); err != nil {
+			slog.Error("routes", "err", err)
+		}
+	})
+	if hostPolicy == nil {
+		hostPolicy = px.HostPolicy
+	}
+	tlsCfg, http80, err := buildProxyTLS(o, px, hostPolicy)
 	if err != nil {
 		return err
 	}
-	https.TLSConfig = tlsCfg
-	go func() { log.Fatal(proxyServer(":80", http80).ListenAndServe()) }()
-	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
-	return https.ListenAndServeTLS("", "")
+	httpSrv, httpsSrv := proxyServer(":80", http80), proxyServer(":443", px)
+	httpsSrv.TLSConfig = tlsCfg
+	if configure != nil {
+		configure(httpsSrv, tlsCfg)
+	}
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = httpSrv.Shutdown(shutCtx) })
+		wg.Go(func() { _ = httpsSrv.Shutdown(shutCtx) })
+		wg.Wait()
+	}()
+	go func() {
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+	if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	<-shutdownDone
+	return nil
 }
 
-func buildProxyTLS(
-	o proxyOptions,
-	hostPolicy func(context.Context, string) error,
-	wrapGetCert func(func(*tls.ClientHelloInfo) (*tls.Certificate, error)) func(*tls.ClientHelloInfo) (*tls.Certificate, error),
-) (*tls.Config, http.Handler, error) {
+func buildProxyTLS(o proxyOptions, px *proxy.Server, hostPolicy func(context.Context, string) error) (*tls.Config, http.Handler, error) {
 	var tlsCfg *tls.Config
 	var http80 http.Handler
 	if o.LocalCA || o.CACert != "" || o.CAKey != "" {
@@ -473,8 +487,6 @@ func buildProxyTLS(
 		}
 		ca.HostPolicy = hostPolicy
 		tlsCfg = &tls.Config{GetCertificate: ca.GetCertificate}
-		// :80 hands out the CA certificate on the root domain, for
-		// clients to trust, and redirects everything else to HTTPS.
 		http80 = caHandler(o.Domain, ca.PEM())
 		slog.Info("local CA", "sha256", ca.Fingerprint(), "url", "http://"+o.Domain+"/ca.crt")
 	} else {
@@ -485,10 +497,9 @@ func buildProxyTLS(
 			Cache:      autocert.DirCache(filepath.Join(o.State, "acme")),
 		}
 		tlsCfg = m.TLSConfig()
-		// :80 answers ACME challenges and redirects everything else to HTTPS.
 		http80 = m.HTTPHandler(nil)
 	}
-	tlsCfg.GetCertificate = wrapGetCert(tlsCfg.GetCertificate)
+	tlsCfg.GetCertificate = px.KnownNamesOnly(tlsCfg.GetCertificate)
 	return tlsCfg, http80, nil
 }
 
@@ -569,7 +580,7 @@ func proxyServer(addr string, h http.Handler) *http.Server {
 // listenUnix opens the API socket, readable and writable by root only, or
 // also by group if one is given. That is the only access control, so the
 // group is as good as root, as with docker's.
-func listenUnix(path, group string) (net.Listener, error) {
+func listenUnix(path, group string) (*net.UnixListener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
@@ -578,20 +589,21 @@ func listenUnix(path, group string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
+	ul := ln.(*net.UnixListener)
 	if group == "" {
-		return ln, os.Chmod(path, 0o600)
+		return ul, os.Chmod(path, 0o600)
 	}
 	g, err := user.LookupGroup(group)
 	if err != nil {
-		ln.Close()
+		ul.Close()
 		return nil, err
 	}
 	gid, _ := strconv.Atoi(g.Gid)
 	if err := os.Chown(path, 0, gid); err != nil {
-		ln.Close()
+		ul.Close()
 		return nil, err
 	}
-	return ln, os.Chmod(path, 0o660)
+	return ul, os.Chmod(path, 0o660)
 }
 
 // printable drops control characters but newlines and tabs: an error
@@ -640,15 +652,15 @@ func printExposed(e api.Exposed) {
 		fmt.Println()
 	}
 	edges := slices.Sorted(maps.Keys(bareEdges))
+	edgeArg := "<edge>"
+	if len(edges) == 1 {
+		edgeArg = edges[0]
+	}
 	switch {
-	case bareLocal && len(edges) == 1:
-		fmt.Printf("make one with: cyac token create <box> [<pname>] (or with --edge %s)\n", edges[0])
-	case bareLocal && len(edges) > 1:
-		fmt.Println("make one with: cyac token create <box> [<pname>] (or with --edge <edge>)")
-	case len(edges) == 1:
-		fmt.Printf("make one with: cyac token create --edge %s <box> [<pname>]\n", edges[0])
-	case len(edges) > 1:
-		fmt.Println("make one with: cyac token create --edge <edge> <box> [<pname>]")
+	case bareLocal && len(edges) > 0:
+		fmt.Printf("make one with: cyac token create <box> [<pname>] (or with --edge %s)\n", edgeArg)
+	case len(edges) > 0:
+		fmt.Printf("make one with: cyac token create --edge %s <box> [<pname>]\n", edgeArg)
 	case bareLocal:
 		fmt.Println("make one with: cyac token create <box> [<pname>]")
 	}

@@ -1,7 +1,7 @@
 package server
 
 import (
-	"encoding/json"
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,17 +18,15 @@ import (
 	"github.com/makethisright/cy/internal/token"
 )
 
-func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listTokens(r *http.Request) (any, error) {
 	box, port := r.URL.Query().Get("box"), r.URL.Query().Get("port")
 	toks, err := s.Tokens.List()
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	out := []api.Token{}
 	for _, t := range toks {
@@ -36,7 +34,7 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 			out = append(out, s.apiToken(t, routes))
 		}
 	}
-	reply(w, out, nil)
+	return out, nil
 }
 
 // apiToken is t with the hosts it opens, and its login link: on the
@@ -47,36 +45,28 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 		Created: t.Created, Expires: t.Expires, Hosts: []string{},
 	}
 	var fallbackDomain, hostDomain string
-	for _, ep := range s.Endpoints().Active() {
-		if !t.ForEdge(ep.Name()) {
+	for _, ep := range s.activeEndpoints() {
+		if !t.ForEdge(ep.Name) {
 			continue
 		}
 		if fallbackDomain == "" {
-			fallbackDomain = ep.Domain()
+			fallbackDomain = ep.Domain
 		}
 		for _, box := range slices.Sorted(maps.Keys(routes)) {
-			r := routes[box]
-			for _, n := range slices.Sorted(maps.Keys(r.Ports)) {
-				if r.OnEdge(n, ep.Name()) && t.Covers(conf.TenantOf(box), box, n) {
-					if h, ok := ep.HostFor(box, n); ok {
-						if hostDomain == "" {
-							hostDomain = ep.Domain()
-						}
-						v.Hosts = append(v.Hosts, "https://"+h)
+			forRouteHosts(ep, box, routes[box], func(n, h string) {
+				if t.Covers(conf.TenantOf(box), box, n) {
+					if hostDomain == "" {
+						hostDomain = ep.Domain
 					}
+					v.Hosts = append(v.Hosts, "https://"+h)
 				}
-			}
+			})
 		}
 	}
-	loginDomain := hostDomain
-	if loginDomain == "" {
-		loginDomain = fallbackDomain
-	}
-	if loginDomain != "" {
+	if loginDomain := cmp.Or(hostDomain, fallbackDomain); loginDomain != "" {
 		to := ""
 		if len(v.Hosts) == 1 {
-			h := strings.TrimPrefix(v.Hosts[0], "https://")
-			if strings.HasSuffix(h, "."+loginDomain) {
+			if h := strings.TrimPrefix(v.Hosts[0], "https://"); strings.HasSuffix(h, "."+loginDomain) {
 				to = h
 			}
 		}
@@ -85,19 +75,11 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 	return v
 }
 
-func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
-	var req api.NewToken
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
+func (s *Server) createToken(r *http.Request) (any, error) {
+	req, err := decodeJSON[api.NewToken](r.Body)
+	if err != nil {
+		return nil, err
 	}
-	v, err := s.makeToken(req)
-	reply(w, v, err)
-}
-
-// makeToken makes the token req asks for, under the route lock: not while
-// a route changes, which may drop port tokens. The reply is written after.
-func (s *Server) makeToken(req api.NewToken) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Routes first: a token made but not shown would be lost.
@@ -105,73 +87,56 @@ func (s *Server) makeToken(req api.NewToken) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.newToken(req)
+	tenant, err := s.scopeTenant(req.Tenant, req.Box)
 	if err != nil {
 		return nil, err
 	}
-	return s.apiToken(t, routes), nil
-}
-
-func (s *Server) newToken(req api.NewToken) (token.Token, error) {
-	tenant, err := s.scopeTenant(req.Tenant, req.Box)
-	if err != nil {
-		return token.Token{}, err
-	}
 	for _, e := range req.Edges {
-		if !validEdge(e) {
-			return token.Token{}, fmt.Errorf("unsupported edge name %q", e)
+		if !conf.ValidName(e) {
+			return nil, fmt.Errorf("unsupported edge name %q", e)
 		}
 	}
 	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges)}
 	switch {
 	case sc.Port != "" && sc.Box == "":
-		return token.Token{}, errors.New("a port needs its box")
+		return nil, errors.New("a port needs its box")
 	case sc.Port != "" && !conf.ValidName(sc.Port):
-		return token.Token{}, fmt.Errorf("invalid port name %q", sc.Port)
+		return nil, fmt.Errorf("invalid port name %q", sc.Port)
 	case !req.Expires.IsZero() && !req.Expires.After(time.Now()):
-		return token.Token{}, errors.New("that expiry has passed")
+		return nil, errors.New("that expiry has passed")
 	}
 	t, err := s.Tokens.Create(sc, req.Note, req.Expires)
-	if err == nil {
-		slog.Info("created token", "id", t.ID, "scope", sc.String(), "expires", t.Expires)
+	if err != nil {
+		return nil, err
 	}
-	return t, err
+	slog.Info("created token", "id", t.ID, "scope", sc.String(), "expires", t.Expires)
+	return s.apiToken(t, routes), nil
 }
 
-func (s *Server) expireToken(w http.ResponseWriter, r *http.Request) {
-	var req api.Expire
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
+func (s *Server) expireToken(r *http.Request) (any, error) {
+	req, err := decodeJSON[api.Expire](r.Body)
+	if err != nil {
+		return nil, err
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err == nil {
-		err = s.Tokens.Expire(id, req.At)
+	if err != nil {
+		return nil, err
 	}
-	if err == nil {
-		slog.Info("expired token", "id", id, "at", req.At)
+	if err := s.Tokens.Expire(id, req.At); err != nil {
+		return nil, err
 	}
-	reply(w, struct{}{}, err)
+	slog.Info("expired token", "id", id, "at", req.At)
+	return nil, nil
 }
 
-func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
+func (s *Server) deleteToken(r *http.Request) (any, error) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err == nil {
-		err = s.Tokens.Delete(id)
+	if err != nil {
+		return nil, err
 	}
-	if err == nil {
-		slog.Info("deleted token", "id", id)
+	if err := s.Tokens.Delete(id); err != nil {
+		return nil, err
 	}
-	reply(w, struct{}{}, err)
-}
-
-// dropPortTokens deletes box's tokens for ports other than keep. Port
-// tokens go with their port, as they always have: exposing it again
-// doesn't bring old links back. The box's box and tenant tokens stay.
-func (s *Server) dropPortTokens(box string, keep []string) error {
-	n, err := s.Tokens.DropPorts(box, keep)
-	if n > 0 {
-		slog.Info("deleted port tokens", "box", box, "count", n, "kept_ports", keep)
-	}
-	return err
+	slog.Info("deleted token", "id", id)
+	return nil, nil
 }

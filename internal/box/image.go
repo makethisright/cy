@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -63,38 +63,38 @@ func (i Images) lock(id v1.Hash) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
-// get returns id's record, unpacking img first if id has none. The zvol
-// and the file come and go together; one without the other is a seed
-// that died part way, or a state dir that lost its files, and get leaves
-// it be for someone to look at.
-func (i Images) get(img v1.Image, id v1.Hash, progress func(string)) (*Image, error) {
-	_, volErr := volsize(i.volume(id))
+// get returns id's record and its zvol size, unpacking img first if id
+// has none. The zvol and the file come and go together; one without the
+// other is a seed that died part way, or a state dir that lost its
+// files, and get leaves it be for someone to look at.
+func (i Images) get(img v1.Image, id v1.Hash) (*Image, int64, error) {
+	size, volErr := volsize(i.volume(id))
 	data, err := os.ReadFile(i.file(id))
 	switch {
 	case err == nil && volErr == nil:
 		var rec Image
-		return &rec, json.Unmarshal(data, &rec)
+		return &rec, size, json.Unmarshal(data, &rec)
 	case err == nil:
-		return nil, fmt.Errorf("%s exists but %s doesn't; remove the file to unpack the image again", i.file(id), i.volume(id))
+		return nil, 0, fmt.Errorf("%s exists but %s doesn't; remove the file to unpack the image again", i.file(id), i.volume(id))
 	case !errors.Is(err, os.ErrNotExist):
-		return nil, err
+		return nil, 0, err
 	case volErr == nil:
-		return nil, fmt.Errorf("%s exists but %s doesn't; destroy the zvol (zfs destroy -r) to unpack the image again", i.volume(id), i.file(id))
+		return nil, 0, fmt.Errorf("%s exists but %s doesn't; destroy the zvol (zfs destroy -r) to unpack the image again", i.volume(id), i.file(id))
 	}
 
-	progress("unpacking image " + id.String() + " to " + i.volume(id))
-	d, err := unpack(img, i.Dir, i.volume(id), progress)
+	log.Printf("unpacking image %s to %s", id, i.volume(id))
+	d, size, err := unpack(img, i.Dir, i.volume(id))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := sh.Run("zfs", "snapshot", i.snapshot(id)); err != nil {
 		sh.Run("zfs", "destroy", i.volume(id))
-		return nil, err
+		return nil, 0, err
 	}
 	// Written now, not once the workload's disk is made, so the image is
 	// complete even if that fails.
 	rec := &Image{Defaults: d}
-	return rec, i.used(id, rec)
+	return rec, size, i.used(id, rec)
 }
 
 // used records that a workload was just seeded from id, or, for a newly
@@ -156,11 +156,11 @@ func (i Images) prune(id v1.Hash, before time.Time) (bool, error) {
 	if !rec.LastUsed.Before(before) {
 		return false, nil
 	}
-	out, err := exec.Command("zfs", "get", "-H", "-o", "value", "clones", i.snapshot(id)).Output()
+	clones, err := sh.Output("zfs", "get", "-H", "-o", "value", "clones", i.snapshot(id))
 	if err != nil {
-		return false, fmt.Errorf("zfs get clones %s: %w", i.snapshot(id), err)
+		return false, err
 	}
-	if clones := strings.TrimSpace(string(out)); clones != "" && clones != "-" {
+	if clones != "" && clones != "-" {
 		return false, nil
 	}
 	if err := sh.Run("zfs", "destroy", "-r", i.volume(id)); err != nil {
@@ -169,11 +169,7 @@ func (i Images) prune(id v1.Hash, before time.Time) (bool, error) {
 	return true, os.Remove(i.file(id))
 }
 
-// treeSize is how big a disk the unpacked tree at dir needs: its files in
-// 4 KiB blocks plus half again for ext4's own metadata and some slack, and
-// at least 16 KiB per entry, ext4's default space per inode. It is never
-// under 1 GiB, which also keeps mkfs.ext4 off its small-disk settings
-// (1 KiB blocks), which a disk grown later would be stuck with.
+// treeSize is how big a disk the unpacked tree at dir needs.
 func treeSize(dir string) (int64, error) {
 	var blocks, entries int64
 	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
@@ -188,6 +184,12 @@ func treeSize(dir string) (int64, error) {
 		blocks += (info.Size() + 4095) / 4096
 		return nil
 	})
+	return treeDiskSize(blocks, entries), err
+}
+
+// treeDiskSize rounds blocks (4 KiB) + 50% slack and 16 KiB/inode (min
+// 1 GiB so mkfs.ext4 uses 4 KiB blocks) up to a whole MiB.
+func treeDiskSize(blocks, entries int64) int64 {
 	size := max(1<<30, blocks*4096*3/2+256<<20, entries*16<<10*5/4)
-	return (size + 1<<20 - 1) &^ (1<<20 - 1), err // whole MiB, as zvols want
+	return (size + 1<<20 - 1) &^ (1<<20 - 1)
 }

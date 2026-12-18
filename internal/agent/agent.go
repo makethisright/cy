@@ -5,6 +5,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -171,17 +172,15 @@ type ExecMessage struct {
 	Text string   `json:"text,omitempty"` // error
 }
 
-// Dial connects to the agent through the VMM's vsock socket, which speaks
+// dial connects to the agent through the VMM's vsock socket, which speaks
 // Firecracker's CONNECT protocol (Cloud Hypervisor's does too).
-func Dial(uds string) (net.Conn, error) { return dialPort(uds, Port) }
-
-func dialPort(uds string, port int) (net.Conn, error) {
+func dial(uds string) (net.Conn, error) {
 	conn, err := net.DialTimeout("unix", uds, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprintf(conn, "CONNECT %d\n", port)
+	fmt.Fprintf(conn, "CONNECT %d\n", Port)
 	// The VMM answers "OK <port>\n", or hangs up if nothing listens.
 	if line, err := readLine(conn); err != nil || !strings.HasPrefix(line, "OK ") {
 		conn.Close()
@@ -195,9 +194,9 @@ func dialPort(uds string, port int) (net.Conn, error) {
 // after it is consumed.
 func readLine(conn net.Conn) (string, error) {
 	var line []byte
-	b := make([]byte, 1)
+	var b [1]byte
 	for len(line) < 512 {
-		if _, err := conn.Read(b); err != nil {
+		if _, err := conn.Read(b[:]); err != nil {
 			return "", err
 		}
 		if b[0] == '\n' {
@@ -208,16 +207,37 @@ func readLine(conn net.Conn) (string, error) {
 	return "", errors.New("line too long")
 }
 
-func httpClient(uds string, timeout time.Duration) *http.Client {
-	return &http.Client{
+// do sends one HTTP request to the guest agent over uds and returns up to
+// maxResp bytes of a 2xx response body.
+func do(uds, method, path string, body io.Reader, timeout time.Duration, maxResp int64) ([]byte, error) {
+	req, err := http.NewRequest(method, "http://cyac"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
-			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-				return Dial(uds)
-			},
+			DialContext:       func(context.Context, string, string) (net.Conn, error) { return dial(uds) },
 		},
 	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	limit := max(maxResp, 512)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, errors.New(cmp.Or(strings.TrimSpace(string(data[:min(len(data), 512)])), resp.Status))
+	}
+	if maxResp > 0 && int64(len(data)) > maxResp {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxResp)
+	}
+	return data, nil
 }
 
 // DialTCP connects to addr from inside the VM behind uds by upgrading a
@@ -225,39 +245,41 @@ func httpClient(uds string, timeout time.Duration) *http.Client {
 // at a time so the returned *net.UnixConn has no buffered unread bytes and
 // can be passed directly over SCM_RIGHTS to cyac proxy.
 func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
-	conn, err := Dial(uds)
+	conn, err := dial(uds)
 	if err != nil {
 		return nil, err
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			conn.Close()
+		}
+	}()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	req := fmt.Sprintf("POST /dial?addr=%s HTTP/1.1\r\nHost: cyac\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
 		url.QueryEscape(addr.String()), TCPUpgrade)
 	if _, err := io.WriteString(conn, req); err != nil {
-		conn.Close()
 		return nil, err
 	}
 	status, err := readLine(conn)
 	if err != nil || status == "" {
-		conn.Close()
 		return nil, fmt.Errorf("dial %s in the box: no answer", addr)
 	}
-	// Drain headers up to the terminating empty line.
 	var contentLen int
 	var upgrade string
-	headersDone := false
-	for range 64 {
+	for i := range 65 {
+		if i == 64 {
+			return nil, fmt.Errorf("dial %s in the box: too many response headers", addr)
+		}
 		line, err := readLine(conn)
 		if err != nil {
-			conn.Close()
 			return nil, fmt.Errorf("dial %s in the box: incomplete response headers: %w", addr, err)
 		}
 		if line == "" {
-			headersDone = true
 			break
 		}
-		if k, v, ok := strings.Cut(line, ":"); ok {
-			key := strings.TrimSpace(k)
-			val := strings.TrimSpace(v)
+		if k, v, has := strings.Cut(line, ":"); has {
+			key, val := strings.TrimSpace(k), strings.TrimSpace(v)
 			switch {
 			case strings.EqualFold(key, "Content-Length"):
 				contentLen, _ = strconv.Atoi(val)
@@ -266,10 +288,6 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 			}
 		}
 	}
-	if !headersDone {
-		conn.Close()
-		return nil, fmt.Errorf("dial %s in the box: too many response headers", addr)
-	}
 	if !strings.HasPrefix(status, "HTTP/1.1 101 ") && !strings.HasPrefix(status, "HTTP/1.0 101 ") {
 		var reason string
 		if n := min(contentLen, 512); n > 0 {
@@ -277,17 +295,13 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 			m, _ := io.ReadFull(conn, body)
 			reason = strings.TrimSpace(string(body[:m]))
 		}
-		conn.Close()
-		if reason == "" {
-			reason = status
-		}
-		return nil, fmt.Errorf("dial %s in the box: %s", addr, reason)
+		return nil, fmt.Errorf("dial %s in the box: %s", addr, cmp.Or(reason, status))
 	}
 	if !strings.EqualFold(upgrade, TCPUpgrade) {
-		conn.Close()
 		return nil, fmt.Errorf("dial %s in the box: unexpected upgrade %q", addr, upgrade)
 	}
 	conn.SetDeadline(time.Time{})
+	ok = true
 	return conn, nil
 }
 
@@ -296,34 +310,17 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 // don't add up are rejected.
 func ReadMetrics(uds string) (api.Metrics, error) {
 	var m api.Metrics
-	resp, err := httpClient(uds, 5*time.Second).Get("http://cyac/metrics")
+	body, err := do(uds, http.MethodGet, "/metrics", nil, 5*time.Second, 64<<10)
 	if err != nil {
 		return m, fmt.Errorf("metrics: %w", err)
-	}
-	defer resp.Body.Close()
-	const maxMetrics = 64 << 10
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetrics+1))
-	if err != nil {
-		return m, fmt.Errorf("metrics: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(body[:min(len(body), 512)]))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return m, fmt.Errorf("metrics: %s", msg)
-	}
-	if len(body) > maxMetrics {
-		return m, fmt.Errorf("metrics: response exceeds %d bytes", maxMetrics)
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
 		return m, fmt.Errorf("metrics: %w", err)
 	}
-	return m, CheckMetrics(m)
+	return m, checkMetrics(m)
 }
 
-// CheckMetrics reports what doesn't add up in m.
-func CheckMetrics(m api.Metrics) error {
+func checkMetrics(m api.Metrics) error {
 	for _, l := range m.Load {
 		if !(l >= 0 && l < 1e6) { // NaN fails too
 			return fmt.Errorf("metrics: load %v", l)
@@ -354,22 +351,8 @@ func WriteFile(uds, path string, mode, dirMode os.FileMode, data []byte) error {
 		"mode": {fmt.Sprintf("%04o", mode.Perm())},
 		"dir":  {fmt.Sprintf("%04o", dirMode.Perm())},
 	}
-	req, err := http.NewRequest(http.MethodPut, "http://cyac/files?"+q.Encode(), bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	resp, err := httpClient(uds, 10*time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		msg := strings.TrimSpace(string(body))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return fmt.Errorf("write %s: %s", path, msg)
+	if _, err := do(uds, http.MethodPut, "/files?"+q.Encode(), bytes.NewReader(data), 10*time.Second, 0); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }
@@ -377,52 +360,28 @@ func WriteFile(uds, path string, mode, dirMode os.FileMode, data []byte) error {
 // RemoveFile removes path inside the VM behind uds.
 func RemoveFile(uds, path string) error {
 	q := url.Values{"path": {path}}
-	req, err := http.NewRequest(http.MethodDelete, "http://cyac/files?"+q.Encode(), nil)
-	if err != nil {
-		return err
-	}
-	resp, err := httpClient(uds, 10*time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		msg := strings.TrimSpace(string(body))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return fmt.Errorf("remove %s: %s", path, msg)
+	if _, err := do(uds, http.MethodDelete, "/files?"+q.Encode(), nil, 10*time.Second, 0); err != nil {
+		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil
 }
 
 // PowerOff asks the VM behind uds to power off via POST /poweroff.
 func PowerOff(uds string) error {
-	resp, err := httpClient(uds, 5*time.Second).Post("http://cyac/poweroff", "", nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		msg := strings.TrimSpace(string(body))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return fmt.Errorf("poweroff: %s", msg)
+	if _, err := do(uds, http.MethodPost, "/poweroff", nil, 5*time.Second, 0); err != nil {
+		return fmt.Errorf("poweroff: %w", err)
 	}
 	return nil
 }
 
 // DialExec opens a WebSocket connection to /exec in the VM behind uds.
 func DialExec(uds string) (*WSConn, error) {
-	conn, err := Dial(uds)
+	conn, err := dial(uds)
 	if err != nil {
 		return nil, err
 	}
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	ws, err := DialWS(conn, "/exec")
+	ws, err := dialWS(conn, "/exec")
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -448,21 +407,15 @@ func Run(uds string, args []string) (int, error) {
 	if st, err := term.MakeRaw(fd); err == nil {
 		defer term.Restore(fd, st)
 	}
-	raw, err := json.Marshal(start)
-	if err != nil {
-		return 0, err
-	}
-	if err := ws.WriteMessage(OpText, raw); err != nil {
+	if err := ws.WriteControl(start); err != nil {
 		return 0, err
 	}
 	go func() {
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := os.Stdin.Read(buf)
-			if n > 0 {
-				if werr := ws.WriteMessage(OpBinary, buf[:n]); werr != nil {
-					return
-				}
+			if n > 0 && ws.WriteBinary(buf[:n]) != nil {
+				return
 			}
 			if err != nil {
 				return
@@ -470,28 +423,23 @@ func Run(uds string, args []string) (int, error) {
 		}
 	}()
 	for {
-		op, p, err := ws.ReadMessage()
+		data, msg, err := ws.ReadFrame()
 		if err != nil {
 			return 0, fmt.Errorf("agent: %w", err)
 		}
-		switch op {
-		case OpBinary:
-			os.Stdout.Write(p)
-		case OpText:
-			var msg ExecMessage
-			if err := json.Unmarshal(p, &msg); err != nil {
-				return 0, fmt.Errorf("agent: %w", err)
+		if msg == nil {
+			os.Stdout.Write(data)
+			continue
+		}
+		switch msg.Type {
+		case "exit":
+			if msg.Code == nil {
+				return 0, errors.New("agent: bad exit frame")
 			}
-			switch msg.Type {
-			case "exit":
-				if msg.Code == nil {
-					return 0, errors.New("agent: bad exit frame")
-				}
-				return *msg.Code, nil
-			case "error":
-				if msg.Text != "" {
-					os.Stdout.WriteString(msg.Text + "\r\n")
-				}
+			return *msg.Code, nil
+		case "error":
+			if msg.Text != "" {
+				os.Stdout.WriteString(msg.Text + "\r\n")
 			}
 		}
 	}

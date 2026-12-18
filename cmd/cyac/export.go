@@ -38,15 +38,11 @@ only with --credentials, unencrypted. Its tokens and its address don't.`,
 			}
 			if !cmd.Flags().Changed("credentials") && interactive() {
 				var err error
-				if creds, err = askYes("Put "+name+"'s own credentials in the export, unencrypted?", false); err != nil {
+				if creds, err = askYes("Put " + name + "'s own credentials in the export, unencrypted?"); err != nil {
 					return err
 				}
 			}
-			path := "/v1/boxes/" + url.PathEscape(name) + "/export"
-			if creds {
-				path += "?credentials=yes"
-			}
-			body, err := apiClient().Stream("GET", path, nil)
+			body, err := exportStream(name, creds)
 			if err != nil {
 				return err
 			}
@@ -89,7 +85,7 @@ name. Run from a terminal, it asks for whatever the flags don't say.`,
 			defer in.Close()
 			if interactive() {
 				if !cmd.Flags().Changed("name") {
-					if name, err = askName(from); err != nil {
+					if name, err = prompt("Name of the new box?", shortName(from), func(s string) bool { return s != "" }); err != nil {
 						return err
 					}
 				}
@@ -123,16 +119,12 @@ would. The copy gets its own machine ID and SSH host keys unless
 				}
 				if !cmd.Flags().Changed("credentials") {
 					var err error
-					if cloneCreds, err = askYes("Copy "+from+"'s own credentials too?", false); err != nil {
+					if cloneCreds, err = askYes("Copy " + from + "'s own credentials too?"); err != nil {
 						return err
 					}
 				}
 			}
-			path := "/v1/boxes/" + url.PathEscape(from) + "/export"
-			if cloneCreds {
-				path += "?credentials=yes"
-			}
-			body, err := apiClient().Stream("GET", path, nil)
+			body, err := exportStream(from, cloneCreds)
 			if err != nil {
 				return err
 			}
@@ -244,16 +236,15 @@ func prompt(question, def string, ok func(string) bool) (string, error) {
 	}
 }
 
-func askYes(question string, def bool) (bool, error) {
-	d := "n"
-	if def {
-		d = "y"
+func exportStream(name string, creds bool) (io.ReadCloser, error) {
+	path := "/v1/boxes/" + url.PathEscape(name) + "/export"
+	if creds {
+		path += "?credentials=yes"
 	}
-	answer, err := prompt(question+" (y/n)", d, func(s string) bool { return s == "y" || s == "n" })
-	return answer == "y", err
+	return apiClient().Stream("GET", path, nil)
 }
 
-// askName asks for the name to import a box as, from as it was exported.
-func askName(from string) (string, error) {
-	return prompt("Name of the new box?", shortName(from), func(s string) bool { return s != "" })
+func askYes(question string) (bool, error) {
+	answer, err := prompt(question+" (y/n)", "n", func(s string) bool { return s == "y" || s == "n" })
+	return answer == "y", err
 }

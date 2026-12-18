@@ -2,8 +2,6 @@ package server
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -36,7 +34,8 @@ func TestUnresponsive(t *testing.T) {
 // fakeVM runs every box; its agent answers until it hangs.
 type fakeVM struct {
 	driver.Runtime
-	hung bool
+	hung  bool
+	avail uint64
 }
 
 func (*fakeVM) Name() string                 { return "vm" }
@@ -45,22 +44,21 @@ func (f *fakeVM) Metrics(*driver.Machine) (api.Metrics, error) {
 	if f.hung {
 		return api.Metrics{}, errors.New("no answer")
 	}
+	if f.avail > 0 {
+		return api.Metrics{MemTotal: 1024 << 20, MemAvailable: f.avail}, nil
+	}
 	return api.Metrics{MemTotal: 2, MemAvailable: 1}, nil
 }
 
 // PollMetrics keeps the last answer for listing, and a box that stops
 // answering shows as unresponsive once silentAfter has passed.
 func TestPollMetrics(t *testing.T) {
-	s := testServer(t)
-	s.Leases = t.TempDir()
 	vm := &fakeVM{}
-	s.Run.Runtimes = []driver.Runtime{vm}
-	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+	s := startFakeBox(t, vm)
 
 	s.PollMetrics()
 	var boxes []api.Box
-	call(t, s.Handler(), "GET", "/v1/boxes", nil, &boxes)
+	mustCall(t, s.Handler(), "GET", "/v1/boxes", nil, &boxes)
 	if a := boxes[0]; a.Name != "a" || a.Metrics == nil || a.Metrics.MemAvailable != 1 || a.Unresponsive {
 		t.Fatalf("a = %+v", a)
 	}
@@ -73,7 +71,7 @@ func TestPollMetrics(t *testing.T) {
 	s.watches["a"].since = time.Now().Add(-time.Minute)
 	s.watches["a"].last.At = time.Now().Add(-time.Minute)
 	s.PollMetrics()
-	call(t, s.Handler(), "GET", "/v1/boxes", nil, &boxes)
+	mustCall(t, s.Handler(), "GET", "/v1/boxes", nil, &boxes)
 	if a := boxes[0]; !a.Unresponsive || a.Metrics == nil {
 		t.Errorf("hung a = %+v", a)
 	}
@@ -83,12 +81,8 @@ func TestPollMetrics(t *testing.T) {
 // when it says so only after the first poll, and a run that stopped, or
 // started anew, shows none of the last one's metrics.
 func TestWatchedRun(t *testing.T) {
-	s := testServer(t)
-	s.Leases = t.TempDir()
 	vm := &fakeVM{}
-	s.Run.Runtimes = []driver.Runtime{vm}
-	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+	s := startFakeBox(t, vm)
 
 	s.PollMetrics() // before the supervisor spoke: a guessed start, now
 	vm.hung = true
@@ -169,9 +163,7 @@ func TestNextBalloon(t *testing.T) {
 }
 
 type fakeBalloonVM struct {
-	driver.Runtime
-	hung    bool
-	avail   uint64
+	fakeVM
 	memSize uint64
 	balloon uint64
 	infoErr error
@@ -179,14 +171,6 @@ type fakeBalloonVM struct {
 	fail    error
 }
 
-func (*fakeBalloonVM) Name() string                 { return "vm" }
-func (*fakeBalloonVM) Running(*driver.Machine) bool { return true }
-func (f *fakeBalloonVM) Metrics(*driver.Machine) (api.Metrics, error) {
-	if f.hung {
-		return api.Metrics{}, errors.New("no answer")
-	}
-	return api.Metrics{MemTotal: 1024 << 20, MemAvailable: f.avail}, nil
-}
 func (f *fakeBalloonVM) BalloonInfo(*driver.Machine) (driver.BalloonInfo, error) {
 	if f.infoErr != nil {
 		return driver.BalloonInfo{}, f.infoErr
@@ -203,12 +187,8 @@ func (f *fakeBalloonVM) ResizeBalloon(_ *driver.Machine, bytes uint64) error {
 }
 
 func TestPollMetricsBalloon(t *testing.T) {
-	s := testServer(t)
-	s.Leases = t.TempDir()
-	vm := &fakeBalloonVM{avail: 900 << 20, memSize: 1024 << 20}
-	s.Run.Runtimes = []driver.Runtime{vm}
-	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
+	vm := &fakeBalloonVM{fakeVM: fakeVM{avail: 900 << 20}, memSize: 1024 << 20}
+	s := startFakeBox(t, vm)
 
 	// Idle 1G box inflates on first poll.
 	s.PollMetrics()
@@ -236,19 +216,12 @@ func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
 	const MiB = 1 << 20
 
 	t.Run("deadband then low memory deflates adopted balloon", func(t *testing.T) {
-		s := testServer(t)
-		s.Leases = t.TempDir()
-		vm := &fakeBalloonVM{memSize: 4096 * MiB, balloon: 1024 * MiB, avail: 550 * MiB}
-		s.Run.Runtimes = []driver.Runtime{vm}
-		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
-
-		// First poll in deadband reconciles balloon=1024 MiB without resizing.
+		vm := &fakeBalloonVM{fakeVM: fakeVM{avail: 550 * MiB}, memSize: 4096 * MiB, balloon: 1024 * MiB}
+		s := startFakeBox(t, vm)
 		s.PollMetrics()
 		if len(vm.resizes) != 0 {
 			t.Fatalf("deadband poll resized: %v", vm.resizes)
 		}
-		// Subsequent low-memory poll deflates the adopted balloon to 0.
 		vm.avail = 200 * MiB
 		s.PollMetrics()
 		if len(vm.resizes) != 1 || vm.resizes[0] != 0 {
@@ -257,27 +230,16 @@ func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
 	})
 
 	t.Run("failed first metrics poll deflates adopted balloon", func(t *testing.T) {
-		s := testServer(t)
-		s.Leases = t.TempDir()
-		vm := &fakeBalloonVM{memSize: 4096 * MiB, balloon: 1024 * MiB, hung: true}
-		s.Run.Runtimes = []driver.Runtime{vm}
-		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
-
-		s.PollMetrics()
+		vm := &fakeBalloonVM{fakeVM: fakeVM{hung: true}, memSize: 4096 * MiB, balloon: 1024 * MiB}
+		startFakeBox(t, vm).PollMetrics()
 		if len(vm.resizes) != 1 || vm.resizes[0] != 0 {
 			t.Fatalf("hung first poll resizes = %v, want [0]", vm.resizes)
 		}
 	})
 
 	t.Run("missing balloon device disables controller", func(t *testing.T) {
-		s := testServer(t)
-		s.Leases = t.TempDir()
-		vm := &fakeBalloonVM{avail: 900 * MiB, infoErr: driver.ErrNoBalloon}
-		s.Run.Runtimes = []driver.Runtime{vm}
-		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
-
+		vm := &fakeBalloonVM{fakeVM: fakeVM{avail: 900 * MiB}, infoErr: driver.ErrNoBalloon}
+		s := startFakeBox(t, vm)
 		s.PollMetrics()
 		if !s.watches["a"].noBalloon || len(vm.resizes) != 0 {
 			t.Fatalf("noBalloon=%v resizes=%v, want true and empty", s.watches["a"].noBalloon, vm.resizes)
@@ -285,21 +247,13 @@ func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
 	})
 
 	t.Run("timed-out first inflate reconciles and still deflates", func(t *testing.T) {
-		s := testServer(t)
-		s.Leases = t.TempDir()
-		vm := &fakeBalloonVM{memSize: 4096 * MiB, avail: 3500 * MiB, fail: errors.New("i/o timeout")}
-		s.Run.Runtimes = []driver.Runtime{vm}
-		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
-
-		// First inflate errors after the VMM actually applied 256 MiB.
+		vm := &fakeBalloonVM{fakeVM: fakeVM{avail: 3500 * MiB}, memSize: 4096 * MiB, fail: errors.New("i/o timeout")}
+		s := startFakeBox(t, vm)
 		s.PollMetrics()
 		vm.balloon = 256 * MiB
 		if s.watches["a"].balloonInit {
 			t.Fatalf("balloonInit should be false after uncertain resize error")
 		}
-
-		// Agent goes silent: deflateBalloon reconciles via BalloonInfo and sends 0.
 		vm.fail = nil
 		vm.hung = true
 		s.PollMetrics()
@@ -309,19 +263,12 @@ func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
 	})
 
 	t.Run("stale watch does not resize replacement VM run", func(t *testing.T) {
-		s := testServer(t)
-		s.Leases = t.TempDir()
-		vm := &fakeBalloonVM{memSize: 4096 * MiB, avail: 3500 * MiB}
-		s.Run.Runtimes = []driver.Runtime{vm}
-		os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-		os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte("vm"), 0o644)
-
-		t1 := time.Now().Add(-time.Minute)
-		s.states = map[string]api.State{"cybox/a": {Phase: api.Running, Since: t1}}
+		vm := &fakeBalloonVM{fakeVM: fakeVM{avail: 3500 * MiB}, memSize: 4096 * MiB}
+		s := startFakeBox(t, vm)
+		s.states = map[string]api.State{"cybox/a": {Phase: api.Running, Since: time.Now().Add(-time.Minute)}}
 		s.PollMetrics()
 		oldWatch := s.watches["a"]
 
-		// Box restarts with a newer Since before a stale adjustBalloon runs.
 		s.states["cybox/a"] = api.State{Phase: api.Running, Since: time.Now()}
 		vm.resizes = nil
 		s.adjustBalloon("a", vm, &driver.Machine{Name: "a"}, oldWatch, 4096*MiB, 1024*MiB, api.Metrics{MemAvailable: 3500 * MiB})

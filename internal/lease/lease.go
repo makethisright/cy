@@ -1,16 +1,7 @@
-// Package lease hands networks, gateways and services the numbers that
-// pick their addresses and interface names, so nobody writes them into
-// the files. A lease belongs to an object by kind and name and is sticky:
-// the object keeps it across restarts and reboots, and while the object is
-// still running nobody else can take it, even after its file changed or
-// went away. Boxes and services find each other by name in DNS, so which
-// number an object gets doesn't matter, only that it stays put.
-//
-// Each lease is a file, <dir>/<pool>/<number>, holding its owner. A freed
-// lease keeps its file, emptied, so its mtime says when it was freed: a
-// new owner gets a number that was never used if there is one, and
-// otherwise the one freed longest ago, so a number a stale peer may still
-// remember is reused last.
+// Package lease hands networks, gateways and services the sticky numbers that
+// pick their addresses and interface names. Each lease is a file,
+// <dir>/<pool>/<number>, holding its owner (empty when freed; mtime records
+// when it was freed so the oldest-freed number is reused after never-used ones).
 package lease
 
 import (
@@ -28,25 +19,21 @@ import (
 	"github.com/makethisright/cy/internal/conf"
 )
 
-// Live says whether kind/name is running, and so must keep its leases
-// even if its file no longer asks for them.
-type Live func(kind, name string) bool
+type slot struct {
+	owner string
+	mod   time.Time
+}
 
-// Assign gives every object in c its numbers: Index for networks,
-// gateways and services, each service's Octets on the networks that
-// attach it, and each box's Address. It frees leases whose owner neither
-// is in c nor is running, then hands out what is missing; a full pool is
-// an error. It holds a lock on dir throughout, as units start in
-// parallel.
-func Assign(dir string, c *conf.Config, live Live) error { return assign(dir, c, live) }
+// Assign gives every object in c its numbers, freeing leases whose owner
+// neither is in c nor is reported live.
+func Assign(dir string, c *conf.Config, live func(kind, name string) bool) error {
+	return assign(dir, c, live)
+}
 
-// Read fills in the numbers objects in c already hold, and changes no
-// lease. An object without one isn't running and keeps zero numbers (a
-// box: an invalid Address). It is for readers such as the proxy.
+// Read fills in the numbers objects in c already hold, changing no lease.
 func Read(dir string, c *conf.Config) error { return assign(dir, c, nil) }
 
-// assign is Assign, or with no live, Read.
-func assign(dir string, c *conf.Config, live Live) error {
+func assign(dir string, c *conf.Config, live func(kind, name string) bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -68,6 +55,7 @@ func assign(dir string, c *conf.Config, live Live) error {
 		min, max    int
 		set         func(int)
 	}
+	// Networks come first so each box's network already has its Index when set runs.
 	var wants []want
 	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		n := c.Networks[name]
@@ -81,45 +69,68 @@ func assign(dir string, c *conf.Config, live Live) error {
 		s := c.Services[name]
 		s.Octets = map[string]byte{}
 		wants = append(wants, want{"service", conf.KindService + "/" + name, 0, conf.MaxLinkIndex, func(i int) { s.Index = i }})
-		// A service's address on a network is a lease in that network's
-		// pool, which it shares with the network's boxes.
 		for _, net := range c.AttachedBy(name) {
 			wants = append(wants, want{"on-" + net, conf.KindService + "/" + name, conf.FirstMember, conf.LastMember,
 				func(i int) { s.Octets[net] = byte(i) }})
 		}
 	}
-	// Networks come first in wants, so a box's network has its Index by
-	// the time the box gets its address.
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		b := c.Boxes[name]
 		wants = append(wants, want{"on-" + b.Network, conf.KindBox + "/" + name, conf.FirstMember, conf.LastMember,
 			func(i int) { b.Address = c.Networks[b.Network].Addr(byte(i)) }})
 	}
 
-	pools := map[string]map[string]bool{} // pool -> owners in c
-	for _, w := range wants {
-		if pools[w.pool] == nil {
-			pools[w.pool] = map[string]bool{}
+	cache := map[string]map[int]slot{}
+	loadPool := func(name string) (map[int]slot, error) {
+		if m, ok := cache[name]; ok {
+			return m, nil
 		}
-		pools[w.pool][w.owner] = true
+		m, err := readPool(filepath.Join(dir, name))
+		if err == nil {
+			cache[name] = m
+		}
+		return m, err
 	}
-	// Free what nothing in c wants and nothing running holds. A pool no
-	// one in c uses any more is a network that went away; its leases go
-	// too, once their services stopped.
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() && live != nil {
-			if err := free(filepath.Join(dir, e.Name()), pools[e.Name()], live); err != nil {
+
+	if live != nil {
+		wanted := map[string]map[string]bool{}
+		for _, w := range wants {
+			if wanted[w.pool] == nil {
+				wanted[w.pool] = map[string]bool{}
+			}
+			wanted[w.pool][w.owner] = true
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			held, err := loadPool(e.Name())
+			if err != nil {
 				return err
+			}
+			for i, sl := range held {
+				kind, name, _ := strings.Cut(sl.owner, "/")
+				if sl.owner == "" || wanted[e.Name()][sl.owner] || live(kind, name) {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, e.Name(), strconv.Itoa(i)), nil, 0o600); err != nil {
+					return err
+				}
+				held[i] = slot{mod: time.Now()}
 			}
 		}
 	}
 
 	for _, w := range wants {
-		i, err := take(filepath.Join(dir, w.pool), w.owner, w.min, w.max, live != nil)
+		held, err := loadPool(w.pool)
+		if err != nil {
+			return err
+		}
+		i, err := take(filepath.Join(dir, w.pool), held, w.owner, w.min, w.max, live != nil)
 		if err != nil {
 			return err
 		}
@@ -130,44 +141,13 @@ func assign(dir string, c *conf.Config, live Live) error {
 	return nil
 }
 
-// free empties every lease in pool whose owner isn't in want and isn't
-// running.
-func free(pool string, want map[string]bool, live Live) error {
-	held, err := read(pool)
-	if err != nil {
-		return err
-	}
-	for i, owner := range held {
-		if owner == "" {
-			continue
-		}
-		if want[owner] {
-			continue
-		}
-		kind, name, _ := strings.Cut(owner, "/")
-		if live(kind, name) {
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(pool, strconv.Itoa(i)), nil, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// take returns owner's lease in pool, making one if it has none and
-// make is set, or else returning -1.
-func take(pool, owner string, min, max int, make bool) (int, error) {
-	held, err := read(pool)
-	if err != nil {
-		return 0, err
-	}
-	for i, o := range held {
-		if o == owner {
+func take(pool string, held map[int]slot, owner string, min, max int, create bool) (int, error) {
+	for i, sl := range held {
+		if sl.owner == owner {
 			return i, nil
 		}
 	}
-	if !make {
+	if !create {
 		return -1, nil
 	}
 	if err := os.MkdirAll(pool, 0o700); err != nil {
@@ -175,37 +155,33 @@ func take(pool, owner string, min, max int, make bool) (int, error) {
 	}
 	pick, oldest := -1, time.Time{}
 	for i := min; i <= max; i++ {
-		o, used := held[i]
+		sl, used := held[i]
 		if !used {
 			pick = i // never used: best
 			break
 		}
-		if o != "" {
-			continue
-		}
-		fi, err := os.Stat(filepath.Join(pool, strconv.Itoa(i)))
-		if err != nil {
-			return 0, err
-		}
-		if pick < 0 || fi.ModTime().Before(oldest) {
-			pick, oldest = i, fi.ModTime()
+		if sl.owner == "" && (pick < 0 || sl.mod.Before(oldest)) {
+			pick, oldest = i, sl.mod
 		}
 	}
 	if pick < 0 {
 		return 0, fmt.Errorf("%s: no free lease for %s (%d to %d all taken)", filepath.Base(pool), owner, min, max)
 	}
-	return pick, os.WriteFile(filepath.Join(pool, strconv.Itoa(pick)), []byte(owner), 0o600)
+	if err := os.WriteFile(filepath.Join(pool, strconv.Itoa(pick)), []byte(owner), 0o600); err != nil {
+		return 0, err
+	}
+	held[pick] = slot{owner: owner}
+	return pick, nil
 }
 
-// read returns pool's leases, number to owner; a freed one has owner "".
-func read(pool string) (map[int]string, error) {
+func readPool(pool string) (map[int]slot, error) {
+	held := map[int]slot{}
 	entries, err := os.ReadDir(pool)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return held, nil
 	} else if err != nil {
 		return nil, err
 	}
-	held := map[int]string{}
 	for _, e := range entries {
 		i, err := strconv.Atoi(e.Name())
 		if err != nil {
@@ -215,7 +191,11 @@ func read(pool string) (map[int]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		held[i] = string(data)
+		fi, err := e.Info()
+		if err != nil {
+			return nil, err
+		}
+		held[i] = slot{owner: string(data), mod: fi.ModTime()}
 	}
 	return held, nil
 }

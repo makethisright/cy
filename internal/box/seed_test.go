@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,16 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
+
+func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestPickMode(t *testing.T) {
 	for _, tc := range []struct {
@@ -35,12 +44,10 @@ func TestPickMode(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		for _, p := range []string{"bin/sh", "lib/systemd/systemd"} {
-			os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o755)
-			os.WriteFile(filepath.Join(dir, p), nil, 0o755)
+			writeFile(t, filepath.Join(dir, p), "", 0o755)
 		}
 		if tc.name == "exeuntu" {
-			os.MkdirAll(filepath.Join(dir, "usr/local/bin"), 0o755)
-			os.WriteFile(filepath.Join(dir, "usr/local/bin/init"), nil, 0o755)
+			writeFile(t, filepath.Join(dir, "usr/local/bin/init"), "", 0o755)
 		}
 		if tc.sbinInit {
 			os.MkdirAll(filepath.Join(dir, "sbin"), 0o755)
@@ -55,9 +62,7 @@ func TestPickMode(t *testing.T) {
 		root.Close()
 		if (err != nil) != tc.err {
 			t.Errorf("%s: err %v", tc.name, err)
-			continue
-		}
-		if !tc.err && (b.Mode != tc.mode || !slices.Equal(b.Init, tc.args)) {
+		} else if !tc.err && (b.Mode != tc.mode || !slices.Equal(b.Init, tc.args)) {
 			t.Errorf("%s: mode %q args %q, want %q %q", tc.name, b.Mode, b.Init, tc.mode, tc.args)
 		}
 	}
@@ -85,37 +90,35 @@ func TestPullTarball(t *testing.T) {
 	}
 }
 
-func TestExposes(t *testing.T) {
-	got, err := exposes(map[string]string{
-		"cyac.nullvoid.space/expose":      "8000", // no name: ignored
-		"cyac.nullvoid.space/expose.pi":   "8787",
-		"cyac.nullvoid.space/exposed":     "x", // not ours
-		"cyac.nullvoid.space/login-user":  "ubuntu",
-		"org.opencontainers.image.source": "x",
-	})
-	if err != nil || len(got) != 1 || got["pi"] != 8787 {
-		t.Errorf("got %v, %v", got, err)
+func TestParseDefaults(t *testing.T) {
+	d, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{
+		Labels: map[string]string{
+			"cyac.nullvoid.space/expose":                         "8000", // no name: ignored
+			"cyac.nullvoid.space/expose.pi":                      "8787",
+			"cyac.nullvoid.space/exposed":                        "x", // not ours
+			"cyac.nullvoid.space/login-user":                     "ubuntu",
+			"cyac.nullvoid.space/credential.tailscale-authkey":   "joins the tailnet",
+			"cyac.nullvoid.space/credential.ssh-authorized-keys": "",
+			"org.opencontainers.image.source":                    "x",
+		},
+	}})
+	if err != nil || d.User != "ubuntu" || len(d.Expose) != 1 || d.Expose["pi"] != 8787 {
+		t.Fatalf("got %+v, %v", d, err)
 	}
-	if _, err := exposes(map[string]string{"cyac.nullvoid.space/expose.web": "http"}); err == nil {
-		t.Error("took a port that isn't a number")
+	if want := []string{"ssh-authorized-keys", "tailscale-authkey"}; !slices.Equal(d.Credentials, want) {
+		t.Errorf("credentials %q, want %q", d.Credentials, want)
 	}
-}
-
-func TestCredentials(t *testing.T) {
-	got, about, err := credentials(map[string]string{
-		"cyac.nullvoid.space/credential.tailscale-authkey":   "joins the tailnet",
-		"cyac.nullvoid.space/credential.ssh-authorized-keys": "",
-		"cyac.nullvoid.space/expose.pi":                      "8787",
-	})
-	if want := []string{"ssh-authorized-keys", "tailscale-authkey"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("got %q, %v; want %q", got, err, want)
+	if want := map[string]string{"tailscale-authkey": "joins the tailnet"}; !maps.Equal(d.CredentialAbout, want) {
+		t.Errorf("about %q, want %q", d.CredentialAbout, want)
 	}
-	if want := map[string]string{"tailscale-authkey": "joins the tailnet"}; !maps.Equal(about, want) {
-		t.Errorf("about %q, want %q", about, want)
-	}
-	for _, name := range []string{"", "..", "a/b"} {
-		if _, _, err := credentials(map[string]string{"cyac.nullvoid.space/credential." + name: ""}); err == nil {
-			t.Errorf("took credential name %q", name)
+	for _, labels := range []map[string]string{
+		{"cyac.nullvoid.space/expose.web": "http"},
+		{"cyac.nullvoid.space/credential.": ""},
+		{"cyac.nullvoid.space/credential...": ""},
+		{"cyac.nullvoid.space/credential.a/b": ""},
+	} {
+		if _, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{Labels: labels}}); err == nil {
+			t.Errorf("accepted invalid labels %v", labels)
 		}
 	}
 }
@@ -126,10 +129,7 @@ func TestTreeSize(t *testing.T) {
 		t.Errorf("empty tree: %d, %v; want 1 GiB", got, err)
 	}
 	// 100k entries need 100k inodes: 16 KiB each, plus a quarter.
-	for i := range 100_000 {
-		os.WriteFile(filepath.Join(dir, strconv.Itoa(i)), nil, 0o644)
-	}
-	if got, _ := treeSize(dir); got < 100_000*16<<10 || got%(1<<20) != 0 {
+	if got := treeDiskSize(0, 100_000); got < 100_000*16<<10 || got%(1<<20) != 0 {
 		t.Errorf("100k entries: %d", got)
 	}
 }
@@ -150,26 +150,12 @@ func TestImagesInconsistent(t *testing.T) {
 		if tc.file {
 			os.WriteFile(i.file(id), []byte("{}"), 0o600)
 		}
-		if _, err := i.get(nil, id, func(string) {}); err == nil {
+		if _, _, err := i.get(nil, id); err == nil {
 			t.Errorf("%s: no error", tc.name)
 		}
 		if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "create") || strings.Contains(string(calls), "destroy") {
 			t.Errorf("%s: touched zfs: %s", tc.name, calls)
 		}
-	}
-}
-
-func TestImagesUsed(t *testing.T) {
-	id := v1.Hash{Algorithm: "sha256", Hex: "abc"}
-	i := Images{Dir: t.TempDir()}
-	rec := &Image{Defaults: Defaults{Init: []string{"/sbin/init"}}}
-	if err := i.used(id, rec); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(filepath.Join(i.Dir, "abc.json"))
-	var got Image
-	if err := json.Unmarshal(data, &got); err != nil || got.LastUsed.IsZero() || got.Init[0] != "/sbin/init" {
-		t.Errorf("got %s, %v", data, err)
 	}
 }
 
@@ -179,9 +165,7 @@ func TestImagesPrune(t *testing.T) {
 	log := filepath.Join(bin, "log")
 	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n" +
 		"[ \"$1\" = get ] && { [ \"$6\" = tank/images/held@base ] && echo tank/boxes/a/root || echo -; }\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "zfs"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(bin, "zfs"), script, 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
 	i := Images{Dir: t.TempDir(), Dataset: "tank/images"}
@@ -215,9 +199,7 @@ func fakeZFS(t *testing.T, zvols bool) string {
 		get = "exit 1"
 	}
 	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n[ \"$1\" = get ] && " + get + "\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "zfs"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(bin, "zfs"), script, 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return log
 }

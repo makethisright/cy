@@ -181,10 +181,7 @@ web.default. A name with a tenant always means that tenant's box.`,
 			}
 			defer os.Remove(tmp.Name())
 			_, err = tmp.WriteString(args[0] + "\n")
-			if cerr := tmp.Close(); err == nil {
-				err = cerr
-			}
-			if err == nil {
+			if err = errors.Join(err, tmp.Close()); err == nil {
 				err = os.Rename(tmp.Name(), f)
 			}
 			if err != nil {

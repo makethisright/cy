@@ -25,7 +25,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -170,8 +169,6 @@ func (Runtime) Stop(m *driver.Machine) error {
 	return nil
 }
 
-// Command runs args through the guest's agent, by running "cyac
-// agent-exec" (agent.Run) on the daemon's pty.
 // Dial goes through the agent in the VM (see agent.DialTCP).
 func (Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
 	return agent.DialTCP(vsock(m), addr)
@@ -224,6 +221,7 @@ func (Runtime) ResizeBalloon(m *driver.Machine, size uint64) error {
 	}{DesiredBalloon: size}, nil)
 }
 
+// Command runs args through the guest's agent via "cyac agent-exec".
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -233,7 +231,7 @@ func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 }
 
 // pid returns the Cloud Hypervisor pid if that process is still the one we
-// started: its comm is cut to 15 bytes, so this checks argv[0].
+// started (matching m's API socket path in /proc/<pid>/cmdline).
 func pid(m *driver.Machine) int {
 	data, err := os.ReadFile(pidFile(m))
 	if err != nil {
@@ -262,12 +260,9 @@ func api(m *driver.Machine, method, action string, reqBody, respBody any) error 
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
-			},
+			DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "unix", sock) },
 		},
 	}
-	defer client.CloseIdleConnections()
 	var r io.Reader
 	if reqBody != nil {
 		data, err := json.Marshal(reqBody)
@@ -289,9 +284,8 @@ func api(m *driver.Machine, method, action string, reqBody, respBody any) error 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		var msg strings.Builder
-		io.Copy(&msg, resp.Body)
-		return fmt.Errorf("cloud-hypervisor %s: %s: %s", action, resp.Status, msg.String())
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("cloud-hypervisor %s: %s: %s", action, resp.Status, msg)
 	}
 	if respBody != nil {
 		return json.NewDecoder(resp.Body).Decode(respBody)

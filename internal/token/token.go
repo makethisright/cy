@@ -34,28 +34,20 @@ type Scope struct {
 	Edges  []string `json:"edges,omitempty"`
 }
 
-// EffectiveEdges returns the endpoints s covers, defaulting to ["local"].
-func (s Scope) EffectiveEdges() []string {
-	if len(s.Edges) == 0 {
-		return []string{DefaultEdge}
-	}
-	return s.Edges
-}
-
 // ForEdge reports whether s is valid on edge.
 func (s Scope) ForEdge(edge string) bool {
 	if edge == "" {
 		edge = DefaultEdge
 	}
-	return slices.Contains(s.EffectiveEdges(), edge)
+	if len(s.Edges) == 0 {
+		return edge == DefaultEdge
+	}
+	return slices.Contains(s.Edges, edge)
 }
 
 // NormalizeEdges returns a sorted, deduplicated edge list, or nil when
 // it is empty or contains only DefaultEdge.
 func NormalizeEdges(edges []string) []string {
-	if len(edges) == 0 {
-		return nil
-	}
 	out := make([]string, 0, len(edges))
 	for _, e := range edges {
 		if e != "" {
@@ -76,23 +68,12 @@ func (s Scope) Covers(tenant, box, port string) bool {
 	return s.Tenant == tenant && (s.Box == "" || s.Box == box && (s.Port == "" || s.Port == port))
 }
 
-// Kind is "tenant", "box" or "port".
-func (s Scope) Kind() string {
-	switch {
-	case s.Box == "":
-		return "tenant"
-	case s.Port == "":
-		return "box"
-	}
-	return "port"
-}
-
 // String names s like its hosts: the tenant, the box, or <port>.<box>.
 func (s Scope) String() string {
-	switch s.Kind() {
-	case "tenant":
+	switch {
+	case s.Box == "":
 		return "tenant " + s.Tenant
-	case "box":
+	case s.Port == "":
 		return "box " + s.Box
 	}
 	return "port " + s.Port + "." + s.Box
@@ -100,22 +81,18 @@ func (s Scope) String() string {
 
 // Token is a token and what it opens.
 type Token struct {
-	ID int64 `json:"id"`
+	ID int64
 	Scope
-	Secret  string    `json:"secret,omitempty"`
-	Format  string    `json:"format,omitempty"` // how Secret is stored: "plain"
-	Note    string    `json:"note,omitempty"`
-	Created time.Time `json:"created"`
-	Expires time.Time `json:"expires,omitzero"` // zero: never
+	Secret  string
+	Note    string
+	Created time.Time
+	Expires time.Time // zero: never
 }
 
 // Live reports whether t still works at now.
 func (t Token) Live(now time.Time) bool {
 	return t.Expires.IsZero() || now.Before(t.Expires)
 }
-
-// Plain is the only Format: the secret as it is.
-const Plain = "plain"
 
 // Hash is what the proxy gets of secret.
 func Hash(secret string) string {
@@ -162,27 +139,14 @@ func Open(path string) (*Store, error) {
 }
 
 func migrateEdges(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(tokens)`)
-	if err != nil {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'edges'`).Scan(&n); err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notnull, pk int
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "edges" {
-			return nil
-		}
+	if n > 0 {
+		return nil
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE tokens ADD COLUMN edges TEXT NOT NULL DEFAULT ''`)
+	_, err := db.Exec(`ALTER TABLE tokens ADD COLUMN edges TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 
@@ -200,14 +164,13 @@ func (s *Store) Add(t Token) (Token, error) {
 		return t, fmt.Errorf("bad token for %+v", t.Scope)
 	}
 	t.Edges = NormalizeEdges(t.Edges)
-	t.Format = Plain
 	if t.Created.IsZero() {
 		t.Created = time.Now()
 	}
 	t.Created = t.Created.Truncate(time.Second)
 	t.Expires = t.Expires.Truncate(time.Second)
-	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, edges, secret, format, note, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Tenant, t.Box, t.Port, strings.Join(t.Edges, ","), t.Secret, t.Format, t.Note, t.Created.Unix(), unix(t.Expires))
+	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, edges, secret, format, note, created, expires) VALUES (?, ?, ?, ?, ?, 'plain', ?, ?, ?)`,
+		t.Tenant, t.Box, t.Port, strings.Join(t.Edges, ","), t.Secret, t.Note, t.Created.Unix(), unix(t.Expires))
 	if err != nil {
 		return t, err
 	}
@@ -217,7 +180,7 @@ func (s *Store) Add(t Token) (Token, error) {
 
 // List returns every token, expired ones too, oldest first.
 func (s *Store) List() ([]Token, error) {
-	rows, err := s.db.Query(`SELECT id, tenant, box, port, edges, secret, format, note, created, expires FROM tokens ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, tenant, box, port, edges, secret, note, created, expires FROM tokens ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +191,7 @@ func (s *Store) List() ([]Token, error) {
 		var edges string
 		var created int64
 		var expires sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &edges, &t.Secret, &t.Format, &t.Note, &created, &expires); err != nil {
+		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &edges, &t.Secret, &t.Note, &created, &expires); err != nil {
 			return nil, err
 		}
 		if edges != "" {

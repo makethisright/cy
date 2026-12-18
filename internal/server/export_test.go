@@ -61,7 +61,6 @@ esac
 // in use, missing tenants and exports without a dataset are refused.
 func TestExportImport(t *testing.T) {
 	s := testServer(t)
-	s.Credentials = credential.Store{Dir: t.TempDir()}
 	s.Run.Dataset = "tank"
 	h := s.Handler()
 	var reloads int
@@ -69,11 +68,8 @@ func TestExportImport(t *testing.T) {
 	systemctl = func(args ...string) error { reloads++; return nil }
 	t.Cleanup(func() { systemctl = old })
 
-	files := filepath.Join(s.Run.State, "disks", "a")
-	os.MkdirAll(files, 0o700)
-	rec, _ := json.Marshal(box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
-	os.WriteFile(filepath.Join(files, "image.json"), rec, 0o600)
-	log := fakeHost(t, filepath.Join(files, "image.json"))
+	imgPath := writeImageRecord(t, s, "a", box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
+	log := fakeHost(t, imgPath)
 	if _, err := s.addRoute("a", api.Expose{Ports: map[string]int{"web": 80}, Public: true}); err != nil {
 		t.Fatal(err)
 	}

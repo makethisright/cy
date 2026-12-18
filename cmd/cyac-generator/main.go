@@ -31,23 +31,12 @@ func main() {
 	}
 }
 
-func paths() (units.Paths, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return units.Paths{}, err
-	}
-	return units.Paths{
-		Cyac:      filepath.Join(filepath.Dir(self), "cyac"),
-		Generator: self,
-		ConfDir:   conf.Dir(),
-	}, nil
-}
-
 func generate(dir string) error {
-	p, err := paths()
+	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	p := units.Paths{Cyac: filepath.Join(filepath.Dir(self), "cyac"), Generator: self, ConfDir: conf.Dir()}
 	c, probs, err := conf.Load(p.ConfDir)
 	if err != nil {
 		return err

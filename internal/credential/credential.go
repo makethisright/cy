@@ -28,18 +28,17 @@ var validName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
 // dot first.
 func ValidName(name string) bool { return validName.MatchString(name) }
 
-// Scope is who gets a credential: every box of Tenant, or only Box.
 type Scope struct {
-	Tenant string `json:"tenant"`
-	Box    string `json:"box,omitempty"`
+	Tenant string
+	Box    string
 }
 
 // Info describes a stored credential, without its contents.
 type Info struct {
 	Scope
-	Name     string    `json:"name"`
-	Size     int64     `json:"size"`
-	Modified time.Time `json:"modified"`
+	Name     string
+	Size     int64
+	Modified time.Time
 }
 
 // Store keeps credentials under Dir.
@@ -52,15 +51,22 @@ func (s Store) path(sc Scope, name string) string {
 	return filepath.Join(s.Dir, sc.Tenant, "tenant", name)
 }
 
+func (s Store) checkedPath(sc Scope, name string) (string, error) {
+	if !ValidName(name) {
+		return "", fmt.Errorf("invalid credential name %q", name)
+	}
+	return s.path(sc, name), nil
+}
+
 // Set stores data as credential name of sc, replacing any it had.
 func (s Store) Set(sc Scope, name string, data []byte) error {
-	if !ValidName(name) {
-		return fmt.Errorf("invalid credential name %q", name)
+	p, err := s.checkedPath(sc, name)
+	if err != nil {
+		return err
 	}
 	if len(data) > MaxSize {
 		return fmt.Errorf("credential is %d bytes, more than %d", len(data), MaxSize)
 	}
-	p := s.path(sc, name)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
@@ -72,18 +78,20 @@ func (s Store) Set(sc Scope, name string, data []byte) error {
 
 // Get returns credential name of sc.
 func (s Store) Get(sc Scope, name string) ([]byte, error) {
-	if !ValidName(name) {
-		return nil, fmt.Errorf("invalid credential name %q", name)
+	p, err := s.checkedPath(sc, name)
+	if err != nil {
+		return nil, err
 	}
-	return os.ReadFile(s.path(sc, name))
+	return os.ReadFile(p)
 }
 
 // Remove deletes credential name of sc.
 func (s Store) Remove(sc Scope, name string) error {
-	if !ValidName(name) {
-		return fmt.Errorf("invalid credential name %q", name)
+	p, err := s.checkedPath(sc, name)
+	if err != nil {
+		return err
 	}
-	err := os.Remove(s.path(sc, name))
+	err = os.Remove(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("no credential %q for %s", name, sc)
 	}
@@ -119,15 +127,14 @@ func (s Store) List(tenant string) ([]Info, error) {
 		return nil
 	})
 	slices.SortStableFunc(out, func(a, b Info) int {
-		if a.Box != b.Box {
-			if a.Box == "" {
-				return -1
-			}
-			if b.Box == "" {
-				return 1
-			}
+		switch {
+		case (a.Box == "") == (b.Box == ""):
+			return 0
+		case a.Box == "":
+			return -1
+		default:
+			return 1
 		}
-		return 0
 	})
 	return out, err
 }

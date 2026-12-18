@@ -19,9 +19,8 @@ import (
 // names. A user who can't reach its socket gets no suggestions rather
 // than an error, and a stuck daemon doesn't hang the shell for long.
 
-// ask is GET path from the daemon, or false if it can't be had.
-func ask(path string, out any) bool {
-	return apiClient().WithTimeout(2*time.Second).Do("GET", path, nil, out) == nil
+func ask(path string, out any) {
+	_ = apiClient().WithTimeout(2*time.Second).Do("GET", path, nil, out)
 }
 
 func boxes() []api.Box {
@@ -54,19 +53,9 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 		if b.Name != boxName(args[0]) || b.Route == nil {
 			continue
 		}
-		if len(b.Route.Ports) > 0 {
-			for _, pname := range slices.Sorted(maps.Keys(b.Route.Ports)) {
-				if !slices.Contains(args[1:], pname) {
-					out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", b.Route.Ports[pname])))
-				}
-			}
-			continue
-		}
-		// Fallback for older daemons: a host is <pname>.<box>.<root domain>.
-		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
-			pname, _, _ := strings.Cut(h, ".")
+		for _, pname := range slices.Sorted(maps.Keys(b.Route.Ports)) {
 			if !slices.Contains(args[1:], pname) {
-				out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", b.Route.Hosts[h])))
+				out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", b.Route.Ports[pname])))
 			}
 		}
 	}

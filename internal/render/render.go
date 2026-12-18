@@ -42,6 +42,34 @@ type Plan struct {
 func (p *Plan) up(args ...string)   { p.Up = append(p.Up, Step{Args: args, IfExists: p.ifExists}) }
 func (p *Plan) down(args ...string) { p.Down = append(p.Down, Step{Args: args}) }
 
+func (p *Plan) ip(ns string, args ...string) {
+	if ns != "" {
+		args = append([]string{"-n", ns}, args...)
+	}
+	p.up(append([]string{"ip"}, args...)...)
+}
+
+func (p *Plan) addrUp(ns, dev string, pfx netip.Prefix) {
+	p.ip(ns, "addr", "add", pfx.String(), "dev", dev)
+	p.ip(ns, "link", "set", dev, "up")
+}
+
+func (p *Plan) attach(port, br string) {
+	p.ip("", "link", "set", port, "master", br)
+	p.ip("", "link", "set", port, "up")
+}
+
+func (p *Plan) vethLink(nsA, ifA string, pfxA netip.Prefix, nsB, ifB string, pfxB netip.Prefix, defaultNs string, via netip.Addr) {
+	p.ip(nsA, "link", "add", ifA, "type", "veth", "peer", "name", ifB, "netns", nsB)
+	p.addrUp(nsA, ifA, pfxA)
+	p.addrUp(nsB, ifB, pfxB)
+	p.ip(defaultNs, "route", "add", "default", "via", via.String())
+}
+
+func (p *Plan) nftIn(ns, script string) {
+	p.Up = append(p.Up, Step{Args: in(ns, "nft", "-f", "-"), Stdin: script})
+}
+
 // rejoin adds the steps add makes, each to run only if path exists.
 func (p *Plan) rejoin(path string, add func()) {
 	p.ifExists = path
@@ -70,8 +98,7 @@ func GatewayNetns(g string) string { return "cygw-" + g }
 func ServiceNetns(s string) string { return "cysvc-" + s }
 func BoxNetns(b string) string     { return "cybox-" + b }
 
-// Bridge is network n's bridge.
-func Bridge(n *conf.Network) string { return fmt.Sprintf("cyn%d", n.Index) }
+func bridge(n *conf.Network) string { return fmt.Sprintf("cyn%d", n.Index) }
 
 // Port is the host end of a box's link: a tap for a VM, or the host end
 // of a veth for runc.
@@ -104,24 +131,17 @@ const private = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129
 func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 	var p Plan
 	ns := GatewayNetns(g.Name)
-	p.up("ip", "netns", "add", ns)
-	p.up("ip", "-n", ns, "link", "set", "lo", "up")
+	p.ip("", "netns", "add", ns)
+	p.ip(ns, "link", "set", "lo", "up")
 	p.up(in(ns, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")...)
 
 	var uplink string
 	switch g.Kind {
 	case "direct":
-		// A /31 to the host, which masquerades it once more out of
-		// whatever the host's own default route is.
 		uplink = "uplink"
 		host, gw := g.UplinkNet()
 		hostIf := fmt.Sprintf("cygw%d", g.Index)
-		p.up("ip", "link", "add", hostIf, "type", "veth", "peer", "name", uplink, "netns", ns)
-		p.up("ip", "addr", "add", host.String(), "dev", hostIf)
-		p.up("ip", "link", "set", hostIf, "up")
-		p.up("ip", "-n", ns, "addr", "add", gw.String(), "dev", uplink)
-		p.up("ip", "-n", ns, "link", "set", uplink, "up")
-		p.up("ip", "-n", ns, "route", "add", "default", "via", host.Addr().String())
+		p.vethLink("", hostIf, host, ns, uplink, gw, ns, host.Addr())
 		p.up("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
 		p.nft("inet", "cygw-"+g.Name, fmt.Sprintf(`	chain input {
 		type filter hook input priority 0; policy accept;
@@ -140,32 +160,24 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 `, hostIf, gw.Addr(), hostForward(g, hostIf)))
 		p.down("ip", "link", "del", hostIf)
 	case "wireguard":
-		// Created and configured in the host netns, so its UDP socket
-		// stays there, encrypted packets use the host's routes and an
-		// Endpoint= hostname resolves with the host's DNS. Then moved into
-		// the gateway: the only way out of the netns is the tunnel. The
-		// config goes to wg on stdin, so the private key is never written
-		// anywhere but the interface.
 		uplink = "wg0"
 		tmp := fmt.Sprintf("cywg%d", g.Index)
-		p.up("ip", "link", "add", tmp, "type", "wireguard")
+		p.ip("", "link", "add", tmp, "type", "wireguard")
 		p.Up = append(p.Up, Step{Args: []string{"wg", "setconf", tmp, "/dev/stdin"}, Stdin: t.SetConf})
 		if t.MTU != 0 {
-			p.up("ip", "link", "set", tmp, "mtu", strconv.Itoa(t.MTU))
+			p.ip("", "link", "set", tmp, "mtu", strconv.Itoa(t.MTU))
 		}
-		p.up("ip", "link", "set", tmp, "netns", ns)
-		p.up("ip", "-n", ns, "link", "set", tmp, "name", uplink)
+		p.ip("", "link", "set", tmp, "netns", ns)
+		p.ip(ns, "link", "set", tmp, "name", uplink)
 		for _, a := range t.Address {
-			p.up("ip", "-n", ns, "addr", "add", a.String(), "dev", uplink)
+			p.ip(ns, "addr", "add", a.String(), "dev", uplink)
 		}
-		p.up("ip", "-n", ns, "link", "set", uplink, "up")
-		p.up("ip", "-n", ns, "route", "add", "default", "dev", uplink)
+		p.ip(ns, "link", "set", uplink, "up")
+		p.ip(ns, "route", "add", "default", "dev", uplink)
 		p.down("ip", "link", "del", tmp) // only if a failed Up left it in the host netns
 	}
 
-	// Legs come and go with the networks and services that own them; the
-	// rules only name the uplink, so they never change.
-	p.Up = append(p.Up, Step{Args: in(ns, "nft", "-f", "-"), Stdin: fmt.Sprintf(`table inet gw {
+	p.nftIn(ns, fmt.Sprintf(`table inet gw {
 	chain input {
 		type filter hook input priority 0; policy drop;
 		iifname "lo" accept
@@ -183,10 +195,10 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 		oifname %[1]q masquerade
 	}
 }
-`, uplink, private)})
+`, uplink, private))
 	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		if n := c.Networks[name]; n.Gateway == g.Name {
-			p.rejoin(linkPath(Bridge(n)), func() { networkLeg(&p, n) })
+			p.rejoin(linkPath(bridge(n)), func() { networkLeg(&p, n) })
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
@@ -194,7 +206,6 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 			p.rejoin(NetnsPath(ServiceNetns(s.Name)), func() { serviceLeg(&p, s) })
 		}
 	}
-	// Deleting the netns deletes everything in it, the legs' ends too.
 	p.down("ip", "netns", "del", ns)
 	return p
 }
@@ -225,14 +236,10 @@ func hostForward(g *conf.Gateway, hostIf string) string {
 // which outlive the bridge, back on it.
 func Network(c *conf.Config, n *conf.Network) Plan {
 	var p Plan
-	br := Bridge(n)
-	p.up("ip", "link", "add", br, "type", "bridge")
-	// Not even an IPv6 link-local address: the host isn't on the network.
-	p.up("ip", "link", "set", br, "addrgenmode", "none")
-	p.up("ip", "link", "set", br, "up")
-	// Down deletes the bridge first, so its ports, which may outlive it,
-	// never sit on it without the host firewall below. Off it, their own
-	// tables keep them shut (see detached).
+	br := bridge(n)
+	p.ip("", "link", "add", br, "type", "bridge")
+	p.ip("", "link", "set", br, "addrgenmode", "none")
+	p.ip("", "link", "set", br, "up")
 	p.down("ip", "link", "del", br)
 	p.nft("inet", "cyn-"+n.Name, fmt.Sprintf(`	chain input {
 		type filter hook input priority 0; policy accept;
@@ -258,10 +265,7 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 		ports = append(ports, serviceLegName(c.Services[s], n))
 	}
 	for _, port := range ports {
-		p.rejoin(linkPath(port), func() {
-			p.up("ip", "link", "set", port, "master", br)
-			p.up("ip", "link", "set", port, "up")
-		})
+		p.rejoin(linkPath(port), func() { p.attach(port, br) })
 	}
 	return p
 }
@@ -270,11 +274,9 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 func networkLeg(p *Plan, n *conf.Network) {
 	ns := GatewayNetns(n.Gateway)
 	hostIf, leg := networkLegName(n), fmt.Sprintf("n%d", n.Index)
-	p.up("ip", "link", "add", hostIf, "type", "veth", "peer", "name", leg, "netns", ns)
-	p.up("ip", "link", "set", hostIf, "master", Bridge(n))
-	p.up("ip", "link", "set", hostIf, "up")
-	p.up("ip", "-n", ns, "addr", "add", netip.PrefixFrom(n.Router(), 24).String(), "dev", leg)
-	p.up("ip", "-n", ns, "link", "set", leg, "up")
+	p.ip("", "link", "add", hostIf, "type", "veth", "peer", "name", leg, "netns", ns)
+	p.attach(hostIf, bridge(n))
+	p.addrUp(ns, leg, netip.PrefixFrom(n.Router(), 24))
 }
 
 func networkLegName(n *conf.Network) string { return fmt.Sprintf("cynl%d", n.Index) }
@@ -320,22 +322,19 @@ func pinTable(rules string) string {
 func Service(c *conf.Config, s *conf.Service) Plan {
 	var p Plan
 	ns := ServiceNetns(s.Name)
-	p.up("ip", "netns", "add", ns)
-	p.up("ip", "-n", ns, "link", "set", "lo", "up")
+	p.ip("", "netns", "add", ns)
+	p.ip(ns, "link", "set", "lo", "up")
 
 	var rules strings.Builder
 	var legs []string
 	for _, name := range c.AttachedBy(s.Name) {
 		n := c.Networks[name]
 		addr := s.AddressIn(n)
-		hostIf := serviceLegName(s, n)
-		leg := fmt.Sprintf("n%d", n.Index)
-		p.up("ip", "link", "add", hostIf, "type", "veth", "peer", "name", leg, "netns", ns)
-		p.up("ip", "-n", ns, "link", "set", leg, "address", MAC(addr))
-		p.up("ip", "-n", ns, "addr", "add", netip.PrefixFrom(addr, 24).String(), "dev", leg)
-		p.up("ip", "-n", ns, "link", "set", leg, "up")
-		p.up("ip", "link", "set", hostIf, "master", Bridge(n))
-		p.up("ip", "link", "set", hostIf, "up")
+		hostIf, leg := serviceLegName(s, n), fmt.Sprintf("n%d", n.Index)
+		p.ip("", "link", "add", hostIf, "type", "veth", "peer", "name", leg, "netns", ns)
+		p.ip(ns, "link", "set", leg, "address", MAC(addr))
+		p.addrUp(ns, leg, netip.PrefixFrom(addr, 24))
+		p.attach(hostIf, bridge(n))
 		rules.WriteString(pin(hostIf, addr))
 		legs = append(legs, hostIf)
 	}
@@ -345,12 +344,7 @@ func Service(c *conf.Config, s *conf.Service) Plan {
 	}
 
 	serviceLeg(&p, s)
-	// A new netns doesn't forward; this keeps it that way even if the
-	// container could change the sysctl.
-	p.Up = append(p.Up, Step{Args: in(ns, "nft", "-f", "-"),
-		Stdin: "table inet svc {\n\tchain forward {\n\t\ttype filter hook forward priority 0; policy drop;\n\t}\n}\n"})
-
-	// The netns takes its legs, and their host ends, with it.
+	p.nftIn(ns, "table inet svc {\n\tchain forward {\n\t\ttype filter hook forward priority 0; policy drop;\n\t}\n}\n")
 	p.down("ip", "netns", "del", ns)
 	return p
 }
@@ -359,13 +353,7 @@ func Service(c *conf.Config, s *conf.Service) Plan {
 func serviceLeg(p *Plan, s *conf.Service) {
 	ns, gwNs := ServiceNetns(s.Name), GatewayNetns(s.Gateway)
 	gwEnd, svcEnd := s.Link()
-	gwIf := fmt.Sprintf("s%d", s.Index)
-	p.up("ip", "-n", ns, "link", "add", "gw", "type", "veth", "peer", "name", gwIf, "netns", gwNs)
-	p.up("ip", "-n", ns, "addr", "add", svcEnd.String(), "dev", "gw")
-	p.up("ip", "-n", ns, "link", "set", "gw", "up")
-	p.up("ip", "-n", gwNs, "addr", "add", gwEnd.String(), "dev", gwIf)
-	p.up("ip", "-n", gwNs, "link", "set", gwIf, "up")
-	p.up("ip", "-n", ns, "route", "add", "default", "via", gwEnd.Addr().String())
+	p.vethLink(ns, "gw", svcEnd, gwNs, fmt.Sprintf("s%d", s.Index), gwEnd, ns, gwEnd.Addr())
 }
 
 // serviceLegName is the host end of service s's leg on network n, named
@@ -386,25 +374,22 @@ func Box(c *conf.Config, b *conf.Box, tap bool) Plan {
 	n := c.Networks[b.Network]
 	port := Port(b)
 	if tap {
-		p.up("ip", "tuntap", "add", "dev", port, "mode", "tap")
+		p.ip("", "tuntap", "add", "dev", port, "mode", "tap")
 	} else {
 		ns := BoxNetns(b.Name)
-		p.up("ip", "netns", "add", ns)
-		p.up("ip", "link", "add", port, "type", "veth", "peer", "name", "eth0", "netns", ns)
-		p.up("ip", "-n", ns, "link", "set", "lo", "up")
-		p.up("ip", "-n", ns, "link", "set", "eth0", "address", MAC(b.Address))
-		p.up("ip", "-n", ns, "addr", "add", netip.PrefixFrom(b.Address, 24).String(), "dev", "eth0")
-		// No IPv6 link-local either, as networkd's LinkLocalAddressing=no
-		// does in a VM; see Networkd.
-		p.up("ip", "-n", ns, "link", "set", "eth0", "addrgenmode", "none")
-		p.up("ip", "-n", ns, "link", "set", "eth0", "up")
+		p.ip("", "netns", "add", ns)
+		p.ip("", "link", "add", port, "type", "veth", "peer", "name", "eth0", "netns", ns)
+		p.ip(ns, "link", "set", "lo", "up")
+		p.ip(ns, "link", "set", "eth0", "address", MAC(b.Address))
+		p.ip(ns, "addr", "add", netip.PrefixFrom(b.Address, 24).String(), "dev", "eth0")
+		p.ip(ns, "link", "set", "eth0", "addrgenmode", "none")
+		p.ip(ns, "link", "set", "eth0", "up")
 		if n.Gateway != "" {
-			p.up("ip", "-n", ns, "route", "add", "default", "via", n.Router().String())
+			p.ip(ns, "route", "add", "default", "via", n.Router().String())
 		}
 		p.down("ip", "netns", "del", ns)
 	}
-	p.up("ip", "link", "set", port, "master", Bridge(n))
-	p.up("ip", "link", "set", port, "up")
+	p.attach(port, bridge(n))
 	p.nft("bridge", "cyb-"+b.Name, pinTable(pin(port, b.Address)))
 	p.nft("inet", "cyb-"+b.Name, detached(port))
 	p.down("ip", "link", "del", port)

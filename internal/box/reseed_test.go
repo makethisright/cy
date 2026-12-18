@@ -8,26 +8,15 @@ import (
 
 func TestCarryFiles(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
-	write := func(dir, name, content string, mode os.FileMode) {
-		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(src, "etc/machine-id", "old-id\n", 0o444)
-	write(src, "etc/ssh/ssh_host_ed25519_key", "secret", 0o600)
-	write(src, "etc/ssh/sshd_config", "from the old image", 0o644)
-	write(src, "etc/passwd", "old users", 0o644)
-	// A link out of the tree is not followed.
+	writeFile(t, filepath.Join(src, "etc/machine-id"), "old-id\n", 0o444)
+	writeFile(t, filepath.Join(src, "etc/ssh/ssh_host_ed25519_key"), "secret", 0o600)
+	writeFile(t, filepath.Join(src, "etc/ssh/sshd_config"), "from the old image", 0o644)
+	writeFile(t, filepath.Join(src, "etc/passwd"), "old users", 0o644)
 	if err := os.Symlink("/etc/shadow", filepath.Join(src, "etc/ssh/ssh_host_rsa_key")); err != nil {
 		t.Fatal(err)
 	}
-	write(dst, "etc/machine-id", "", 0o444)
-	write(dst, "etc/passwd", "new users", 0o644)
+	writeFile(t, filepath.Join(dst, "etc/machine-id"), "", 0o444)
+	writeFile(t, filepath.Join(dst, "etc/passwd"), "new users", 0o644)
 
 	if err := carryFiles(src, dst); err != nil {
 		t.Fatal(err)

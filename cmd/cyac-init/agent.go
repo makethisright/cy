@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +58,7 @@ func execResetOOM(args []string) error {
 	if err := setOOMScoreAdj("/proc/self/oom_score_adj", 0); err != nil {
 		return fmt.Errorf("reset oom_score_adj: %w", err)
 	}
-	path, err := lookPath(args[0], os.Environ())
+	path, err := exec.LookPath(args[0])
 	if err != nil {
 		return err
 	}
@@ -167,12 +169,8 @@ func newAgentHandler(proc, cfgPath string, powerOff func() error) http.Handler {
 	mux.HandleFunc("PUT /files", handleWriteFile)
 	mux.HandleFunc("DELETE /files", handleRemoveFile)
 	mux.HandleFunc("POST /dial", handleDial)
-	mux.HandleFunc("GET /exec", handleExec)
+	mux.Handle("GET /exec", agent.ExecHandler(handleExec))
 	return mux
-}
-
-func validFilePath(p string) bool {
-	return filepath.IsAbs(p) && filepath.Clean(p) == p && p != "/"
 }
 
 func parseOctalMode(raw string, def os.FileMode) (os.FileMode, error) {
@@ -189,7 +187,7 @@ func parseOctalMode(raw string, def os.FileMode) (os.FileMode, error) {
 func handleWriteFile(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	path := q.Get("path")
-	if !validFilePath(path) {
+	if !agent.VolumeOK(path) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
@@ -212,59 +210,58 @@ func handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	parent := filepath.Dir(path)
-	if err := os.MkdirAll(parent, dirMode); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := os.Chmod(parent, dirMode); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	tmp, err := os.CreateTemp(parent, ".cyac-*")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	filesMu.Lock()
-	if r.Context().Err() != nil {
-		filesMu.Unlock()
-		os.Remove(tmpName)
-		return
-	}
-	err = os.Rename(tmpName, path)
-	filesMu.Unlock()
-	if err != nil {
-		os.Remove(tmpName)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := writeFileAtomic(r.Context(), path, mode, dirMode, data); err != nil {
+		if r.Context().Err() == nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeFileAtomic(ctx context.Context, path string, mode, dirMode os.FileMode, data []byte) error {
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, dirMode); err != nil {
+		return err
+	}
+	if err := os.Chmod(parent, dirMode); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(parent, ".cyac-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			os.Remove(tmpName)
+		}
+	}()
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	filesMu.Lock()
+	defer filesMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }
 
 var filesMu sync.Mutex
 
 func handleRemoveFile(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	if !validFilePath(path) {
+	if !agent.VolumeOK(path) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
@@ -325,38 +322,21 @@ func closeWrite(c any) {
 	}
 }
 
-// handleExec upgrades to a WebSocket and runs one command on a PTY:
-// text frames carry JSON control messages (start, resize, exit, error)
-// and binary frames carry raw terminal I/O.
-func handleExec(w http.ResponseWriter, r *http.Request) {
-	ws, err := agent.UpgradeWS(w, r)
-	if err != nil {
-		return
-	}
+// handleExec runs one command on a PTY over a WebSocket: text frames carry
+// JSON control messages (start, resize, exit, error) and binary frames carry
+// raw terminal I/O.
+func handleExec(ws *agent.WSConn) {
 	defer ws.Close()
+	sendExit := func(code int) { _ = ws.WriteControl(agent.ExecMessage{Type: "exit", Code: &code}) }
 
-	sendCtrl := func(msg agent.ExecMessage) {
-		if raw, err := json.Marshal(msg); err == nil {
-			_ = ws.WriteMessage(agent.OpText, raw)
-		}
-	}
-	sendExit := func(code int) {
-		sendCtrl(agent.ExecMessage{Type: "exit", Code: &code})
-	}
-
-	op, p, err := ws.ReadMessage()
+	_, req, err := ws.ReadFrame()
 	if err != nil {
 		return
 	}
-	var req agent.ExecMessage
-	if op != agent.OpText || json.Unmarshal(p, &req) != nil || req.Type != "start" || len(req.Args) == 0 {
-		sendCtrl(agent.ExecMessage{Type: "error", Text: "cyac-init: expected start message with command"})
+	if req == nil || req.Type != "start" || len(req.Args) == 0 {
+		_ = ws.WriteControl(agent.ExecMessage{Type: "error", Text: "cyac-init: expected start message with command"})
 		sendExit(127)
 		return
-	}
-	termEnv := req.Term
-	if termEnv == "" {
-		termEnv = "xterm-256color"
 	}
 	var cmd *exec.Cmd
 	if agentOOMProtected {
@@ -366,10 +346,10 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd.Dir = "/"
 	// NixOS keeps its tools out of the usual directories.
-	cmd.Env = []string{defaultEnv + ":/run/wrappers/bin:/run/current-system/sw/bin", "HOME=/root", "TERM=" + termEnv}
+	cmd.Env = []string{defaultEnv + ":/run/wrappers/bin:/run/current-system/sw/bin", "HOME=/root", "TERM=" + cmp.Or(req.Term, "xterm-256color")}
 	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: req.Rows, Cols: req.Cols})
 	if err != nil {
-		sendCtrl(agent.ExecMessage{Type: "error", Text: "cyac-init: " + err.Error()})
+		_ = ws.WriteControl(agent.ExecMessage{Type: "error", Text: "cyac-init: " + err.Error()})
 		sendExit(127)
 		return
 	}
@@ -380,20 +360,16 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer tty.Close()
 		for {
-			op, data, err := ws.ReadMessage()
+			data, ctrl, err := ws.ReadFrame()
 			if err != nil {
 				return
 			}
-			switch op {
-			case agent.OpBinary:
+			if ctrl == nil {
 				if _, err := tty.Write(data); err != nil {
 					return
 				}
-			case agent.OpText:
-				var ctrl agent.ExecMessage
-				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" {
-					_ = pty.Setsize(tty, &pty.Winsize{Rows: ctrl.Rows, Cols: ctrl.Cols})
-				}
+			} else if ctrl.Type == "resize" {
+				_ = pty.Setsize(tty, &pty.Winsize{Rows: ctrl.Rows, Cols: ctrl.Cols})
 			}
 		}
 	}()
@@ -401,10 +377,8 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := tty.Read(buf) // EIO once the command and its children let go
-		if n > 0 {
-			if werr := ws.WriteMessage(agent.OpBinary, buf[:n]); werr != nil {
-				break
-			}
+		if n > 0 && ws.WriteBinary(buf[:n]) != nil {
+			break
 		}
 		if err != nil {
 			break

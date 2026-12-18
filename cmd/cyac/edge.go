@@ -1,11 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"maps"
 	"net"
@@ -14,8 +14,8 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -81,18 +81,12 @@ same node alongside tunneled peers.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return serveEdge(so) },
 	}
+	so.flags(serve, "", env("STATE_DIRECTORY", "/var/lib/cyac-edge"))
 	f := serve.Flags()
-	f.StringVar(&so.Domain, "domain", "", "root domain served by the edge (required)")
 	f.StringVar(&so.TunnelName, "tunnel-name", "", "SNI hostname for demuxing edge tunnels on :443")
 	f.StringVar(&so.TunnelListen, "tunnel-listen", "", "optional dedicated TCP address for edge tunnels (e.g. 10.77.0.1:7443)")
 	f.StringVar(&so.Key, "key", "", "edge private key PEM (ML-DSA-65+, ECDSA P-384+, or newer) (required)")
 	f.StringArrayVar(&so.Peers, "peer", nil, "allowed peer as <name>=sha256/<pin> (repeatable)")
-	f.StringVar(&so.Broker, "broker", "", "optional local daemon broker socket to also serve local boxes (combined mode)")
-	f.StringVar(&so.Email, "acme-email", "", "contact address for Let's Encrypt")
-	f.BoolVar(&so.LocalCA, "local-ca", false, "issue certificates from a local CA instead of Let's Encrypt")
-	f.StringVar(&so.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key")
-	f.StringVar(&so.CAKey, "ca-key", "", "local CA private key (PEM)")
-	f.StringVar(&so.State, "state", env("STATE_DIRECTORY", "/var/lib/cyac-edge"), "where certificates are kept")
 
 	var co edgeConnectOptions
 	connect := &cobra.Command{
@@ -115,7 +109,7 @@ same node alongside tunneled peers.`,
 		Use:   "status",
 		Short: "Show active endpoints, sessions, RTT, and assigned hostnames",
 		Args:  cobra.NoArgs,
-		RunE:  func(*cobra.Command, []string) error { return edgeStatus(apiClient()) },
+		RunE:  func(*cobra.Command, []string) error { return edgeStatus() },
 	}
 
 	cmd.AddCommand(keygen, pin, serve, connect, status)
@@ -181,35 +175,29 @@ func serveEdge(o edgeServeOptions) error {
 	tb := edge.NewTunnelBackend(o.Domain)
 	var backend proxy.Backend = tb
 	if o.Broker != "" {
-		backend = &edge.MultiBackend{
-			Local:  &proxy.UnixBroker{Socket: o.Broker},
-			Tunnel: tb,
-		}
+		backend = &edge.MultiBackend{Local: &proxy.UnixBroker{Socket: o.Broker}, Tunnel: tb}
 	}
-
 	px := &proxy.Server{Domain: o.Domain, Backend: backend}
 	tb.OnChange = func() {
 		if err := px.Refresh(); err != nil {
 			slog.Warn("edge refresh", "err", err)
 		}
 	}
-	if err := px.Refresh(); err != nil {
-		slog.Warn("initial routes refresh", "err", err)
+
+	edgeTLS := edge.ServerTLSConfig(id, peers)
+	onTunnel := func(tc *tls.Conn, peer string) {
+		slog.Info("edge peer connected", "peer", peer, "remote", tc.RemoteAddr())
+		slog.Info("edge peer disconnected", "peer", peer, "err", tb.Accept(ctx, tc, peer))
 	}
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if err := px.Refresh(); err != nil {
-					slog.Error("routes", "err", err)
-				}
-			}
+
+	if o.TunnelListen != "" {
+		tln, err := net.Listen("tcp", o.TunnelListen)
+		if err != nil {
+			return err
 		}
-	}()
+		slog.Info("edge tunnel listener", "addr", o.TunnelListen)
+		go edge.ServeTunnels(ctx, tln, edgeTLS, peers, onTunnel)
+	}
 
 	hostPolicy := func(ctx context.Context, host string) error {
 		if o.TunnelName != "" && strings.EqualFold(host, o.TunnelName) {
@@ -217,102 +205,26 @@ func serveEdge(o edgeServeOptions) error {
 		}
 		return px.HostPolicy(ctx, host)
 	}
-	httpsTLS, http80, err := buildProxyTLS(o.proxyOptions, hostPolicy, px.KnownNamesOnly)
-	if err != nil {
-		return err
-	}
-	edgeTLS := edge.ServerTLSConfig(id, peers)
-
-	onTunnel := func(tc *tls.Conn, peer string) {
-		slog.Info("edge peer connected", "peer", peer, "remote", tc.RemoteAddr())
-		err := tb.Accept(ctx, tc, peer)
-		slog.Info("edge peer disconnected", "peer", peer, "err", err)
-	}
-
-	var tln net.Listener
-	if o.TunnelListen != "" {
-		tln, err = net.Listen("tcp", o.TunnelListen)
-		if err != nil {
-			return err
+	configure := func(httpsSrv *http.Server, httpsTLS *tls.Config) {
+		if o.TunnelName == "" {
+			return
 		}
-		slog.Info("edge tunnel listener", "addr", o.TunnelListen)
-		go func() {
-			defer tln.Close()
-			for {
-				raw, err := tln.Accept()
-				if err != nil {
-					if ctx.Err() == nil {
-						slog.Error("tunnel accept", "err", err)
-					}
-					return
-				}
-				go func(c net.Conn) {
-					tc := tls.Server(c, edgeTLS)
-					hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-					err := tc.HandshakeContext(hctx)
-					cancel()
-					if err != nil {
-						tc.Close()
-						return
-					}
-					if tc.ConnectionState().NegotiatedProtocol != edge.ALPN {
-						tc.Close()
-						return
-					}
-					peer, ok := edge.PeerName(tc, peers)
-					if !ok {
-						tc.Close()
-						return
-					}
+		httpsSrv.TLSConfig = edge.DemuxTLSConfig(o.TunnelName, edgeTLS, httpsTLS)
+		// Explicitly enable HTTP/2: net/http skips auto-configuring h2 when TLSNextProto is non-nil.
+		var protos http.Protocols
+		protos.SetHTTP1(true)
+		protos.SetHTTP2(true)
+		httpsSrv.Protocols = &protos
+		httpsSrv.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+			edge.ALPN: func(_ *http.Server, tc *tls.Conn, _ http.Handler) {
+				if peer, ok := edge.PeerName(tc, peers); ok {
 					onTunnel(tc, peer)
-				}(raw)
-			}
-		}()
+				}
+			},
+		}
 	}
-
-	httpSrv := proxyServer(":80", http80)
-	httpsSrv := proxyServer(":443", px)
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-ctx.Done()
-		if tln != nil {
-			tln.Close()
-		}
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var wg sync.WaitGroup
-		wg.Go(func() { _ = httpSrv.Shutdown(shutCtx) })
-		wg.Go(func() { _ = httpsSrv.Shutdown(shutCtx) })
-		wg.Wait()
-	}()
-
-	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	}()
-
-	if o.TunnelName != "" {
-		raw443, err := net.Listen("tcp", ":443")
-		if err != nil {
-			return err
-		}
-		demux := edge.NewDemuxListener(raw443, o.TunnelName, edgeTLS, httpsTLS, peers, onTunnel)
-		slog.Info("edge proxy listening", "version", version, "domain", o.Domain, "tunnel_name", o.TunnelName, "broker", o.Broker)
-		if err := httpsSrv.Serve(demux); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		<-shutdownDone
-		return nil
-	}
-	httpsSrv.TLSConfig = httpsTLS
-	slog.Info("edge proxy listening", "version", version, "domain", o.Domain, "tunnel_listen", o.TunnelListen, "broker", o.Broker)
-	if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	<-shutdownDone
-	return nil
+	slog.Info("edge proxy listening", "version", version, "domain", o.Domain, "tunnel_name", o.TunnelName, "tunnel_listen", o.TunnelListen, "broker", o.Broker)
+	return serveHTTPProxy(ctx, o.proxyOptions, px, hostPolicy, configure)
 }
 
 type edgeConnectOptions struct {
@@ -327,9 +239,7 @@ type edgeConnectOptions struct {
 }
 
 func connectEdge(o edgeConnectOptions) error {
-	if o.Name == "" {
-		o.Name = proxy.RemoteEdge
-	}
+	o.Name = cmp.Or(o.Name, proxy.RemoteEdge)
 	if !conf.ValidName(o.Name) || o.Name == proxy.LocalEdge {
 		return fmt.Errorf("invalid --name %q", o.Name)
 	}
@@ -348,16 +258,12 @@ func connectEdge(o edgeConnectOptions) error {
 	}
 	addr := u.Host
 	if u.Port() == "" {
-		if u.Scheme == "tls" {
-			addr = net.JoinHostPort(u.Hostname(), "443")
-		} else {
+		if u.Scheme != "tls" {
 			return fmt.Errorf("bad --server %q: port required for tcp://", o.Server)
 		}
+		addr = net.JoinHostPort(u.Hostname(), "443")
 	}
-	serverName := o.ServerName
-	if serverName == "" {
-		serverName = u.Hostname()
-	}
+	serverName := cmp.Or(o.ServerName, u.Hostname())
 	serverPin, err := edge.ParsePin(o.ServerPin)
 	if err != nil {
 		return err
@@ -376,14 +282,6 @@ func connectEdge(o edgeConnectOptions) error {
 	tlsCfg := edge.ClientTLSConfig(id, serverName, serverPin)
 	epPath := "/v1/endpoints/" + url.PathEscape(o.Name)
 
-	detach := func() error {
-		if err := apiCli.Do("DELETE", epPath, nil, nil); err != nil {
-			slog.Warn("edge detach failed", "name", o.Name, "err", err)
-			return err
-		}
-		return nil
-	}
-
 	conn := &edge.Connector{
 		Broker:   &proxy.UnixBroker{Socket: o.Broker, Edge: o.Name},
 		Sessions: o.Sessions,
@@ -395,12 +293,7 @@ func connectEdge(o edgeConnectOptions) error {
 			return d.DialContext(ctx, "tcp", addr)
 		},
 		OnAttach: func(ack edge.StateAck, sessions int, rtt time.Duration) error {
-			req := api.EdgeAttach{
-				Domain:   ack.Domain,
-				Hosts:    ack.Hosts,
-				Sessions: sessions,
-				RTT:      rtt,
-			}
+			req := api.EdgeAttach{Domain: ack.Domain, Hosts: ack.Hosts, Sessions: sessions, RTT: rtt}
 			if err := apiCli.Do("PUT", epPath, req, nil); err != nil {
 				slog.Warn("edge attach failed", "name", o.Name, "err", err)
 				return err
@@ -410,42 +303,39 @@ func connectEdge(o edgeConnectOptions) error {
 		},
 		OnDetach: func() error {
 			slog.Info("all edge sessions down, detaching", "name", o.Name)
-			return detach()
+			if err := apiCli.Do("DELETE", epPath, nil, nil); err != nil {
+				slog.Warn("edge detach failed", "name", o.Name, "err", err)
+				return err
+			}
+			return nil
 		},
 	}
 	_ = conn.Run(ctx)
 	return nil
 }
 
-func edgeStatus(c *client.Client) error {
+func edgeStatus() error {
 	var eps []api.EndpointStatus
-	if err := c.Do("GET", "/v1/endpoints", nil, &eps); err != nil {
+	if err := apiClient().Do("GET", "/v1/endpoints", nil, &eps); err != nil {
 		return err
+	}
+	dashInt := func(n int) string {
+		if n > 0 {
+			return strconv.Itoa(n)
+		}
+		return "-"
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ENDPOINT\tSTATE\tDOMAIN\tSESSIONS\tRTT\tHOSTS")
 	for _, ep := range eps {
-		state := "detached"
+		state, rtt := "detached", "-"
 		if ep.Active {
 			state = "active"
 		}
-		domain := ep.Domain
-		if domain == "" {
-			domain = "-"
-		}
-		sessions := "-"
-		if ep.Sessions > 0 {
-			sessions = fmt.Sprintf("%d", ep.Sessions)
-		}
-		rtt := "-"
 		if ep.RTT > 0 {
 			rtt = ep.RTT.Round(time.Millisecond).String()
 		}
-		hosts := "-"
-		if len(ep.Hosts) > 0 {
-			hosts = fmt.Sprintf("%d", len(ep.Hosts))
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ep.Name, state, domain, sessions, rtt, hosts)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ep.Name, state, cmp.Or(ep.Domain, "-"), dashInt(ep.Sessions), rtt, dashInt(len(ep.Hosts)))
 	}
 	if err := w.Flush(); err != nil {
 		return err

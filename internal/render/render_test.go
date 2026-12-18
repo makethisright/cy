@@ -72,25 +72,35 @@ func tunnel(t *testing.T, g *conf.Gateway) *Tunnel {
 	return tun
 }
 
+func allPlans(t *testing.T, c *conf.Config, each func(title string, p Plan)) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
+		each("cygateway "+name, Gateway(c, c.Gateways[name], tunnel(t, c.Gateways[name])))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
+		each("cynetwork "+name, Network(c, c.Networks[name]))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
+		each("cyservice "+name, Service(c, c.Services[name]))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
+		each("cybox "+name+" (VM)", Box(c, c.Boxes[name], true))
+	}
+}
+
 // TestPlans renders every object in testdata/conf and compares the
 // result with testdata/plans.golden, which is meant to be read in review.
 func TestPlans(t *testing.T) {
 	c := load(t)
 	var b strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
-		dump(&b, "cygateway "+name, Gateway(c, c.Gateways[name], tunnel(t, c.Gateways[name])))
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		dump(&b, "cynetwork "+name, Network(c, c.Networks[name]))
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
-		dump(&b, "cyservice "+name, Service(c, c.Services[name]))
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-		dump(&b, "cybox "+name+" (VM)", Box(c, c.Boxes[name], true))
-		dump(&b, "cybox "+name+" (runc)", Box(c, c.Boxes[name], false))
-		fmt.Fprintf(&b, "==> cybox %s networkd <==\n%s\n", name, Networkd(c, c.Boxes[name]))
-	}
+	allPlans(t, c, func(title string, p Plan) {
+		dump(&b, title, p)
+		if name, ok := strings.CutPrefix(title, "cybox "); ok {
+			name = strings.TrimSuffix(name, " (VM)")
+			dump(&b, "cybox "+name+" (runc)", Box(c, c.Boxes[name], false))
+			fmt.Fprintf(&b, "==> cybox %s networkd <==\n%s\n", name, Networkd(c, c.Boxes[name]))
+		}
+	})
 
 	golden := filepath.Join("testdata", "plans.golden")
 	if *update {
@@ -113,12 +123,8 @@ func TestNameLengths(t *testing.T) {
 	s := &conf.Service{Index: conf.MaxLinkIndex, Octets: map[string]byte{n.Name: conf.LastMember}}
 	b := &conf.Box{Address: n.Prefix().Addr().Next()}
 	for _, name := range []string{
-		Bridge(n), Port(b),
-		serviceLegName(s, n),
-		fmt.Sprintf("s%d", s.Index),
-		fmt.Sprintf("cynl%d", n.Index),
-		fmt.Sprintf("cygw%d", conf.MaxLinkIndex),
-		fmt.Sprintf("cywg%d", conf.MaxLinkIndex),
+		bridge(n), Port(b), serviceLegName(s, n), networkLegName(n),
+		fmt.Sprintf("s%d", s.Index), fmt.Sprintf("cygw%d", conf.MaxLinkIndex), fmt.Sprintf("cywg%d", conf.MaxLinkIndex),
 	} {
 		if len(name) > 15 {
 			t.Errorf("%q is longer than 15 bytes", name)
@@ -126,36 +132,18 @@ func TestNameLengths(t *testing.T) {
 	}
 }
 
-// TestNftSyntax checks every nft script in the plans with nft -c, which
-// parses without touching the ruleset. nft -c still needs netlink, so
-// unprivileged runs (CI) check inside a fresh user and network namespace.
-// Skipped where neither works.
+// TestNftSyntax checks every nft script in the plans with nft -c.
 func TestNftSyntax(t *testing.T) {
 	nft := nftChecker(t)
-	c := load(t)
-	var plans []Plan
-	for _, g := range c.Gateways {
-		plans = append(plans, Gateway(c, g, tunnel(t, g)))
-	}
-	for _, n := range c.Networks {
-		plans = append(plans, Network(c, n))
-	}
-	for _, s := range c.Services {
-		plans = append(plans, Service(c, s))
-	}
-	for _, b := range c.Boxes {
-		plans = append(plans, Box(c, b, true))
-	}
-	for _, p := range plans {
+	allPlans(t, load(t), func(_ string, p Plan) {
 		for _, s := range p.Up {
-			if s.Stdin == "" || !slices.Contains(s.Args, "nft") {
-				continue
-			}
-			if out, err := nft(s.Stdin); err != nil {
-				t.Errorf("nft -c: %v\n%s\n%s", err, out, s.Stdin)
+			if s.Stdin != "" && slices.Contains(s.Args, "nft") {
+				if out, err := nft(s.Stdin); err != nil {
+					t.Errorf("nft -c: %v\n%s\n%s", err, out, s.Stdin)
+				}
 			}
 		}
-	}
+	})
 }
 
 // nftChecker returns a func running nft -c on a script, directly if that
