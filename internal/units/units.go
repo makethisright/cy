@@ -68,7 +68,7 @@ func Name(kind, name string) string { return kind + "@" + name + ".service" }
 
 type unit struct{ b strings.Builder }
 
-func (u *unit) section(name string)   { fmt.Fprintf(&u.b, "\n[%s]\n", name) }
+func (u *unit) section(name string) { fmt.Fprintf(&u.b, "\n[%s]\n", name) }
 func (u *unit) set(key, value string) {
 	if value != "" {
 		fmt.Fprintf(&u.b, "%s=%s\n", key, value)

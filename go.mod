@@ -1,11 +1,12 @@
 module github.com/makethisright/cy
 
-// Any 1.27 release builds this; NixOS 26.05 has it as go_1_27 (1.27.4).
-go 1.27.0
+// NixOS 26.05 provides go_1_27 (1.27.5).
+go 1.27.5
 
 require (
 	github.com/creack/pty v1.1.24
 	github.com/google/go-containerregistry v0.22.1
+	github.com/hashicorp/yamux v0.1.2
 	github.com/opencontainers/runtime-spec v1.3.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/crypto v0.61.0
@@ -20,7 +21,6 @@ require (
 	github.com/docker/docker-credential-helpers v0.9.14 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
