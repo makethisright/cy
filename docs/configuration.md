@@ -59,13 +59,13 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 | Kind | Section | Keys |
 | :--- | :--- | :--- |
 | `cybox`, `cyservice` | `[Box]`, `[Service]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Runtime=` (box: `cloud-hypervisor`, `runc`, or `runsc`, default **cloud-hypervisor**; service: `runsc` or `runc`, default **runsc**) |
-| `cybox` | `[Box]` | `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
+| `cybox` | `[Box]` | `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
 | `cyservice` | `[Service]` | `Gateway=` (required), `Secret=NAME:/abs/path` (repeatable; mounted read-only at `/run/secrets/<NAME>`) |
 | `cynetwork` | `[Network]` | `Attach=gateway:<name>` (at most **1**), `Attach=service:<name>` (repeatable) |
 | `cygateway` | `[Gateway]` | `Kind=` (`direct` or `wireguard`, required), `DNS=` (IP address; defaults to **1.1.1.1** and **1.0.0.1**), `Uplink=<host interface>` (`direct`), `Config=<wg-quick abs path>` (required for `wireguard`) |
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
-- `Memory=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
+- `Memory=`, `MemoryMin=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
 - `CYAC_RUNTIME` overrides the default runtime for boxes only.
 
 ## Systemd Units and Plans

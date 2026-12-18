@@ -23,8 +23,17 @@ import (
 	"github.com/makethisright/cy/internal/agent"
 )
 
+var agentOOMProtected bool
+
 // serveAgent serves the guest HTTP/WebSocket API on vsock port 52.
 func serveAgent() error {
+	// Keep the agent out of the OOM killer's path so the host can still
+	// poll metrics and deflate the memory balloon under pressure.
+	if err := setOOMScoreAdj("/proc/self/oom_score_adj", -1000); err != nil {
+		logf("oom_score_adj: %v", err)
+	} else {
+		agentOOMProtected = true
+	}
 	ln, err := listenVsock(agent.Port)
 	if err != nil {
 		return err
@@ -35,6 +44,23 @@ func serveAgent() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.Serve(ln)
+}
+
+func setOOMScoreAdj(path string, score int) error {
+	return os.WriteFile(path, []byte(strconv.Itoa(score)), 0o644)
+}
+
+// execResetOOM resets oom_score_adj to 0 before exec'ing args so commands
+// launched by the OOM-protected agent never inherit its exemption.
+func execResetOOM(args []string) error {
+	if err := setOOMScoreAdj("/proc/self/oom_score_adj", 0); err != nil {
+		return fmt.Errorf("reset oom_score_adj: %w", err)
+	}
+	path, err := lookPath(args[0], os.Environ())
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(path, args, os.Environ())
 }
 
 func defaultPowerOff() error {
@@ -332,7 +358,12 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	if termEnv == "" {
 		termEnv = "xterm-256color"
 	}
-	cmd := exec.Command(req.Args[0], req.Args[1:]...)
+	var cmd *exec.Cmd
+	if agentOOMProtected {
+		cmd = exec.Command(self, append([]string{"exec"}, req.Args...)...)
+	} else {
+		cmd = exec.Command(req.Args[0], req.Args[1:]...)
+	}
 	cmd.Dir = "/"
 	// NixOS keeps its tools out of the usual directories.
 	cmd.Env = []string{defaultEnv + ":/run/wrappers/bin:/run/current-system/sw/bin", "HOME=/root", "TERM=" + termEnv}

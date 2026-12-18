@@ -47,7 +47,7 @@ const (
 	dev = "[Network]\nAttach=service:proxy\nAttach=gateway:out\n"
 	prx = "[Service]\nImage=example/proxy\nExec=/bin/proxy --listen ':8080' \"a b\"\nEnv=A=1\nEnv=B=2\n" +
 		"DiskSize=1G\nRuntime=runc\nGateway=out\nSecret=KEY:/run/keys/key\n"
-	bx = "[Box]\nImage=example/box\nCPU=2\nMemory=4G\nNetwork=dev\nDiskSize=10G\nAutostart=yes\n"
+	bx = "[Box]\nImage=example/box\nCPU=2\nMemory=4G\nMemoryMin=1G\nNetwork=dev\nDiskSize=10G\nAutostart=yes\n"
 )
 
 func TestLoad(t *testing.T) {
@@ -77,11 +77,12 @@ func TestLoad(t *testing.T) {
 			Secrets: []Secret{{"KEY", "/run/keys/key"}},
 		}},
 		Boxes: map[string]*Box{"a": {
-			Name:      "a",
-			Tenant:    "default",
-			Workload:  Workload{Image: "example/box", CPUs: 2, MemoryMB: 4096, DiskMB: 10240},
-			Network:   "dev",
-			Autostart: true,
+			Name:        "a",
+			Tenant:      "default",
+			Workload:    Workload{Image: "example/box", CPUs: 2, MemoryMB: 4096, DiskMB: 10240},
+			MemoryMinMB: 1024,
+			Network:     "dev",
+			Autostart:   true,
 		}},
 	}
 	if !reflect.DeepEqual(c, want) {
@@ -204,6 +205,9 @@ func TestFileErrors(t *testing.T) {
 		{"x.cyservice", "[Service]\nImage=i\nExec=sh -c 'oops\nGateway=out\n", "unterminated"},
 		{"x.cyservice", "[Workload]\nImage=i\n[Service]\nGateway=out\n", "unknown section [Workload]"},
 		{"x.cybox", "[Box]\nImage=i\nMemory=lots\nNetwork=dev\n", "Memory=lots"},
+		{"x.cybox", "[Box]\nImage=i\nMemoryMin=lots\nNetwork=dev\n", "MemoryMin=lots"},
+		{"x.cybox", "[Box]\nImage=i\nMemory=512M\nMemoryMin=1G\nNetwork=dev\n", "exceeds Memory (512M)"},
+		{"x.cybox", "[Box]\nImage=i\nMemoryMin=2G\nNetwork=dev\n", "exceeds Memory (1024M)"},
 		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nAutostart=maybe\n", "want yes or no"},
 		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\n[Extra]\n", "unknown section [Extra]"},
 		{"x.cybox", "[Workload]\nImage=i\n[Box]\nNetwork=dev\n", "unknown section [Workload]"},

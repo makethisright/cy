@@ -24,7 +24,7 @@ import (
 // Defaults for what a file leaves out.
 const (
 	defaultCPUs     = 1
-	defaultMemoryMB = 1024
+	defaultMemoryMB = conf.DefaultMemoryMB
 	defaultDiskMB   = 50 << 10
 )
 
