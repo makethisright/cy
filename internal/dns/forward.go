@@ -21,7 +21,8 @@ func Upstream(ctx context.Context, upstreams []string, query []byte) ([]byte, er
 	return forward(ctx, addrs, query)
 }
 
-// forward tries up to two UDP attempts and falls back to TCP on truncation.
+// forward tries up to two UDP attempts and falls back to TCP on truncation
+// (glibc treats a truncated UDP answer as empty rather than retrying over TCP).
 func forward(ctx context.Context, upstreams []string, query []byte) ([]byte, error) {
 	var (
 		ans  []byte

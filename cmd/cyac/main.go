@@ -413,7 +413,7 @@ func serveProxy(o proxyOptions) error {
 	defer stop()
 	px := &proxy.Server{Domain: o.Domain, Backend: &proxy.UnixBroker{Socket: o.Broker}}
 	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
-	return serveHTTPProxy(ctx, o, px, nil, nil, nil)
+	return serveHTTPProxy(ctx, o, px, nil, nil)
 }
 
 // serveHTTPProxy refreshes px's routes, builds TLS/HTTP handlers from o,
@@ -424,7 +424,6 @@ func serveHTTPProxy(
 	px *proxy.Server,
 	hostPolicy func(context.Context, string) error,
 	configure func(*http.Server, *tls.Config),
-	onClose func(),
 ) error {
 	if err := px.Refresh(); err != nil {
 		slog.Warn("initial routes refresh", "err", err)
@@ -450,9 +449,6 @@ func serveHTTPProxy(
 	go func() {
 		defer close(shutdownDone)
 		<-ctx.Done()
-		if onClose != nil {
-			onClose()
-		}
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var wg sync.WaitGroup

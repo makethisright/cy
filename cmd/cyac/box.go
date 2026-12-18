@@ -82,6 +82,7 @@ func boxCmds() []*cobra.Command {
 			return apiClient().Exec(boxName(args[0]), command, execRoot)
 		},
 	}
+	// Flags go before the box; the command's own flags pass through as is.
 	execCmd.Flags().SetInterspersed(false)
 	execCmd.Flags().BoolVar(&execRoot, "root", false, "run as root instead of the image's login user")
 

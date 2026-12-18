@@ -1,9 +1,12 @@
 package run
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,7 +112,7 @@ func (s *supervisor) fail(err error) {
 	}
 }
 
-// serve writes the current state as JSON to each connection on path until close.
+// serve answers GET /state on path until close.
 func (s *supervisor) serve(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -120,17 +123,12 @@ func (s *supervisor) serve(path string) error {
 		return err
 	}
 	s.ln = ln
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			json.NewEncoder(c).Encode(s.state())
-			c.Close()
-		}
-	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /state", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s.state())
+	})
+	go http.Serve(ln, mux)
 	return nil
 }
 
@@ -177,11 +175,18 @@ func (r *Runner) Supervised(fn func(kind, name string, st api.State)) error {
 
 func askState(path string) (api.State, error) {
 	var st api.State
-	c, err := net.DialTimeout("unix", path, 2*time.Second)
+	c := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		},
+	}}
+	resp, err := c.Get("http://supervisor/state")
 	if err != nil {
 		return st, err
 	}
-	defer c.Close()
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	return st, json.NewDecoder(c).Decode(&st)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return st, errors.New(resp.Status)
+	}
+	return st, json.NewDecoder(resp.Body).Decode(&st)
 }

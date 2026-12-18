@@ -70,7 +70,8 @@ func (s Store) of(name, disk string) string {
 }
 
 // Receive creates disk of name (or its unmounted dataset for "") from a
-// Send stream and verifies the received type.
+// Send stream. Streams may come from untrusted exports, so it verifies the
+// received object is strictly a single filesystem or volume as requested.
 func (s Store) Receive(name, disk string, r io.Reader) error {
 	ds := s.of(name, disk)
 	args := []string{"receive", "-u", "-o", "volmode=dev", ds}

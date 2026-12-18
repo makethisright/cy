@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"golang.org/x/net/websocket"
@@ -24,10 +23,9 @@ var frameCodec = websocket.Codec{
 }
 
 // WSConn is a framed WebSocket connection over an upgraded HTTP stream.
-// Reads are single-goroutine; writes are safe for concurrent use.
+// Reads are single-goroutine; writes are serialized by x/net/websocket.
 type WSConn struct {
-	ws  *websocket.Conn
-	wmu sync.Mutex
+	ws *websocket.Conn
 }
 
 func wrapWS(ws *websocket.Conn) *WSConn {
@@ -35,7 +33,9 @@ func wrapWS(ws *websocket.Conn) *WSConn {
 	return &WSConn{ws: ws}
 }
 
-// ExecHandler upgrades HTTP requests to a WebSocket and hands each connection to fn.
+// ExecHandler upgrades vsock HTTP requests to a WebSocket and hands each
+// connection to fn. Origin checks are skipped because /exec is only reachable
+// over the VM's local vsock socket, never exposed on the network.
 func ExecHandler(fn func(*WSConn)) http.Handler {
 	return websocket.Server{
 		Handshake: func(*websocket.Config, *http.Request) error { return nil },
@@ -56,6 +56,7 @@ func dialWS(conn net.Conn, path string) (*WSConn, error) {
 }
 
 // ReadFrame reads the next binary data frame or JSON control message.
+// Both in-tree peers send unfragmented frames via frameCodec.
 func (c *WSConn) ReadFrame() (data []byte, ctrl *ExecMessage, err error) {
 	var f wsFrame
 	if err := frameCodec.Receive(c.ws, &f); err != nil {
@@ -77,8 +78,6 @@ func (c *WSConn) ReadFrame() (data []byte, ctrl *ExecMessage, err error) {
 
 // WriteBinary sends raw terminal bytes as a binary frame.
 func (c *WSConn) WriteBinary(data []byte) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
 	return frameCodec.Send(c.ws, wsFrame{op: websocket.BinaryFrame, data: data})
 }
 
@@ -88,13 +87,11 @@ func (c *WSConn) WriteControl(msg ExecMessage) error {
 	if err != nil {
 		return err
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
 	return frameCodec.Send(c.ws, wsFrame{op: websocket.TextFrame, data: raw})
 }
 
-// Close aborts any blocked writer and closes the underlying connection.
+// Close sends a best-effort close frame within 200ms and closes the connection.
 func (c *WSConn) Close() error {
-	_ = c.ws.SetDeadline(time.Now())
+	_ = c.ws.SetDeadline(time.Now().Add(200 * time.Millisecond))
 	return c.ws.Close()
 }

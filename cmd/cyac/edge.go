@@ -190,7 +190,6 @@ func serveEdge(o edgeServeOptions) error {
 		slog.Info("edge peer disconnected", "peer", peer, "err", tb.Accept(ctx, tc, peer))
 	}
 
-	var onClose func()
 	if o.TunnelListen != "" {
 		tln, err := net.Listen("tcp", o.TunnelListen)
 		if err != nil {
@@ -198,7 +197,6 @@ func serveEdge(o edgeServeOptions) error {
 		}
 		slog.Info("edge tunnel listener", "addr", o.TunnelListen)
 		go edge.ServeTunnels(ctx, tln, edgeTLS, peers, onTunnel)
-		onClose = func() { tln.Close() }
 	}
 
 	hostPolicy := func(ctx context.Context, host string) error {
@@ -212,6 +210,7 @@ func serveEdge(o edgeServeOptions) error {
 			return
 		}
 		httpsSrv.TLSConfig = edge.DemuxTLSConfig(o.TunnelName, edgeTLS, httpsTLS)
+		// Explicitly enable HTTP/2: net/http skips auto-configuring h2 when TLSNextProto is non-nil.
 		var protos http.Protocols
 		protos.SetHTTP1(true)
 		protos.SetHTTP2(true)
@@ -225,7 +224,7 @@ func serveEdge(o edgeServeOptions) error {
 		}
 	}
 	slog.Info("edge proxy listening", "version", version, "domain", o.Domain, "tunnel_name", o.TunnelName, "tunnel_listen", o.TunnelListen, "broker", o.Broker)
-	return serveHTTPProxy(ctx, o.proxyOptions, px, hostPolicy, configure, onClose)
+	return serveHTTPProxy(ctx, o.proxyOptions, px, hostPolicy, configure)
 }
 
 type edgeConnectOptions struct {

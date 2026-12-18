@@ -387,3 +387,100 @@ func TestReadLineDoesNotOverread(t *testing.T) {
 		t.Fatalf("remaining = %q %v", rest, err)
 	}
 }
+
+// TestDemuxHTTPAndTunnelOnSamePort verifies that HTTP/2, HTTP/1.1, and an
+// ALPN cyac-edge/1 PQC mTLS tunnel all share one http.Server via DemuxTLSConfig.
+func TestDemuxHTTPAndTunnelOnSamePort(t *testing.T) {
+	dir := t.TempDir()
+	srvID, err := GenerateKeyFile(filepath.Join(dir, "srv.key"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliID, err := GenerateKeyFile(filepath.Join(dir, "cli.key"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers := map[string][32]byte{"home": cliID.Hash}
+	edgeTLS := ServerTLSConfig(srvID, peers)
+
+	// Self-signed TLS cert for HTTP/1.1 + HTTP/2 traffic on the same listener.
+	httpID, err := GenerateKeyFile(filepath.Join(dir, "http.key"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsTLS := &tls.Config{Certificates: []tls.Certificate{httpID.Cert}}
+
+	tunnelPeer := make(chan string, 1)
+	var protos http.Protocols
+	protos.SetHTTP1(true)
+	protos.SetHTTP2(true)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, r.Proto)
+		}),
+		TLSConfig: DemuxTLSConfig("tunnel.edge.test", edgeTLS, httpsTLS),
+		Protocols: &protos,
+		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
+			ALPN: func(_ *http.Server, tc *tls.Conn, _ http.Handler) {
+				if peer, ok := PeerName(tc, peers); ok {
+					tunnelPeer <- peer
+				}
+				tc.Close()
+			},
+		},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	go srv.ServeTLS(ln, "", "")
+
+	// 1. HTTP/2 and HTTP/1.1 requests work over the shared listener.
+	for _, tc := range []struct {
+		nextProtos []string
+		wantProto  string
+	}{
+		{[]string{"h2"}, "HTTP/2.0"},
+		{[]string{"http/1.1"}, "HTTP/1.1"},
+	} {
+		var cp http.Protocols
+		if tc.wantProto == "HTTP/2.0" {
+			cp.SetHTTP2(true)
+		} else {
+			cp.SetHTTP1(true)
+		}
+		cli := &http.Client{Transport: &http.Transport{
+			Protocols: &cp,
+			TLSClientConfig: &tls.Config{
+				ServerName:         "app.edge.test",
+				InsecureSkipVerify: true,
+				NextProtos:         tc.nextProtos,
+			},
+		}}
+		resp, err := cli.Get("https://" + ln.Addr().String() + "/")
+		if err != nil {
+			t.Fatalf("%s request: %v", tc.wantProto, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != tc.wantProto {
+			t.Fatalf("got proto %q, want %q", body, tc.wantProto)
+		}
+	}
+
+	// 2. PQC mTLS tunnel with SNI=tunnel.edge.test and ALPN=cyac-edge/1 routes to TLSNextProto.
+	tc, err := tls.Dial("tcp", ln.Addr().String(), ClientTLSConfig(cliID, "tunnel.edge.test", srvID.Hash))
+	if err != nil {
+		t.Fatalf("tunnel dial: %v", err)
+	}
+	tc.Close()
+	select {
+	case peer := <-tunnelPeer:
+		if peer != "home" {
+			t.Fatalf("tunnel peer = %q, want home", peer)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for demuxed tunnel")
+	}
+}

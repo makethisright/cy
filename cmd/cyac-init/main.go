@@ -179,8 +179,8 @@ func startAgent() error {
 
 // supervise is PID 1 in command and pause mode: it runs the command,
 // reaps orphans, restarts the agent if it dies, and ends the box when the
-// command exits or a stop signal arrives (SIGRTMIN+4 from "cyac-init
-// poweroff", or runc's SIGRTMIN+3, the signal that halts systemd).
+// command exits or a stop signal arrives (SIGRTMIN+4 from POST /poweroff,
+// or runc's SIGRTMIN+3, the signal that halts systemd).
 func supervise(cfg agent.Config, vm bool) {
 	sigs := make(chan os.Signal, 16)
 	signal.Notify(sigs, syscall.SIGCHLD, syscall.SIGINT, syscall.SIGTERM, syscall.Signal(37), agent.PowerOffSignal)

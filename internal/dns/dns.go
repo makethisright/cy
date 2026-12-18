@@ -302,14 +302,19 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 				if !ok {
 					continue
 				}
-				query := append([]byte(nil), buf[:n]...)
-				tryRun(func() {
-					ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-					defer cancel()
-					if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
-						pc.WriteTo(ans, from)
-					}
-				})
+				select {
+				case slots <- struct{}{}:
+					query := append([]byte(nil), buf[:n]...)
+					go func() {
+						defer func() { <-slots }()
+						ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+						defer cancel()
+						if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
+							pc.WriteTo(ans, from)
+						}
+					}()
+				default:
+				}
 			}
 		}()
 	}

@@ -1,6 +1,9 @@
 // Package units turns cyac's conf files into systemd units. It is the
 // whole of what cyac-generator does, kept pure so it can be tested by
 // comparing output: no kernel, no socket, no network.
+//
+// Units use Wants= (never Requires=/BindsTo=) and omit StopWhenUnneeded=
+// so restarting a gateway or network never stops running boxes or services.
 package units
 
 import (
@@ -66,7 +69,11 @@ func Name(kind, name string) string { return kind + "@" + name + ".service" }
 type unit struct{ b strings.Builder }
 
 func (u *unit) section(name string)   { fmt.Fprintf(&u.b, "\n[%s]\n", name) }
-func (u *unit) set(key, value string) { fmt.Fprintf(&u.b, "%s=%s\n", key, value) }
+func (u *unit) set(key, value string) {
+	if value != "" {
+		fmt.Fprintf(&u.b, "%s=%s\n", key, value)
+	}
+}
 
 func (u *unit) after(dep string, units ...string) {
 	if len(units) > 0 {

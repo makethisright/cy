@@ -55,6 +55,7 @@ func assign(dir string, c *conf.Config, live func(kind, name string) bool) error
 		min, max    int
 		set         func(int)
 	}
+	// Networks come first so each box's network already has its Index when set runs.
 	var wants []want
 	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		n := c.Networks[name]
