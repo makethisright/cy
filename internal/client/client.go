@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -19,8 +20,12 @@ import (
 	"github.com/makethisright/cy/internal/api"
 )
 
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 type Client struct {
 	Socket string
+	base   *url.URL
+	dial   dialFunc
 	http   *http.Client
 }
 
@@ -28,7 +33,12 @@ func New(socket string) *Client {
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}
-	return &Client{Socket: socket, http: &http.Client{Transport: &http.Transport{DialContext: dial}}}
+	return &Client{
+		Socket: socket,
+		base:   &url.URL{Scheme: "http", Host: "cyac", Path: "/"},
+		dial:   dial,
+		http:   &http.Client{Transport: &http.Transport{DialContext: dial}},
+	}
 }
 
 // WithTimeout is c with a limit on each whole request, for callers that
@@ -36,12 +46,29 @@ func New(socket string) *Client {
 func (c *Client) WithTimeout(d time.Duration) *Client {
 	h := *c.http
 	h.Timeout = d
-	return &Client{Socket: c.Socket, http: &h}
+	cc := *c
+	cc.http = &h
+	return &cc
+}
+
+// url resolves ref, an escaped path with an optional query, against the
+// daemon's base URL. ref must not contain a scheme, host or userinfo.
+func (c *Client) url(ref string) (*url.URL, error) {
+	r, err := url.Parse(ref)
+	if err != nil {
+		return nil, err
+	}
+	if r.Scheme != "" || r.Host != "" || r.User != nil {
+		return nil, fmt.Errorf("client: %q is not a path", ref)
+	}
+	u := c.base.JoinPath(r.EscapedPath())
+	u.RawQuery = r.RawQuery
+	return u, nil
 }
 
 // Do sends in (if non-nil) as JSON and decodes the reply into out (if non-nil).
 func (c *Client) Do(method, path string, in, out any) error {
-	req, err := request(method, path, in)
+	req, err := c.request(method, path, in)
 	if err != nil {
 		return err
 	}
@@ -63,7 +90,11 @@ func (c *Client) Do(method, path string, in, out any) error {
 // for requests whose bodies aren't JSON, such as export files. The
 // caller closes it.
 func (c *Client) Stream(method, path string, body io.Reader) (io.ReadCloser, error) {
-	req, err := http.NewRequest(method, "http://cyac"+path, body)
+	u, err := c.url(path)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(method, u.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +119,7 @@ func (c *Client) Exec(name string, args []string, root bool) error {
 		}
 		req.Term = os.Getenv("TERM")
 	}
-	conn, br, err := c.upgrade("/v1/boxes/"+name+"/exec", api.ExecUpgrade, req)
+	conn, br, err := c.upgrade("/v1/boxes/"+url.PathEscape(name)+"/exec", api.ExecUpgrade, req)
 	if err != nil {
 		return fmt.Errorf("exec: %w", err)
 	}
@@ -107,7 +138,7 @@ const DetachKey = 0x1d
 // Console attaches the local terminal to the box's console until the user
 // detaches.
 func (c *Client) Console(name string) error {
-	conn, br, err := c.upgrade("/v1/boxes/"+name+"/console", api.ConsoleUpgrade, nil)
+	conn, br, err := c.upgrade("/v1/boxes/"+url.PathEscape(name)+"/console", api.ConsoleUpgrade, nil)
 	if err != nil {
 		return fmt.Errorf("console: %w", err)
 	}
@@ -188,14 +219,14 @@ func rawTerminal() func() {
 // upgrade POSTs body (if non-nil) to path asking to switch to token, and
 // returns the raw connection once the daemon answers 101.
 func (c *Client) upgrade(path, token string, body any) (net.Conn, *bufio.Reader, error) {
-	req, err := request("POST", path, body)
+	req, err := c.request("POST", path, body)
 	if err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", token)
 
-	conn, err := net.Dial("unix", c.Socket)
+	conn, err := c.dial(req.Context(), "tcp", req.URL.Host)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -218,7 +249,11 @@ func (c *Client) upgrade(path, token string, body any) (net.Conn, *bufio.Reader,
 }
 
 // request is a request to the daemon with body (if non-nil) as JSON.
-func request(method, path string, body any) (*http.Request, error) {
+func (c *Client) request(method, path string, body any) (*http.Request, error) {
+	u, err := c.url(path)
+	if err != nil {
+		return nil, err
+	}
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -227,7 +262,7 @@ func request(method, path string, body any) (*http.Request, error) {
 		}
 		r = bytes.NewReader(b)
 	}
-	return http.NewRequest(method, "http://cyac"+path, r)
+	return http.NewRequest(method, u.String(), r)
 }
 
 // apiError is the error a failed response carries, or its status.
