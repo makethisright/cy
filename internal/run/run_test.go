@@ -30,10 +30,10 @@ func (f *fake) exec(s render.Step) error {
 func runner(t *testing.T, conf map[string]string) (*Runner, *fake) {
 	t.Helper()
 	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for name, content := range conf {
-		if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}

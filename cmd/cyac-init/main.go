@@ -12,6 +12,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,24 +40,21 @@ func main() {
 	if len(os.Args) > 2 && os.Args[1] == "exec" {
 		fatal(execResetOOM(os.Args[2:]))
 	}
-	// Manual / legacy poweroff helper; the host normally calls POST /poweroff.
-	if len(os.Args) > 1 && os.Args[1] == "poweroff" {
-		fatal(syscall.Kill(1, agent.PowerOffSignal))
-	}
 	if os.Getpid() != 1 {
 		fatal(fmt.Errorf("must run as PID 1"))
 	}
 	_, err := os.Stat("/cyac.json")
 	vm := err == nil
+	var cfg agent.Config
 	if vm {
-		if err := switchRoot(); err != nil {
+		if cfg, err = switchRoot(); err != nil {
 			powerOff(true, "boot: "+err.Error())
 		}
-	}
-	var cfg agent.Config
-	data, err := os.ReadFile(configPath)
-	if err == nil {
-		err = json.Unmarshal(data, &cfg)
+	} else {
+		var data []byte
+		if data, err = os.ReadFile(configPath); err == nil {
+			err = json.Unmarshal(data, &cfg)
+		}
 	}
 	if err == nil && cfg.Mode != "pause" && len(cfg.Args) == 0 {
 		err = fmt.Errorf("no command in %s", configPath)
@@ -79,23 +77,23 @@ func main() {
 
 // switchRoot mounts the box's disk at /newroot, mounts its volumes, sets up its API
 // filesystems and /run/cyac, and makes it the root.
-func switchRoot() error {
+func switchRoot() (agent.Config, error) {
+	var cfg agent.Config
 	if err := syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, ""); err != nil {
-		return fmt.Errorf("mount /dev: %w", err)
+		return cfg, fmt.Errorf("mount /dev: %w", err)
 	}
 	if err := syscall.Mount("/dev/vda", "/newroot", "ext4", 0, ""); err != nil {
-		return fmt.Errorf("mount /dev/vda: %w", err)
+		return cfg, fmt.Errorf("mount /dev/vda: %w", err)
 	}
 	data, err := os.ReadFile("/cyac.json")
 	if err != nil {
-		return err
+		return cfg, err
 	}
-	var cfg agent.Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return err
+		return cfg, err
 	}
 	if err := mountVolumes(cfg.Volumes); err != nil {
-		return err
+		return cfg, err
 	}
 	// systemd and NixOS's stage 2 take these over as they find them.
 	for _, m := range []struct{ dir, fstype, opts string }{
@@ -107,39 +105,64 @@ func switchRoot() error {
 	} {
 		dir := "/newroot/" + m.dir
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+			return cfg, err
 		}
 		if err := syscall.Mount(m.fstype, dir, m.fstype, syscall.MS_NOSUID, m.opts); err != nil {
-			return fmt.Errorf("mount %s: %w", dir, err)
+			return cfg, fmt.Errorf("mount %s: %w", dir, err)
 		}
 	}
 	// The agent and command mode run from here once the initramfs is gone.
 	if err := os.MkdirAll("/newroot/run/cyac", 0o755); err != nil {
-		return err
+		return cfg, err
 	}
 	bin, err := os.ReadFile("/init")
 	if err != nil {
-		return err
+		return cfg, err
 	}
 	if err := os.WriteFile("/newroot"+self, bin, 0o755); err != nil {
-		return err
+		return cfg, err
 	}
 	if err := os.WriteFile("/newroot"+configPath, data, 0o644); err != nil {
-		return err
+		return cfg, err
 	}
 	if err := agent.WriteNetConfig("/newroot", cfg); err != nil {
-		return err
+		return cfg, err
 	}
 	if err := os.Chdir("/newroot"); err != nil {
-		return err
+		return cfg, err
 	}
 	if err := syscall.Mount(".", "/", "", syscall.MS_MOVE, ""); err != nil {
-		return fmt.Errorf("move /newroot: %w", err)
+		return cfg, fmt.Errorf("move /newroot: %w", err)
 	}
 	if err := syscall.Chroot("."); err != nil {
+		return cfg, err
+	}
+	return cfg, os.Chdir("/")
+}
+
+// mountVolumes bind-mounts each of paths into /newroot from the data disk (/dev/vdb).
+func mountVolumes(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	const data = "/data"
+	if err := os.MkdirAll(data, 0o755); err != nil {
 		return err
 	}
-	return os.Chdir("/")
+	if err := syscall.Mount("/dev/vdb", data, "ext4", 0, "discard"); err != nil {
+		return fmt.Errorf("mount /dev/vdb: %w", err)
+	}
+	for _, p := range paths {
+		dst := filepath.Join("/newroot", p)
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return fmt.Errorf("volume %s: %w", p, err)
+		}
+		if err := syscall.Mount(filepath.Join(data, agent.VolumeDir(p)), dst, "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("volume %s: %w", p, err)
+		}
+	}
+	// The bind mounts keep the data disk mounted.
+	return syscall.Unmount(data, 0)
 }
 
 var agentPid int
@@ -228,23 +251,19 @@ func describe(ws syscall.WaitStatus) string {
 // returned channel when the pipe is drained.
 func startCommand(cfg agent.Config) (*os.Process, <-chan struct{}, error) {
 	env := cfg.Env
-	if !hasVar(env, "PATH") {
+	if _, ok := envLookup(env, "PATH"); !ok {
 		env = append(env, defaultEnv)
 	}
 	cred, home, err := credential(cfg.User)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !hasVar(env, "HOME") {
+	if _, ok := envLookup(env, "HOME"); !ok {
 		env = append(env, "HOME="+home)
 	}
 	path, err := lookPath(cfg.Args[0], env)
 	if err != nil {
 		return nil, nil, err
-	}
-	dir := cfg.Cwd
-	if dir == "" {
-		dir = "/"
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -253,11 +272,12 @@ func startCommand(cfg agent.Config) (*os.Process, <-chan struct{}, error) {
 	defer w.Close()
 	if cred != nil {
 		if err := w.Chown(int(cred.Uid), int(cred.Gid)); err != nil {
+			r.Close()
 			return nil, nil, err
 		}
 	}
 	p, err := os.StartProcess(path, cfg.Args, &os.ProcAttr{
-		Dir: dir, Env: env, Files: []*os.File{os.Stdin, w, w},
+		Dir: cmp.Or(cfg.Cwd, "/"), Env: env, Files: []*os.File{os.Stdin, w, w},
 		Sys: &syscall.SysProcAttr{Setsid: true, Credential: cred},
 	})
 	if err != nil {
@@ -266,19 +286,21 @@ func startCommand(cfg agent.Config) (*os.Process, <-chan struct{}, error) {
 	}
 	done := make(chan struct{})
 	go func() {
+		defer r.Close()
 		io.Copy(os.Stdout, r)
 		close(done)
 	}()
 	return p, done, nil
 }
 
-func hasVar(env []string, name string) bool {
+func envLookup(env []string, name string) (string, bool) {
+	prefix := name + "="
 	for _, kv := range env {
-		if strings.HasPrefix(kv, name+"=") {
-			return true
+		if v, ok := strings.CutPrefix(kv, prefix); ok {
+			return v, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // lookPath finds name on the PATH in env, as exec.LookPath would with it.
@@ -286,13 +308,11 @@ func lookPath(name string, env []string) (string, error) {
 	if strings.Contains(name, "/") {
 		return name, nil
 	}
-	for _, kv := range env {
-		if p, ok := strings.CutPrefix(kv, "PATH="); ok {
-			for _, dir := range filepath.SplitList(p) {
-				path := filepath.Join(dir, name)
-				if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
-					return path, nil
-				}
+	if p, ok := envLookup(env, "PATH"); ok {
+		for _, dir := range filepath.SplitList(p) {
+			path := filepath.Join(dir, name)
+			if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+				return path, nil
 			}
 		}
 	}

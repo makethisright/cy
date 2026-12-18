@@ -9,6 +9,7 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
+	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/driver"
 )
 
@@ -58,7 +59,7 @@ func TestGVisorCommands(t *testing.T) {
 
 func TestVolumeMounts(t *testing.T) {
 	m := &driver.Machine{Name: "x", RunDir: "/run/x", CPUs: 1, MemMiB: 64,
-		Data: "/dev/zvol/tank/boxes/x.data", Volumes: []string{"/home", "/var/lib/my-app"}}
+		Data: "/dev/zvol/tank/boxes/x.data", Init: agent.Config{Volumes: []string{"/home", "/var/lib/my-app"}}}
 	var got []string
 	for _, mnt := range (Runtime{}).containerSpec(m).Mounts {
 		if mnt.Type == "bind" {

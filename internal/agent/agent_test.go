@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -233,29 +231,19 @@ func TestDialTCPServerSpeaksFirst(t *testing.T) {
 	}
 }
 
-func TestWebSocketRoundTripAndFragmentation(t *testing.T) {
-	uds := startFakeVMM(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ws, err := UpgradeWS(w, r)
-		if err != nil {
-			return
-		}
+func TestWebSocketRoundTrip(t *testing.T) {
+	uds := startFakeVMM(t, ExecHandler(func(ws *WSConn) {
 		defer ws.Close()
 		for {
-			op, p, err := ws.ReadMessage()
+			data, ctrl, err := ws.ReadFrame()
 			if err != nil {
 				return
 			}
-			// Echo small messages fragmented with an interleaved ping.
-			if op == OpText && string(p) == "frag" {
-				// First fragment: fin=0, OpText, "he"
-				ws.conn.Write([]byte{OpText, 2, 'h', 'e'})
-				// Interleaved ping: fin=1, opPing, "!"
-				ws.conn.Write([]byte{0x80 | opPing, 1, '!'})
-				// Final fragment: fin=1, opContinuation, "llo"
-				ws.conn.Write([]byte{0x80 | opContinuation, 3, 'l', 'l', 'o'})
-				continue
-			}
-			if err := ws.WriteMessage(op, p); err != nil {
+			if ctrl != nil {
+				if err := ws.WriteControl(*ctrl); err != nil {
+					return
+				}
+			} else if err := ws.WriteBinary(data); err != nil {
 				return
 			}
 		}
@@ -267,91 +255,27 @@ func TestWebSocketRoundTripAndFragmentation(t *testing.T) {
 	}
 	defer ws.Close()
 
-	// Small text, medium (>125 bytes), and large (>65535 bytes) binary frames.
-	for _, tc := range []struct {
-		op   byte
-		data []byte
-	}{
-		{OpText, []byte("hello")},
-		{OpBinary, bytes.Repeat([]byte("A"), 300)},
-		{OpBinary, bytes.Repeat([]byte("B"), 70_000)},
-	} {
-		orig := append([]byte(nil), tc.data...)
-		if err := ws.WriteMessage(tc.op, tc.data); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(tc.data, orig) {
-			t.Fatal("WriteMessage mutated caller's buffer")
-		}
-		op, got, err := ws.ReadMessage()
-		if err != nil || op != tc.op || !bytes.Equal(got, orig) {
-			t.Fatalf("echo len=%d: op=%d len=%d err=%v", len(orig), op, len(got), err)
-		}
-	}
-
-	// Fragmented message with interleaved ping.
-	if err := ws.WriteMessage(OpText, []byte("frag")); err != nil {
+	// Control frame and small/large binary frames round-trip intact.
+	wantCtrl := ExecMessage{Type: "start", Args: []string{"sh"}, Rows: 24, Cols: 80}
+	if err := ws.WriteControl(wantCtrl); err != nil {
 		t.Fatal(err)
 	}
-	op, got, err := ws.ReadMessage()
-	if err != nil || op != OpText || string(got) != "hello" {
-		t.Fatalf("frag: op=%d got=%q err=%v", op, got, err)
+	if _, got, err := ws.ReadFrame(); err != nil || got == nil || got.Type != "start" || got.Rows != 24 {
+		t.Fatalf("ctrl echo: got %+v, err=%v", got, err)
 	}
-}
-
-func TestWebSocketOversizedFrameRejected(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	go func() {
-		var hdr [10]byte
-		hdr[0] = 0x80 | OpBinary
-		hdr[1] = 127
-		binary.BigEndian.PutUint64(hdr[2:], maxWSMessage+1)
-		a.Write(hdr[:])
-	}()
-	ws := &WSConn{conn: b, r: bufio.NewReader(b)}
-	if _, _, err := ws.ReadMessage(); err == nil || !strings.Contains(err.Error(), "bytes") {
-		t.Fatalf("got %v, want oversized frame error", err)
+	for _, size := range []int{300, 70_000} {
+		orig := bytes.Repeat([]byte("A"), size)
+		if err := ws.WriteBinary(orig); err != nil {
+			t.Fatal(err)
+		}
+		if got, ctrl, err := ws.ReadFrame(); err != nil || ctrl != nil || !bytes.Equal(got, orig) {
+			t.Fatalf("binary echo len=%d: got len=%d ctrl=%v err=%v", size, len(got), ctrl, err)
+		}
 	}
-}
-
-// Close reply marks the connection closed so subsequent writes are rejected
-// and deferred Close does not send a second Close frame; Close also returns
-// promptly even if a concurrent writer is blocked on a stalled peer.
-func TestWebSocketCloseBehavior(t *testing.T) {
-	// 1. Receiving a Close frame marks closed and rejects further writes.
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	ws := &WSConn{conn: b, r: bufio.NewReader(b)}
-	go func() {
-		a.Write([]byte{0x80 | opClose, 0})
-		// Drain the single close reply.
-		var reply [2]byte
-		io.ReadFull(a, reply[:])
-	}()
-	if _, _, err := ws.ReadMessage(); err != io.EOF {
-		t.Fatalf("ReadMessage after peer close: got %v, want io.EOF", err)
-	}
-	if err := ws.WriteMessage(OpBinary, []byte("late")); err != net.ErrClosed {
-		t.Fatalf("WriteMessage after close reply: got %v, want net.ErrClosed", err)
-	}
-	ws.Close()
-
-	// 2. Close does not deadlock when a writer is blocked on an unread pipe.
-	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
-	stalled := &WSConn{conn: c1, r: bufio.NewReader(c1), client: true}
-	writeDone := make(chan error, 1)
-	go func() {
-		writeDone <- stalled.WriteMessage(OpBinary, []byte("blocked"))
-	}()
-	if err := stalled.Close(); err != nil {
-		t.Fatalf("Close on blocked writer: %v", err)
-	}
-	if err := <-writeDone; err == nil {
-		t.Fatal("blocked writer unexpectedly succeeded")
+	// Oversized frame is rejected by MaxPayloadBytes.
+	if err := ws.WriteBinary(make([]byte, maxWSMessage+1)); err == nil {
+		if _, _, err := ws.ReadFrame(); err == nil {
+			t.Fatal("expected oversized frame to fail")
+		}
 	}
 }

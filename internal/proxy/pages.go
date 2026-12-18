@@ -5,26 +5,19 @@ import (
 	"embed"
 	"encoding/base64"
 	"html/template"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 )
 
-// The proxy's own pages: the token prompt and "box unavailable". Each is
-// one response that loads and runs nothing; the one font they ship
-// (Inter Bold for display, subset to ASCII, with its licence) is inlined.
-//
 //go:embed pages
 var pageFS embed.FS
 
+//go:embed pages/Inter-Bold.woff2
+var interFont []byte
+
 var (
-	fontURL = func() template.URL {
-		b, err := pageFS.ReadFile("pages/Inter-Bold.woff2")
-		if err != nil {
-			panic(err)
-		}
-		return template.URL("data:font/woff2;base64," + base64.StdEncoding.EncodeToString(b))
-	}()
+	fontURL         = template.URL("data:font/woff2;base64," + base64.StdEncoding.EncodeToString(interFont))
 	tokenPage       = template.Must(template.ParseFS(pageFS, "pages/base.html", "pages/token.html"))
 	unavailablePage = template.Must(template.ParseFS(pageFS, "pages/base.html", "pages/unavailable.html"))
 )
@@ -50,7 +43,7 @@ func writePage(w http.ResponseWriter, code int, t *template.Template, p page) {
 	p.Font, p.Code, p.Status = fontURL, code, http.StatusText(code)
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, p); err != nil {
-		log.Printf("proxy: page: %v", err)
+		slog.Error("proxy page", "err", err)
 		http.Error(w, http.StatusText(code), code)
 		return
 	}

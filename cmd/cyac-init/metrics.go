@@ -79,6 +79,9 @@ func memInfo(path string) (total, avail uint64, err error) {
 		}
 		*dst = kb << 10
 		found++
+		if found == 2 {
+			break
+		}
 	}
 	if found != 2 {
 		return 0, 0, fmt.Errorf("%s: no MemTotal or MemAvailable", path)

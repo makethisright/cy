@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -102,7 +103,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 		if err := sh.Run("mount", "-o", "discard", m.Data, dataDir(m)); err != nil {
 			return err
 		}
-		if err := checkVolumes(dataDir(m), m.Volumes); err != nil {
+		if err := checkVolumes(dataDir(m), m.Init.Volumes); err != nil {
 			return err
 		}
 	}
@@ -240,13 +241,13 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 	var initMounts []specs.Mount
 	if m.Init.Mode != "" {
 		// cyac-init finds itself and its config in /run/cyac, as in a VM.
-		args = []string{"/run/cyac/init"}
+		args = []string{agent.InitPath}
 		initMounts = []specs.Mount{
-			{Destination: "/run/cyac/init", Type: "bind", Source: r.Init, Options: []string{"bind", "ro"}},
+			{Destination: agent.InitPath, Type: "bind", Source: r.Init, Options: []string{"bind", "ro"}},
 			{Destination: "/run/cyac/config.json", Type: "bind", Source: initConfig(m), Options: []string{"bind", "ro"}},
 		}
 	}
-	for _, v := range m.Volumes {
+	for _, v := range m.Init.Volumes {
 		initMounts = append(initMounts, specs.Mount{Destination: v, Type: "bind",
 			Source: filepath.Join(dataDir(m), agent.VolumeDir(v)), Options: []string{"rbind"}})
 	}
@@ -292,15 +293,6 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 	}
 }
 
-// boxCaps are what systemd as PID 1 needs.
-var boxCaps = []string{
-	"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID",
-	"CAP_KILL", "CAP_SETGID", "CAP_SETUID", "CAP_SETPCAP", "CAP_SETFCAP",
-	"CAP_NET_BIND_SERVICE", "CAP_NET_RAW", "CAP_NET_ADMIN", "CAP_IPC_LOCK",
-	"CAP_SYS_CHROOT", "CAP_SYS_ADMIN", "CAP_SYS_NICE", "CAP_SYS_RESOURCE",
-	"CAP_MKNOD", "CAP_AUDIT_WRITE", "CAP_LEASE",
-}
-
 // confinedCaps are docker's defaults without CAP_NET_RAW, CAP_MKNOD and
 // CAP_SYS_CHROOT: enough to drop to the image's user and bind low ports.
 var confinedCaps = []string{
@@ -308,6 +300,13 @@ var confinedCaps = []string{
 	"CAP_SETGID", "CAP_SETUID", "CAP_SETPCAP", "CAP_SETFCAP",
 	"CAP_NET_BIND_SERVICE", "CAP_AUDIT_WRITE",
 }
+
+// boxCaps adds what systemd as PID 1 needs on top of confinedCaps.
+var boxCaps = slices.Concat(confinedCaps, []string{
+	"CAP_DAC_READ_SEARCH", "CAP_NET_RAW", "CAP_NET_ADMIN", "CAP_IPC_LOCK",
+	"CAP_SYS_CHROOT", "CAP_SYS_ADMIN", "CAP_SYS_NICE", "CAP_SYS_RESOURCE",
+	"CAP_MKNOD", "CAP_LEASE",
+})
 
 // baseMounts is the container's /proc, /dev, /sys and tmpfs mounts. A box
 // gets a writable cgroup subtree for systemd; a confined machine doesn't.

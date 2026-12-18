@@ -2,33 +2,30 @@
 // first entry is manifest.json (Manifest), then small files, then
 // streams. A stream, such as a zfs send of the box's dataset, is of
 // unknown length, so it goes in as chunks <name>/00000000, <name>/00000001, ... of at
-// most ChunkSize bytes; `cat <name>/*` puts it back together.
+// most chunkSize bytes; `cat <name>/*` puts it back together.
 package archive
 
 import (
 	"archive/tar"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"path"
 	"regexp"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/makethisright/cy/internal/conf"
 )
 
-// Format names this layout, in Manifest.Format.
-const Format = "cyac-box/1"
+const (
+	format  = "cyac-box/1"
+	maxFile = 1 << 20
+)
 
-var validSnapshot = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-
-// ChunkSize is the most a stream chunk holds; Writer keeps one in memory.
-const ChunkSize = 4 << 20
-
-// MaxFile is the most a file that isn't a stream may hold.
-const MaxFile = 1 << 20
+var (
+	validSnapshot = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	chunkSize     = 4 << 20
+)
 
 // Manifest says what the file holds.
 type Manifest struct {
@@ -43,13 +40,14 @@ type Manifest struct {
 type Writer struct {
 	tw  *tar.Writer
 	now time.Time
+	buf []byte
 }
 
 // NewWriter starts an export file on w with the manifest m, whose Format
 // it fills in.
 func NewWriter(w io.Writer, m Manifest) (*Writer, error) {
 	a := &Writer{tw: tar.NewWriter(w), now: time.Now()}
-	m.Format = Format
+	m.Format = format
 	data, err := json.Marshal(m)
 	if err != nil {
 		return nil, err
@@ -59,27 +57,29 @@ func NewWriter(w io.Writer, m Manifest) (*Writer, error) {
 
 // File adds the file name holding data.
 func (a *Writer) File(name string, data []byte) error {
-	if len(data) > MaxFile {
-		return fmt.Errorf("%s is %d bytes, more than %d", name, len(data), MaxFile)
+	if len(data) > maxFile {
+		return fmt.Errorf("%s is %d bytes, more than %d", name, len(data), maxFile)
 	}
 	return a.entry(name, data)
 }
 
 // Stream adds what r reads until EOF as the stream name.
 func (a *Writer) Stream(name string, r io.Reader) error {
-	buf := make([]byte, ChunkSize)
+	if len(a.buf) != chunkSize {
+		a.buf = make([]byte, chunkSize)
+	}
 	for i := 0; ; i++ {
-		n, err := io.ReadFull(r, buf)
+		n, err := io.ReadFull(r, a.buf)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return err
 		}
 		// An empty stream still gets its first chunk, so it is there.
 		if n > 0 || i == 0 {
-			if err := a.entry(chunk(name, i), buf[:n]); err != nil {
+			if err := a.entry(fmt.Sprintf("%s/%08d", name, i), a.buf[:n]); err != nil {
 				return err
 			}
 		}
-		if n < len(buf) {
+		if n < len(a.buf) {
 			return nil
 		}
 	}
@@ -96,8 +96,6 @@ func (a *Writer) entry(name string, data []byte) error {
 
 // Close ends the file.
 func (a *Writer) Close() error { return a.tw.Close() }
-
-func chunk(name string, i int) string { return fmt.Sprintf("%s/%08d", name, i) }
 
 // Reader reads an export file.
 type Reader struct {
@@ -123,8 +121,8 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("manifest.json: %w", err)
 	}
-	if a.Manifest.Format != Format {
-		return nil, fmt.Errorf("export format %q, not %q", a.Manifest.Format, Format)
+	if a.Manifest.Format != format {
+		return nil, fmt.Errorf("export format %q, not %q", a.Manifest.Format, format)
 	}
 	if !conf.ValidFullName(a.Manifest.Name) || !validSnapshot.MatchString(a.Manifest.Snapshot) {
 		return nil, fmt.Errorf("manifest.json names box %q, snapshot %q", a.Manifest.Name, a.Manifest.Snapshot)
@@ -140,15 +138,13 @@ func (a *Reader) Next() (name string, body io.Reader, err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	dir, base := path.Split(h.Name)
-	if base != fmt.Sprintf("%08d", 0) {
-		if h.Size > MaxFile {
-			return "", nil, fmt.Errorf("%s is %d bytes, more than %d", h.Name, h.Size, MaxFile)
-		}
-		return h.Name, a.tr, nil
+	if name, ok := strings.CutSuffix(h.Name, "/00000000"); ok {
+		return name, &stream{a: a, name: name}, nil
 	}
-	name = path.Clean(dir)
-	return name, &stream{a: a, name: name}, nil
+	if h.Size > maxFile {
+		return "", nil, fmt.Errorf("%s is %d bytes, more than %d", h.Name, h.Size, maxFile)
+	}
+	return h.Name, a.tr, nil
 }
 
 func (a *Reader) header() (*tar.Header, error) {
@@ -191,12 +187,12 @@ func (s *stream) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		dir, base := path.Split(h.Name)
-		if path.Clean(dir) != s.name {
+		rest, ok := strings.CutPrefix(h.Name, s.name+"/")
+		if !ok || strings.Contains(rest, "/") {
 			s.a.next, s.done = h, true
 			break
 		}
-		if i, err := strconv.Atoi(base); err != nil || i != s.i+1 {
+		if rest != fmt.Sprintf("%08d", s.i+1) {
 			return 0, fmt.Errorf("%s follows chunk %d of %s", h.Name, s.i, s.name)
 		}
 		s.i++
@@ -206,12 +202,12 @@ func (s *stream) Read(p []byte) (int, error) {
 
 // ReadFile reads a whole file that Next returned.
 func ReadFile(body io.Reader) ([]byte, error) {
-	var b bytes.Buffer
-	if _, err := io.Copy(&b, io.LimitReader(body, MaxFile+1)); err != nil {
+	data, err := io.ReadAll(io.LimitReader(body, maxFile+1))
+	if err != nil {
 		return nil, err
 	}
-	if b.Len() > MaxFile {
-		return nil, fmt.Errorf("more than %d bytes", MaxFile)
+	if len(data) > maxFile {
+		return nil, fmt.Errorf("more than %d bytes", maxFile)
 	}
-	return b.Bytes(), nil
+	return data, nil
 }

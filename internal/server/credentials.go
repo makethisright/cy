@@ -2,7 +2,6 @@ package server
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -42,40 +41,35 @@ func (s *Server) credentialScope(tenant, box string) (credential.Scope, error) {
 	return credential.Scope{Tenant: t, Box: box}, err
 }
 
-func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
-	// ?tenant= picks the tenant; the default tenant without it.
+func (s *Server) listCredentials(r *http.Request) (any, error) {
 	tenant := cmp.Or(r.URL.Query().Get("tenant"), conf.DefaultTenant)
 	if !conf.HasTenant(s.Conf, tenant) {
-		reply(w, nil, fmt.Errorf("no tenant %q", tenant))
-		return
+		return nil, fmt.Errorf("no tenant %q", tenant)
 	}
 	infos, err := s.Credentials.List(tenant)
 	out := []api.Credential{}
 	for _, i := range infos {
 		out = append(out, api.Credential{Tenant: i.Tenant, Box: i.Box, Name: i.Name, Size: i.Size, Modified: i.Modified})
 	}
-	reply(w, out, err)
+	return out, err
 }
 
 // credentialSlots lists the credentials box {name}'s image asks for, as
 // its disk was last seeded, and whose each one gets.
-func (s *Server) credentialSlots(w http.ResponseWriter, r *http.Request) {
+func (s *Server) credentialSlots(r *http.Request) (any, error) {
 	name := r.PathValue("name")
 	if _, err := s.box(name); err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	img := s.Run.Image(conf.KindBox, name)
 	if img == nil {
-		reply(w, nil, fmt.Errorf("box %s isn't seeded yet: its image's credentials are read on its first start", name))
-		return
+		return nil, fmt.Errorf("box %s isn't seeded yet: its image's credentials are read on its first start", name)
 	}
 	out := []api.CredentialSlot{}
 	for _, c := range img.Credentials {
 		sc, ok, err := s.Credentials.Which(conf.TenantOf(name), name, c)
 		if err != nil {
-			reply(w, nil, err)
-			return
+			return nil, err
 		}
 		slot := api.CredentialSlot{Name: c, About: img.CredentialAbout[c]}
 		switch {
@@ -86,12 +80,12 @@ func (s *Server) credentialSlots(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, slot)
 	}
-	reply(w, out, nil)
+	return out, nil
 }
 
 func (s *Server) setCredential(w http.ResponseWriter, r *http.Request) {
-	var req api.SetCredential
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*credential.MaxSize)).Decode(&req); err != nil {
+	req, err := decodeJSON[api.SetCredential](http.MaxBytesReader(w, r.Body, 2*credential.MaxSize))
+	if err != nil {
 		reply(w, nil, err)
 		return
 	}
@@ -104,19 +98,20 @@ func (s *Server) setCredential(w http.ResponseWriter, r *http.Request) {
 		slog.Info("set credential", "name", name, "scope", sc.String(), "size", len(req.Data))
 		go s.SyncBoxFiles()
 	}
-	reply(w, struct{}{}, err)
+	reply(w, nil, err)
 }
 
-func (s *Server) removeCredential(w http.ResponseWriter, r *http.Request) {
+func (s *Server) removeCredential(r *http.Request) (any, error) {
 	name := r.PathValue("name")
 	q := r.URL.Query()
 	sc, err := s.credentialScope(q.Get("tenant"), q.Get("box"))
-	if err == nil {
-		err = s.Credentials.Remove(sc, name)
+	if err != nil {
+		return nil, err
 	}
-	if err == nil {
-		slog.Info("removed credential", "name", name, "scope", sc.String())
-		go s.SyncBoxFiles()
+	if err := s.Credentials.Remove(sc, name); err != nil {
+		return nil, err
 	}
-	reply(w, struct{}{}, err)
+	slog.Info("removed credential", "name", name, "scope", sc.String())
+	go s.SyncBoxFiles()
+	return nil, nil
 }

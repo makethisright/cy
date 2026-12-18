@@ -106,9 +106,11 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 			}
 			var at time.Time
 			if len(args) == 2 {
-				if at, err = expiry(args[1]); err != nil || at.IsZero() {
+				d, err := days(args[1])
+				if err != nil {
 					return fmt.Errorf("bad time %q, want <n>d or <n>h", args[1])
 				}
+				at = time.Now().Add(d)
 			}
 			return apiClient().Do("POST", "/v1/tokens/"+id+"/expire", api.Expire{At: at}, nil)
 		},

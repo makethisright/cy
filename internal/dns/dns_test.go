@@ -17,13 +17,29 @@ import (
 	"github.com/makethisright/cy/internal/lease"
 )
 
-// server writes a conf with two networks behind gateway out (dev with
-// box a and service proxy, lab with box b) and sealed with box c, and
-// returns out's resolver.
-func server(t *testing.T, fwd Forward) *Server {
+func loadConf(t *testing.T, files map[string]string) *conf.Config {
 	t.Helper()
 	dir := t.TempDir()
-	for name, content := range map[string]string{
+	for name, content := range files {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, probs, err := conf.Load(dir)
+	if err != nil || len(probs) > 0 {
+		t.Fatal(err, probs)
+	}
+	if err := lease.Assign(t.TempDir(), c, func(string, string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func server(t *testing.T, fwd Forward) *Server {
+	t.Helper()
+	c := loadConf(t, map[string]string{
 		"default/out.cygateway":    "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
 		"default/dev.cynetwork":    "[Network]\nAttach=service:proxy\nAttach=gateway:out\n",
 		"default/lab.cynetwork":    "[Network]\nAttach=gateway:out\n",
@@ -32,21 +48,7 @@ func server(t *testing.T, fwd Forward) *Server {
 		"default/a.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
 		"default/b.cybox":          "[Box]\nImage=i\nNetwork=lab\n",
 		"default/c.cybox":          "[Box]\nImage=i\nNetwork=sealed\n",
-	} {
-		if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c, problems, err := conf.Load(dir)
-	if err != nil || len(problems) > 0 {
-		t.Fatal(err, problems)
-	}
-	if err := lease.Assign(t.TempDir(), c, func(string, string) bool { return false }); err != nil {
-		t.Fatal(err)
-	}
+	})
 	zones := t.TempDir()
 	if err := Write(c, zones); err != nil {
 		t.Fatal(err)
@@ -55,11 +57,11 @@ func server(t *testing.T, fwd Forward) *Server {
 }
 
 var (
-	boxA  = netip.MustParseAddr("10.42.0.4") // networks lease in name order: dev, lab, sealed
+	boxA  = netip.MustParseAddr("10.42.0.4")
 	boxB  = netip.MustParseAddr("10.42.1.3")
 	boxC  = netip.MustParseAddr("10.42.2.3")
-	proxy = netip.MustParseAddr("10.42.255.1") // service end of its link
-	other = netip.MustParseAddr("10.42.9.10")  // a network without a gateway
+	proxy = netip.MustParseAddr("10.42.255.1")
+	other = netip.MustParseAddr("10.42.9.10")
 )
 
 func query(t *testing.T, name string, typ dnsmessage.Type) []byte {
@@ -74,7 +76,19 @@ func query(t *testing.T, name string, typ dnsmessage.Type) []byte {
 	return msg
 }
 
-// parse returns the reply's rcode and the A records in it.
+func fakeAnswer(q []byte, truncate bool) []byte {
+	var p dnsmessage.Parser
+	h, _ := p.Start(q)
+	qq, _ := p.Question()
+	if truncate {
+		ans := reply(h, &qq, dnsmessage.RCodeSuccess, nil)
+		ans[2] |= 0x02
+		return ans
+	}
+	addr := netip.MustParseAddr("192.0.2.1")
+	return reply(h, &qq, dnsmessage.RCodeSuccess, &addr)
+}
+
 func parse(t *testing.T, msg []byte) (dnsmessage.RCode, []netip.Addr) {
 	t.Helper()
 	var m dnsmessage.Message
@@ -97,7 +111,7 @@ func TestZone(t *testing.T) {
 	var forwarded []string
 	s := server(t, func(_ context.Context, upstreams []string, q []byte) ([]byte, error) {
 		forwarded = upstreams
-		return q, nil // echo, enough to see it went upstream
+		return q, nil
 	})
 	for _, tc := range []struct {
 		from  netip.Addr
@@ -110,15 +124,12 @@ func TestZone(t *testing.T) {
 		{boxA, "A.Cyac.Internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.4"},
 		{boxA, "proxy.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.3"},
 		{boxA, "a.cyac.internal.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, ""},
-		{boxA, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""}, // on lab
+		{boxA, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{boxA, "x.a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
-		// lab shares the gateway but sees only its own names
 		{boxB, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.1.3"},
 		{boxB, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
-		// a service sees the networks that attach it
 		{proxy, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.4"},
 		{proxy, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
-		// anyone not behind out is refused
 		{other, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
 		{boxC, "c.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
 		{boxC, "example.com.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
@@ -161,7 +172,6 @@ func TestUpstreamFails(t *testing.T) {
 	}
 }
 
-// Serve speaks both transports.
 func TestServe(t *testing.T) {
 	s := server(t, nil)
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -176,45 +186,26 @@ func TestServe(t *testing.T) {
 	defer cancel()
 	go s.Serve(ctx, pc, l)
 
-	// The source is 127.0.0.1, which is no client: refused, over both.
 	q := query(t, "a.cyac.internal.", dnsmessage.TypeA)
-	u, err := net.Dial("udp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.SetDeadline(time.Now().Add(5 * time.Second))
-	u.Write(q)
-	buf := make([]byte, 512)
-	n, err := u.Read(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rcode, _ := parse(t, buf[:n]); rcode != dnsmessage.RCodeRefused {
-		t.Errorf("udp: %v", rcode)
-	}
-
-	c, err := net.Dial("tcp", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetDeadline(time.Now().Add(5 * time.Second))
-	c.Write(append([]byte{0, byte(len(q))}, q...))
-	if _, err := c.Read(buf[:2]); err != nil {
-		t.Fatal(err)
-	}
-	size := int(buf[0])<<8 | int(buf[1])
-	n, err = c.Read(buf[:size])
-	if err != nil || n != size {
-		t.Fatal(n, err)
-	}
-	if rcode, _ := parse(t, buf[:n]); rcode != dnsmessage.RCodeRefused {
-		t.Errorf("tcp: %v", rcode)
+	for _, tc := range []struct{ net, addr string }{
+		{"udp", pc.LocalAddr().String()},
+		{"tcp", l.Addr().String()},
+	} {
+		ans, err := exchange(ctx, tc.net, tc.addr, q)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.net, err)
+		}
+		if rcode, _ := parse(t, ans); rcode != dnsmessage.RCodeRefused {
+			t.Errorf("%s: %v", tc.net, rcode)
+		}
 	}
 }
 
-// forward asks again when a UDP packet is lost, and over TCP when the
-// UDP answer is truncated.
 func TestForwardRetries(t *testing.T) {
+	oldTry := udpTry
+	udpTry = 50 * time.Millisecond
+	t.Cleanup(func() { udpTry = oldTry })
+
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -225,18 +216,6 @@ func TestForwardRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	answer := func(query []byte, truncate bool) []byte {
-		var p dnsmessage.Parser
-		h, _ := p.Start(query)
-		q, _ := p.Question()
-		if truncate {
-			ans := reply(h, &q, dnsmessage.RCodeSuccess, nil)
-			ans[2] |= 0x02
-			return ans
-		}
-		addr := netip.MustParseAddr("192.0.2.1")
-		return reply(h, &q, dnsmessage.RCodeSuccess, &addr)
-	}
 	var udp atomic.Int32
 	go func() {
 		buf := make([]byte, 512)
@@ -245,8 +224,8 @@ func TestForwardRetries(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if udp.Add(1) > 1 { // the first packet is lost
-				pc.WriteTo(answer(buf[:n], true), from)
+			if udp.Add(1) > 1 { // first packet lost
+				pc.WriteTo(fakeAnswer(buf[:n], true), from)
 			}
 		}
 	}()
@@ -256,19 +235,16 @@ func TestForwardRetries(t *testing.T) {
 			if err != nil {
 				return
 			}
-			var size [2]byte
-			c.Read(size[:])
-			q := make([]byte, int(size[0])<<8|int(size[1]))
-			c.Read(q)
-			ans := answer(q, false)
-			c.Write(append([]byte{byte(len(ans) >> 8), byte(len(ans))}, ans...))
+			if q, err := readTCP(c); err == nil {
+				_ = writeTCP(c, fakeAnswer(q, false))
+			}
 			c.Close()
 		}
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ans, err := forward(ctx, net.Dial, []string{pc.LocalAddr().String()}, query(t, "example.com.", dnsmessage.TypeA))
+	ans, err := forward(ctx, []string{pc.LocalAddr().String()}, query(t, "example.com.", dnsmessage.TypeA))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +253,6 @@ func TestForwardRetries(t *testing.T) {
 	}
 }
 
-// Forwarded answers are served from the cache while fresh, and after
-// that only when upstream fails.
 func TestCache(t *testing.T) {
 	calls, fail := 0, false
 	s := server(t, func(_ context.Context, _ []string, q []byte) ([]byte, error) {
@@ -286,11 +260,7 @@ func TestCache(t *testing.T) {
 		if fail {
 			return nil, errors.New("down")
 		}
-		var p dnsmessage.Parser
-		h, _ := p.Start(q)
-		qq, _ := p.Question()
-		addr := netip.MustParseAddr("192.0.2.1")
-		return reply(h, &qq, dnsmessage.RCodeSuccess, &addr), nil
+		return fakeAnswer(q, false), nil
 	})
 	ask := func(id uint16) []byte {
 		q := query(t, "Example.com.", dnsmessage.TypeA)
@@ -301,12 +271,10 @@ func TestCache(t *testing.T) {
 		}
 		return ans
 	}
-	ask(1) // cached with ID 1, served below with 7
+	ask(1)
 	if _, addrs := parse(t, ask(7)); len(addrs) != 1 || calls != 1 {
 		t.Fatalf("fresh: addrs %v, %d calls", addrs, calls)
 	}
-
-	// Expire it: now it is asked for again, and served stale when that fails.
 	for k, e := range s.cache.entries {
 		e.fresh = time.Now().Add(-time.Second)
 		s.cache.entries[k] = e
@@ -320,33 +288,15 @@ func TestCache(t *testing.T) {
 	}
 }
 
-// A tenant's boxes go by their names within it, and its gateway answers
-// for its own networks only.
 func TestZoneTenant(t *testing.T) {
-	dir := t.TempDir()
-	for name, content := range map[string]string{
+	c := loadConf(t, map[string]string{
 		"default/out.cygateway": "[Gateway]\nKind=direct\n",
 		"default/dev.cynetwork": "[Network]\nAttach=gateway:out\n",
 		"default/web.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
 		"acme/out.cygateway":    "[Gateway]\nKind=direct\n",
 		"acme/dev.cynetwork":    "[Network]\nAttach=gateway:out\n",
 		"acme/web.cybox":        "[Box]\nImage=i\nNetwork=dev\n",
-	} {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c, problems, err := conf.Load(dir)
-	if err != nil || len(problems) > 0 {
-		t.Fatal(err, problems)
-	}
-	if err := lease.Assign(t.TempDir(), c, func(string, string) bool { return false }); err != nil {
-		t.Fatal(err)
-	}
+	})
 	z := ZoneFor(c, c.Gateways["out.acme"])
 	if len(z.Clients) != 1 || z.Clients[0].From != c.Networks["dev.acme"].Prefix() {
 		t.Fatalf("clients = %+v", z.Clients)

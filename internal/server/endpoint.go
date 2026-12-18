@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,277 +8,138 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/proxy"
 )
 
-func validEdge(name string) bool {
-	return conf.ValidName(name)
+type endpoint struct {
+	api.EndpointStatus
 }
 
-// Endpoint is a proxy serving exposed ports under a root domain: either
-// the local proxy or an attached remote edge.
-type Endpoint interface {
-	Name() string
-	Domain() string
-	Active() bool
-	HostFor(box, port string) (string, bool)
-}
-
-// LocalEndpoint is the host's own cyac proxy.
-type LocalEndpoint struct {
-	domain string
-}
-
-func (e *LocalEndpoint) Name() string   { return proxy.LocalEdge }
-func (e *LocalEndpoint) Domain() string { return e.domain }
-func (e *LocalEndpoint) Active() bool   { return e.domain != "" }
-func (e *LocalEndpoint) HostFor(box, port string) (string, bool) {
-	if e.domain == "" {
+func (e endpoint) hostFor(box, port string) (string, bool) {
+	if !e.Active {
 		return "", false
 	}
-	return proxy.Host(port, box, e.domain), true
-}
-
-// RemoteEndpoint is a dynamically attached remote edge proxy.
-type RemoteEndpoint struct {
-	mu       sync.RWMutex
-	name     string
-	domain   string
-	active   bool
-	hosts    map[string]string // "<box>/<port>" -> assigned hostname
-	sessions int
-	rtt      time.Duration
-}
-
-func (e *RemoteEndpoint) Name() string { return e.name }
-
-func (e *RemoteEndpoint) Domain() string {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.domain
-}
-
-func (e *RemoteEndpoint) Active() bool {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.active
-}
-
-func (e *RemoteEndpoint) HostFor(box, port string) (string, bool) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if !e.active {
-		return "", false
+	if h := e.Hosts[box+"/"+port]; h != "" {
+		return h, true
 	}
-	if h, ok := e.hosts[box+"/"+port]; ok && h != "" {
-		return strings.ToLower(h), true
-	}
-	if e.domain != "" {
-		return proxy.Host(port, box, e.domain), true
+	if e.Domain != "" {
+		return proxy.Host(port, box, e.Domain), true
 	}
 	return "", false
 }
 
-func (e *RemoteEndpoint) status() api.EndpointStatus {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	var hosts map[string]string
-	if len(e.hosts) > 0 {
-		hosts = maps.Clone(e.hosts)
-	}
-	return api.EndpointStatus{
-		Name:     e.name,
-		Domain:   e.domain,
-		Active:   e.active,
-		Hosts:    hosts,
-		Sessions: e.sessions,
-		RTT:      e.rtt,
-	}
+func (s *Server) localEndpoint() endpoint {
+	d := strings.TrimSuffix(strings.ToLower(s.Domain), ".")
+	return endpoint{api.EndpointStatus{Name: proxy.LocalEdge, Domain: d, Active: d != ""}}
 }
 
-// EndpointRegistry tracks the local endpoint and any dynamically attached
-// remote edges.
-type EndpointRegistry struct {
-	mu      sync.RWMutex
-	local   *LocalEndpoint
-	remotes map[string]*RemoteEndpoint
-}
-
-// NewEndpointRegistry creates a registry with the local proxy endpoint.
-func NewEndpointRegistry(localDomain string) *EndpointRegistry {
-	return &EndpointRegistry{
-		local:   &LocalEndpoint{domain: strings.TrimSuffix(strings.ToLower(localDomain), ".")},
-		remotes: map[string]*RemoteEndpoint{},
+func (s *Server) activeEndpoints() []endpoint {
+	var out []endpoint
+	if loc := s.localEndpoint(); loc.Active {
+		out = append(out, loc)
 	}
-}
-
-// Attach marks remote endpoint name active with req's domain and assigned
-// hostnames.
-func (r *EndpointRegistry) Attach(name string, req api.EdgeAttach) error {
-	if !conf.ValidName(name) || name == proxy.LocalEdge {
-		return fmt.Errorf("invalid endpoint name %q", name)
-	}
-	domain := strings.TrimSuffix(strings.ToLower(req.Domain), ".")
-	if domain == "" {
-		return errors.New("endpoint domain is required")
-	}
-	hosts := make(map[string]string, len(req.Hosts))
-	seen := make(map[string]bool, len(req.Hosts))
-	for k, v := range req.Hosts {
-		v = strings.TrimSuffix(strings.ToLower(v), ".")
-		if v == "" {
-			return fmt.Errorf("empty host for %q", k)
-		}
-		if seen[v] {
-			return fmt.Errorf("host %q is assigned to more than one port", v)
-		}
-		seen[v] = true
-		hosts[k] = v
-	}
-	r.mu.Lock()
-	ep, ok := r.remotes[name]
-	if !ok {
-		ep = &RemoteEndpoint{name: name}
-		r.remotes[name] = ep
-	}
-	r.mu.Unlock()
-
-	ep.mu.Lock()
-	ep.domain = domain
-	ep.active = true
-	ep.hosts = hosts
-	ep.sessions = req.Sessions
-	ep.rtt = req.RTT
-	ep.mu.Unlock()
-	return nil
-}
-
-// Detach marks remote endpoint name inactive and clears its live hosts.
-func (r *EndpointRegistry) Detach(name string) bool {
-	if name == proxy.LocalEdge {
-		return false
-	}
-	r.mu.RLock()
-	ep, ok := r.remotes[name]
-	r.mu.RUnlock()
-	if !ok {
-		return false
-	}
-	ep.mu.Lock()
-	was := ep.active
-	ep.active = false
-	ep.hosts = nil
-	ep.sessions = 0
-	ep.rtt = 0
-	ep.mu.Unlock()
-	return was
-}
-
-// Get returns the named endpoint if registered.
-func (r *EndpointRegistry) Get(name string) (Endpoint, bool) {
-	if name == "" || name == proxy.LocalEdge {
-		return r.local, true
-	}
-	r.mu.RLock()
-	ep, ok := r.remotes[name]
-	r.mu.RUnlock()
-	return ep, ok
-}
-
-// Active returns all currently active endpoints, local first and remotes
-// sorted by name.
-func (r *EndpointRegistry) Active() []Endpoint {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []Endpoint
-	if r.local.Active() {
-		out = append(out, r.local)
-	}
-	for _, name := range slices.Sorted(maps.Keys(r.remotes)) {
-		if ep := r.remotes[name]; ep.Active() {
+	s.endpointMu.RLock()
+	defer s.endpointMu.RUnlock()
+	for _, name := range slices.Sorted(maps.Keys(s.remotes)) {
+		if ep := s.remotes[name]; ep.Active {
 			out = append(out, ep)
 		}
 	}
 	return out
 }
 
-// Statuses returns the status of every registered endpoint.
-func (r *EndpointRegistry) Statuses() []api.EndpointStatus {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := []api.EndpointStatus{{
-		Name:   r.local.Name(),
-		Domain: r.local.Domain(),
-		Active: r.local.Active(),
-	}}
-	for _, name := range slices.Sorted(maps.Keys(r.remotes)) {
-		out = append(out, r.remotes[name].status())
+func (s *Server) endpointStatuses() []api.EndpointStatus {
+	out := []api.EndpointStatus{s.localEndpoint().EndpointStatus}
+	s.endpointMu.RLock()
+	defer s.endpointMu.RUnlock()
+	for _, name := range slices.Sorted(maps.Keys(s.remotes)) {
+		st := s.remotes[name].EndpointStatus
+		if len(st.Hosts) > 0 {
+			st.Hosts = maps.Clone(st.Hosts)
+		}
+		out = append(out, st)
 	}
 	return out
-}
-
-// Endpoints returns the server's endpoint registry, creating one from
-// s.Domain if none was configured.
-func (s *Server) Endpoints() *EndpointRegistry {
-	s.endpointMu.Lock()
-	defer s.endpointMu.Unlock()
-	if s.endpoints == nil {
-		s.endpoints = NewEndpointRegistry(s.Domain)
-	}
-	return s.endpoints
 }
 
 // EndpointHost resolves the live hostname for (box, port) on edge, for use
 // as a proxy.Table.HostFunc.
 func (s *Server) EndpointHost(edge, box, port string) (string, bool) {
-	ep, ok := s.Endpoints().Get(edge)
-	if !ok || !ep.Active() {
+	if edge == "" || edge == proxy.LocalEdge {
+		return s.localEndpoint().hostFor(box, port)
+	}
+	s.endpointMu.RLock()
+	ep, ok := s.remotes[edge]
+	s.endpointMu.RUnlock()
+	if !ok {
 		return "", false
 	}
-	return ep.HostFor(box, port)
+	return ep.hostFor(box, port)
 }
 
-func (s *Server) listEndpoints(w http.ResponseWriter, _ *http.Request) {
-	reply(w, s.Endpoints().Statuses(), nil)
-}
-
-func (s *Server) attachEndpoint(w http.ResponseWriter, r *http.Request) {
-	var req api.EdgeAttach
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
+func (s *Server) attachEndpoint(r *http.Request) (any, error) {
+	req, err := decodeJSON[api.EdgeAttach](r.Body)
+	if err != nil {
+		return nil, err
 	}
 	name := r.PathValue("name")
-	if err := s.Endpoints().Attach(name, req); err != nil {
-		reply(w, nil, err)
-		return
+	if !conf.ValidName(name) || name == proxy.LocalEdge {
+		return nil, fmt.Errorf("invalid endpoint name %q", name)
 	}
-	slog.Info("endpoint attached", "name", name, "domain", req.Domain, "hosts", len(req.Hosts))
-	var err error
-	if s.RoutesChanged != nil {
-		err = s.RoutesChanged()
+	domain := strings.TrimSuffix(strings.ToLower(req.Domain), ".")
+	if domain == "" {
+		return nil, errors.New("endpoint domain is required")
 	}
-	go s.SyncBoxFiles()
-	reply(w, struct{}{}, err)
+	hosts := make(map[string]string, len(req.Hosts))
+	seen := make(map[string]bool, len(req.Hosts))
+	for k, v := range req.Hosts {
+		v = strings.TrimSuffix(strings.ToLower(v), ".")
+		if v == "" {
+			return nil, fmt.Errorf("empty host for %q", k)
+		}
+		if seen[v] {
+			return nil, fmt.Errorf("host %q is assigned to more than one port", v)
+		}
+		seen[v] = true
+		hosts[k] = v
+	}
+	s.endpointMu.Lock()
+	if s.remotes == nil {
+		s.remotes = map[string]endpoint{}
+	}
+	s.remotes[name] = endpoint{api.EndpointStatus{
+		Name: name, Domain: domain, Active: true, Hosts: hosts, Sessions: req.Sessions, RTT: req.RTT,
+	}}
+	s.endpointMu.Unlock()
+	slog.Info("endpoint attached", "name", name, "domain", domain, "hosts", len(hosts))
+	return nil, s.notifyRoutes()
 }
 
-func (s *Server) detachEndpoint(w http.ResponseWriter, r *http.Request) {
+func (s *Server) detachEndpoint(r *http.Request) (any, error) {
 	name := r.PathValue("name")
 	if name == proxy.LocalEdge {
-		reply(w, nil, errors.New("cannot detach local endpoint"))
-		return
+		return nil, errors.New("cannot detach local endpoint")
 	}
-	s.Endpoints().Detach(name)
+	s.endpointMu.Lock()
+	if ep, ok := s.remotes[name]; ok {
+		ep.Active, ep.Hosts, ep.Sessions, ep.RTT = false, nil, 0, 0
+		s.remotes[name] = ep
+	}
+	s.endpointMu.Unlock()
 	slog.Info("endpoint detached", "name", name)
-	var err error
-	if s.RoutesChanged != nil {
-		err = s.RoutesChanged()
+	return nil, s.notifyRoutes()
+}
+
+func forRouteHosts(ep endpoint, box string, r proxy.Route, fn func(portName, host string)) {
+	for _, n := range slices.Sorted(maps.Keys(r.Ports)) {
+		if !r.OnEdge(n, ep.Name) {
+			continue
+		}
+		if h, ok := ep.hostFor(box, n); ok && h != "" {
+			fn(n, h)
+		}
 	}
-	go s.SyncBoxFiles()
-	reply(w, struct{}{}, err)
 }

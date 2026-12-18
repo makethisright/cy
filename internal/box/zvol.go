@@ -40,31 +40,30 @@ func (s Store) Mount(name string) error {
 	return sh.Run("zfs", "create", "-o", "mountpoint="+s.Files(name), ds)
 }
 
-// createVolume makes the sparse zvol vol, and its parent datasets if need
-// be, and waits for udev to link its device. It fails if vol already
-// exists: only -p on the parents, since `zfs create -p` succeeds on an
-// existing target, and a seed would then mkfs over a disk it didn't make.
-func createVolume(vol string, size int64) error {
+// makeVolume creates parent datasets, runs `zfs <args...>`, and waits
+// for udev to link vol's device. Only -p on parents: `zfs create -p`
+// succeeds on an existing target, which would overwrite an existing disk.
+func makeVolume(vol string, args ...string) error {
 	if err := sh.Run("zfs", "create", "-p", path.Dir(vol)); err != nil {
 		return err
 	}
-	if err := sh.Run("zfs", "create", "-s", "-V", strconv.FormatInt(size, 10),
-		"-o", "volmode=dev", vol); err != nil {
+	if err := sh.Run("zfs", args...); err != nil {
 		return err
 	}
 	return waitDevice(vol)
 }
 
-// cloneVolume makes vol a clone of the snapshot snap, as createVolume
-// makes a new one. vol starts with snap's size and contents.
-func cloneVolume(snap, vol string) error {
-	if err := sh.Run("zfs", "create", "-p", path.Dir(vol)); err != nil {
+// formatExt4 creates a sparse zvol of size bytes and formats it with
+// mkfs.ext4, destroying the zvol if mkfs fails.
+func formatExt4(vol string, size int64, mkfsArgs ...string) error {
+	if err := makeVolume(vol, "create", "-s", "-V", strconv.FormatInt(size, 10), "-o", "volmode=dev", vol); err != nil {
 		return err
 	}
-	if err := sh.Run("zfs", "clone", "-o", "volmode=dev", snap, vol); err != nil {
+	if err := sh.Run("mkfs.ext4", append(mkfsArgs, device(vol))...); err != nil {
+		sh.Run("zfs", "destroy", vol)
 		return err
 	}
-	return waitDevice(vol)
+	return nil
 }
 
 // DevDir is where udev links zvols by name.
@@ -99,16 +98,20 @@ func (s Store) Destroy(name, disk string) error {
 // Grow raises name's root disk to size bytes. It never shrinks one, which
 // would cut off the end of its filesystem. The filesystem grows
 // separately: a VM grows its own, and runc grows a container's on start.
-func (s Store) Grow(name string, size int64) error { return grow(s.volume(name, Root), size, s.op) }
+func (s Store) Grow(name string, size int64) error {
+	_, err := grow(s.volume(name, Root), size, s.op)
+	return err
+}
 
-// grow raises vol to size bytes, telling op first if it has to.
-func grow(vol string, size int64, op func(string)) error {
+// grow raises vol to size bytes, telling op first if it has to, and
+// returns vol's resulting size.
+func grow(vol string, size int64, op func(string)) (int64, error) {
 	cur, err := volsize(vol)
 	if err != nil || size <= cur {
-		return err
+		return cur, err
 	}
 	op(api.OpResizing)
-	return sh.Run("zfs", "set", "volsize="+strconv.FormatInt(size, 10), vol)
+	return size, sh.Run("zfs", "set", "volsize="+strconv.FormatInt(size, 10), vol)
 }
 
 // rename renames the zvol from to to, and waits for udev to move its
@@ -121,9 +124,9 @@ func rename(from, to string) error {
 }
 
 func volsize(vol string) (int64, error) {
-	out, err := exec.Command("zfs", "get", "-Hp", "-o", "value", "volsize", vol).Output()
+	out, err := sh.Output("zfs", "get", "-Hp", "-o", "value", "volsize", vol)
 	if err != nil {
-		return 0, fmt.Errorf("zfs get volsize %s: %w", vol, err)
+		return 0, err
 	}
-	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	return strconv.ParseInt(out, 10, 64)
 }

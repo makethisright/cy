@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -63,6 +62,43 @@ func (l *connectListener) Accept() (net.Conn, error) {
 func (l *connectListener) Close() error   { return l.ln.Close() }
 func (l *connectListener) Addr() net.Addr { return l.ln.Addr() }
 
+func runExec(t *testing.T, uds string, args []string, resize *agent.ExecMessage, stdin string) (string, int) {
+	t.Helper()
+	ws, err := agent.DialExec(uds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if err := ws.WriteControl(agent.ExecMessage{Type: "start", Args: args, Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	if resize != nil {
+		if err := ws.WriteControl(*resize); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stdin != "" {
+		if err := ws.WriteBinary([]byte(stdin)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	for {
+		data, msg, err := ws.ReadFrame()
+		if err != nil {
+			t.Fatalf("%v: %v (output %q)", args, err, out.String())
+		}
+		if msg == nil {
+			out.Write(data)
+			continue
+		}
+		if msg.Type != "exit" || msg.Code == nil {
+			t.Fatalf("%v: unexpected ctrl %+v", args, msg)
+		}
+		return out.String(), *msg.Code
+	}
+}
+
 func TestExecWebSocket(t *testing.T) {
 	uds := startTestAgent(t, "/proc", configPath, func() error { return nil })
 
@@ -74,100 +110,21 @@ func TestExecWebSocket(t *testing.T) {
 		{"true", "", "", 0},
 		{"kill -9 $$", "", "", 137},
 	} {
-		ws, err := agent.DialExec(uds)
-		if err != nil {
-			t.Fatal(err)
+		out, code := runExec(t, uds, []string{"sh", "-c", tc.script}, nil, tc.stdin)
+		if code != tc.status {
+			t.Errorf("%q: status %d, want %d", tc.script, code, tc.status)
 		}
-		raw, _ := json.Marshal(agent.ExecMessage{
-			Type: "start",
-			Args: []string{"sh", "-c", tc.script},
-			Rows: 24,
-			Cols: 80,
-		})
-		if err := ws.WriteMessage(agent.OpText, raw); err != nil {
-			t.Fatal(err)
+		if !strings.Contains(out, tc.want) {
+			t.Errorf("%q: output %q, want %q", tc.script, out, tc.want)
 		}
-		if tc.stdin != "" {
-			if err := ws.WriteMessage(agent.OpBinary, []byte(tc.stdin)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var out strings.Builder
-		for {
-			op, p, err := ws.ReadMessage()
-			if err != nil {
-				t.Fatalf("%q: %v (output %q)", tc.script, err, out.String())
-			}
-			if op == agent.OpBinary {
-				out.Write(p)
-				continue
-			}
-			var msg agent.ExecMessage
-			if err := json.Unmarshal(p, &msg); err != nil {
-				t.Fatalf("%q: %v", tc.script, err)
-			}
-			if msg.Type != "exit" || msg.Code == nil {
-				t.Fatalf("%q: unexpected ctrl %+v", tc.script, msg)
-			}
-			if *msg.Code != tc.status {
-				t.Errorf("%q: status %d, want %d", tc.script, *msg.Code, tc.status)
-			}
-			break
-		}
-		if !strings.Contains(out.String(), tc.want) {
-			t.Errorf("%q: output %q, want %q", tc.script, out.String(), tc.want)
-		}
-		ws.Close()
-	}
-}
-
-func TestExecWebSocketResize(t *testing.T) {
-	sttyPath, err := exec.LookPath("stty")
-	if err != nil {
-		t.Skipf("stty not found in PATH: %v", err)
 	}
 
-	uds := startTestAgent(t, "/proc", configPath, func() error { return nil })
-	ws, err := agent.DialExec(uds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.Close()
-
-	// Wait for a line so resize arrives before stty reads the PTY size.
-	raw, _ := json.Marshal(agent.ExecMessage{
-		Type: "start",
-		Args: []string{"sh", "-c", `read _; "$1" size`, "sh", sttyPath},
-		Rows: 24,
-		Cols: 80,
-	})
-	if err := ws.WriteMessage(agent.OpText, raw); err != nil {
-		t.Fatal(err)
-	}
-	resize, _ := json.Marshal(agent.ExecMessage{Type: "resize", Rows: 42, Cols: 132})
-	if err := ws.WriteMessage(agent.OpText, resize); err != nil {
-		t.Fatal(err)
-	}
-	if err := ws.WriteMessage(agent.OpBinary, []byte("\n")); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	for {
-		op, p, err := ws.ReadMessage()
-		if err != nil {
-			t.Fatalf("read: %v (out %q)", err, out.String())
+	if sttyPath, err := exec.LookPath("stty"); err == nil {
+		out, _ := runExec(t, uds, []string{"sh", "-c", `read _; "$1" size`, "sh", sttyPath},
+			&agent.ExecMessage{Type: "resize", Rows: 42, Cols: 132}, "\n")
+		if !strings.Contains(out, "42 132") {
+			t.Errorf("stty size output %q, want %q", out, "42 132")
 		}
-		if op == agent.OpBinary {
-			out.Write(p)
-			continue
-		}
-		var msg agent.ExecMessage
-		if err := json.Unmarshal(p, &msg); err == nil && msg.Type == "exit" {
-			break
-		}
-	}
-	if !strings.Contains(out.String(), "42 132") {
-		t.Errorf("stty size output %q, want %q", out.String(), "42 132")
 	}
 }
 

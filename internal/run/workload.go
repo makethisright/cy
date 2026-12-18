@@ -45,11 +45,8 @@ const (
 // then the runtime, in the foreground.
 func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supervisor) error {
 	want := cmp.Or(b.Workload.Runtime, os.Getenv("CYAC_RUNTIME"), vmRuntime)
-	rt, err := r.runtime(want)
+	rt, err := r.pickRuntime(want, vmRuntime, "set Runtime=runc to run "+b.Name+" as a trusted container instead")
 	if err != nil {
-		if want == vmRuntime {
-			err = fmt.Errorf("%w; set Runtime=runc to run %s as a trusted container instead", err, b.Name)
-		}
 		return err
 	}
 	st := r.store(conf.KindBox)
@@ -59,7 +56,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		return err
 	}
 	// The data disk follows DiskSize= unless DataSize= sets its own.
-	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20, func(line string) { log.Print(line) })
+	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20)
 	if changed {
 		err = errors.Join(err, saveImage(imagePath(st, b.Name), img))
 	}
@@ -69,7 +66,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	n := c.Networks[b.Network]
 	m := machine(r.bare(conf.KindBox, b.Name), b.Workload, img)
 	if vols := img.Kept; len(vols) > 0 {
-		m.Data, m.Volumes, m.Init.Volumes = st.DataPath(b.Name), vols, vols
+		m.Data, m.Init.Volumes = st.DataPath(b.Name), vols
 	}
 	m.Addr = driver.Addr{IP: b.Address, Prefix: n.Prefix().Bits()}
 	if n.Gateway != "" {
@@ -84,11 +81,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	} else {
 		m.Link.Netns = render.NetnsPath(render.BoxNetns(b.Name))
 	}
-	sup.op(api.OpBooting)
-	if err := r.up(conf.KindBox, b.Name, render.Box(c, b, tap)); err != nil {
-		return err
-	}
-	return r.run(ctx, rt, m, sup)
+	return r.run(ctx, conf.KindBox, rt, m, render.Box(c, b, tap), sup)
 }
 
 // service runs s confined in the netns its plan builds, with the unit's
@@ -98,11 +91,8 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 	if want != "runsc" && want != "runc" {
 		return fmt.Errorf("%s runs under runsc or runc, not Runtime=%s", s.Name, want)
 	}
-	rt, err := r.runtime(want)
+	rt, err := r.pickRuntime(want, serviceRuntime, "set Runtime=runc to run "+s.Name+" without gVisor")
 	if err != nil {
-		if want == serviceRuntime {
-			err = fmt.Errorf("%w; set Runtime=runc to run %s without gVisor", err, s.Name)
-		}
 		return err
 	}
 	st := r.store(conf.KindService)
@@ -114,8 +104,7 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 	m := machine(r.bare(conf.KindService, s.Name), s.Workload, img)
 	m.Confined = true
 	m.Link.Netns = render.NetnsPath(render.ServiceNetns(s.Name))
-	// Names resolve through the gateway's resolver, at the gateway end
-	// of the service's link.
+	// Names resolve through the gateway's resolver, at the gateway end of the service's link.
 	gwEnd, _ := s.Link()
 	m.Init.DNS = gwEnd.Addr().String()
 	if len(s.Secrets) > 0 {
@@ -124,16 +113,15 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 			return errors.New("no $CREDENTIALS_DIRECTORY: secrets come from the unit's LoadCredential=")
 		}
 	}
-	sup.op(api.OpBooting)
-	if err := r.up(conf.KindService, s.Name, render.Service(c, s)); err != nil {
-		return err
-	}
-	return r.run(ctx, rt, m, sup)
+	return r.run(ctx, conf.KindService, rt, m, render.Service(c, s), sup)
 }
 
-// run starts m under rt and waits until it exits or ctx ends, in which
-// case it stops it. Leftovers are Stop's job (ExecStopPost=).
-func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, sup *supervisor) error {
+// run brings up plan, starts m under rt, and waits until it exits or ctx ends.
+func (r *Runner) run(ctx context.Context, kind string, rt driver.Runtime, m *driver.Machine, plan render.Plan, sup *supervisor) error {
+	sup.op(api.OpBooting)
+	if err := r.up(kind, m.Name, plan); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(m.RunDir, 0o700); err != nil {
 		return err
 	}
@@ -205,29 +193,31 @@ func (r *Runner) bare(kind, name string) *driver.Machine {
 	}
 }
 
-// runtime returns the runtime named want, if this host can run it.
-func (r *Runner) runtime(want string) (driver.Runtime, error) {
+// pickRuntime returns the available runtime named want, appending hint if want == def fails.
+func (r *Runner) pickRuntime(want, def, hint string) (driver.Runtime, error) {
 	for _, rt := range r.Runtimes {
 		if rt.Name() != want {
 			continue
 		}
 		if err := rt.Available(); err != nil {
-			return nil, fmt.Errorf("%s is unavailable: %w", want, err)
+			err = fmt.Errorf("%s is unavailable: %w", want, err)
+			if want == def {
+				err = fmt.Errorf("%w; %s", err, hint)
+			}
+			return nil, err
 		}
 		return rt, nil
 	}
-	return nil, fmt.Errorf("no runtime %q", want)
+	err := fmt.Errorf("no runtime %q", want)
+	if want == def {
+		err = fmt.Errorf("%w; %s", err, hint)
+	}
+	return nil, err
 }
 
 // image returns what the workload's image says to run, seeding its disk
-// first if it has none, reseeding it if it should (see reseedWhy), and
-// growing it to diskMB. A reseed only because the tag moved (see moved)
-// that fails leaves the disk as it was, and the workload starts on it.
-// Seeding saves the image's defaults next to the disk, so later starts
-// don't need the registry; the file only ever changes when the disk is
-// seeded again. volumes says whether the
-// workload has volumes to fill from the old root after a reseed (boxes
-// do, services don't).
+// on first start, reseeding it if needed (see reseedWhy), and growing it
+// to diskMB. volumes controls whether new volumes fill from the old root.
 func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int, volumes bool) (*box.Record, error) {
 	for _, d := range []string{"tmp", "run", "logs"} {
 		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
@@ -238,48 +228,39 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		return nil, err
 	}
 	meta := imagePath(st, name)
-	progress := func(line string) { log.Print(line) }
-	b, err := loadImage(meta)
+	raw, err := os.ReadFile(meta)
 	if err == nil {
+		var b box.Record
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return nil, err
+		}
 		if err := st.Recover(name); err != nil {
 			return nil, err
 		}
-		why, pinned, err := reseedWhy(ctx, st, name, w, b)
+		why, pinned, err := reseedWhy(ctx, st, name, w, &b)
 		if err != nil || why == "" {
-			return b, errors.Join(err, st.Grow(name, int64(diskMB)<<20))
+			return &b, errors.Join(err, st.Grow(name, int64(diskMB)<<20))
 		}
-		progress("reseeding " + name + ": " + why)
-		// The data disk and its volumes stay as they are.
-		// A volume new with the new image is filled from the old root.
+		log.Printf("reseeding %s: %s", name, why)
 		next := &box.Record{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
 		if volumes {
 			next.FillFrom = box.Prev
 		}
-		// A reseed that failed after the new disk took the name
-		// (ErrReplaced) still records it below, so the file matches the
-		// disk on the next start, and then fails this one.
-		reseedErr := st.Reseed(next, int64(diskMB)<<20, progress)
+		// ErrReplaced still records next below so the file matches the disk on next start.
+		reseedErr := st.Reseed(next, int64(diskMB)<<20)
 		if reseedErr != nil && !errors.Is(reseedErr, box.ErrReplaced) {
 			if pinned == "" {
 				return nil, reseedErr
 			}
 			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, reseedErr)
-			return b, errors.Join(st.Recover(name), st.Grow(name, int64(diskMB)<<20))
+			return &b, errors.Join(st.Recover(name), st.Grow(name, int64(diskMB)<<20))
 		}
-		// A copy of the old file goes with the old disk. The current one
-		// stays until the new one replaces it, so a reseed that dies before
-		// that runs again on the next start.
-		old, err := os.ReadFile(meta)
-		if err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(prevPath(st, name), old, 0o600); err != nil {
+		if err := writeAtomic(prevPath(st, name), raw); err != nil {
 			return nil, err
 		}
 		if err := saveImage(meta, next); err != nil {
 			return nil, err
 		}
-		// Only now: a reseed that died before this runs again.
 		os.Remove(reseedPath(st, name))
 		if reseedErr != nil {
 			return nil, reseedErr
@@ -288,16 +269,14 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	// A disk without its defaults: a seed that died part way, or a state
-	// dir that lost its files. Either way it's not ours to throw away.
 	if st.Exists(name, box.Root) {
 		return nil, fmt.Errorf("%s exists but %s doesn't; destroy the zvol to reseed it, or restore the file", st.DiskPath(name), meta)
 	}
 	if w.Image == "" {
 		return nil, fmt.Errorf("no disk yet and no Image= to seed one from")
 	}
-	b = &box.Record{Name: name, Image: w.Image, MachineID: box.NewMachineID()}
-	if err := st.Seed(b, int64(diskMB)<<20, progress); err != nil {
+	b := &box.Record{Name: name, Image: w.Image, MachineID: box.NewMachineID()}
+	if err := st.Seed(b, int64(diskMB)<<20); err != nil {
 		return nil, err
 	}
 	return b, saveImage(meta, b)
@@ -343,8 +322,12 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 	keep := w.Root == "keep" || w.Root == "" && b.KeepRoot
 	switch {
 	case w.Image != b.Image && keep:
+		reason := "its image says cyac.nullvoid.space/root=keep"
+		if w.Root == "keep" {
+			reason = "Root=keep"
+		}
 		log.Printf("Image= changed from %s to %s, but %s keeps its disk (%s); `cyac reseed --force %s` replaces it",
-			b.Image, w.Image, name, keepReason(w), name)
+			b.Image, w.Image, name, reason, name)
 		return "", "", nil
 	case w.Image != b.Image:
 		return fmt.Sprintf("Image= changed from %s to %s", b.Image, w.Image), "", nil
@@ -406,13 +389,6 @@ func moved(ctx context.Context, ref, id string) (why, pinned string) {
 	return fmt.Sprintf("%s now resolves to %s", ref, now), pinned
 }
 
-func keepReason(w conf.Workload) string {
-	if w.Root == "keep" {
-		return "Root=keep"
-	}
-	return "its image says cyac.nullvoid.space/root=keep"
-}
-
 // MarkReseed asks for the box's disk to be seeded again on its next
 // start (see reseedWhy).
 func (r *Runner) MarkReseed(name string, force bool) error {
@@ -471,15 +447,13 @@ func loadImage(path string) (*box.Record, error) {
 // machine fills in m, a bare machine, for the runtime: the image's
 // defaults with the file's settings on top.
 func machine(m *driver.Machine, w conf.Workload, img *box.Record) *driver.Machine {
-	init := agent.Config{Hostname: conf.NameOf(m.Name), MachineID: img.MachineID, Mode: img.Mode, Args: img.Init, Env: append(img.Env, w.Env...), Cwd: img.Cwd, User: img.RunAs}
+	init := agent.Config{
+		Hostname: conf.NameOf(m.Name), MachineID: img.MachineID, Mode: img.Mode,
+		Args: img.Init, Env: append(img.Env, w.Env...),
+		Cwd: cmp.Or(w.WorkDir, img.Cwd), User: cmp.Or(w.User, img.RunAs),
+	}
 	if len(w.Exec) > 0 {
 		init.Args, init.Mode = w.Exec, box.ModeFor(w.Exec)
-	}
-	if w.WorkDir != "" {
-		init.Cwd = w.WorkDir
-	}
-	if w.User != "" {
-		init.User = w.User
 	}
 	m.Init, m.CPUs, m.MemMiB = init, cmp.Or(w.CPUs, defaultCPUs), cmp.Or(w.MemoryMB, defaultMemoryMB)
 	return m

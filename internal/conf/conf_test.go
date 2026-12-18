@@ -63,10 +63,10 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("problems: %v", errs)
 	}
 	want := &Config{
-		Gateways: map[string]*Gateway{"out": {Name: "out", Tenant: "default", Kind: "direct"}},
-		Networks: map[string]*Network{"dev": {Name: "dev", Tenant: "default", Services: []string{"proxy"}, Gateway: "out"}},
+		Gateways: map[string]*Gateway{"out": {Name: "out", Kind: "direct"}},
+		Networks: map[string]*Network{"dev": {Name: "dev", Services: []string{"proxy"}, Gateway: "out"}},
 		Services: map[string]*Service{"proxy": {
-			Name: "proxy", Tenant: "default",
+			Name: "proxy",
 			Workload: Workload{
 				Image:  "example/proxy",
 				Exec:   []string{"/bin/proxy", "--listen", ":8080", "a b"},
@@ -78,7 +78,6 @@ func TestLoad(t *testing.T) {
 		}},
 		Boxes: map[string]*Box{"a": {
 			Name:        "a",
-			Tenant:      "default",
 			Workload:    Workload{Image: "example/box", CPUs: 2, MemoryMB: 4096, DiskMB: 10240},
 			MemoryMinMB: 1024,
 			Network:     "dev",
@@ -119,7 +118,7 @@ func TestTenants(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(c.Boxes)); !slices.Equal(got, []string{"a", "a.acme", "x"}) {
 		t.Errorf("boxes = %v", got)
 	}
-	if b := c.Boxes["a.acme"]; b.Tenant != "acme" || b.Network != "dev.acme" {
+	if b := c.Boxes["a.acme"]; TenantOf(b.Name) != "acme" || b.Network != "dev.acme" {
 		t.Errorf("a.acme = %+v", b)
 	}
 	if n := c.Networks["dev.acme"]; n.Gateway != "out.acme" || len(n.Services) != 0 {
@@ -167,7 +166,7 @@ func TestFullName(t *testing.T) {
 		if got := FullName(name, tenant); got != c.full {
 			t.Errorf("FullName(%q, %q) = %q", name, tenant, got)
 		}
-		if got := File(KindBox, c.full); got != c.file {
+		if got := file(KindBox, c.full); got != c.file {
 			t.Errorf("File(%q) = %q, want %q", c.full, got, c.file)
 		}
 	}
@@ -219,13 +218,15 @@ func TestFileErrors(t *testing.T) {
 		{"proxy.cybox", bx, "name already used by cyservice proxy"},
 	} {
 		t.Run(tc.file+"/"+tc.want, func(t *testing.T) {
-			_, errs := load(t, map[string]string{
+			c, errs := load(t, map[string]string{
 				"out.cygateway": out, "dev.cynetwork": dev, "proxy.cyservice": prx, "a.cybox": bx,
 				tc.file: tc.content,
 			})
-			key := strings.TrimSuffix(tc.file, filepath.Ext(tc.file)) + filepath.Ext(tc.file)
-			if len(errs) != 1 || !strings.Contains(errs[key], tc.want) {
-				t.Errorf("problems %v, want only %s containing %q", errs, key, tc.want)
+			if len(errs) != 1 || !strings.Contains(errs[tc.file], tc.want) {
+				t.Errorf("problems %v, want only %s containing %q", errs, tc.file, tc.want)
+			}
+			if len(c.Boxes) != 1 || len(c.Services) != 1 {
+				t.Errorf("rejected file leaked into Config: boxes=%d services=%d", len(c.Boxes), len(c.Services))
 			}
 		})
 	}
@@ -271,22 +272,11 @@ func TestSplitWords(t *testing.T) {
 }
 
 func TestINIContinuation(t *testing.T) {
-	secs, err := parseINI(strings.NewReader("; comment\n[A]\nExec=one \\\n  two\n# c\n"))
+	f, err := parseSection(strings.NewReader("; comment\n[A]\nExec=one \\\n  two\n# c\n"), "A")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(secs) != 1 || len(secs[0].entries) != 1 || secs[0].entries[0].value != "one two" {
-		t.Fatalf("got %+v", secs)
-	}
-}
-
-// A file rejected for a stray section leaves nothing behind in the Config.
-func TestRejectedFileLeftOut(t *testing.T) {
-	c, errs := load(t, map[string]string{
-		"out.cygateway":   out,
-		"proxy.cyservice": "[Workload]\nImage=i\n[Service]\nGateway=out\n",
-	})
-	if errs["proxy.cyservice"] == "" || c.Services["proxy"] != nil {
-		t.Errorf("problems %v, service %+v", errs, c.Services["proxy"])
+	if got := f.one("Exec"); got != "one two" || f.done() != nil {
+		t.Fatalf("got %q, err %v", got, f.done())
 	}
 }

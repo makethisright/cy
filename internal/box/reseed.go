@@ -6,10 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"log"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,18 +26,19 @@ import (
 // the old disk held is gone from the box. The new disk is made as new and
 // swapped in by renaming, so the old one is untouched until then, and it
 // stays as prev until the next reseed. The box must not be running.
-func (s Store) Reseed(b *Record, sizeBytes int64, progress func(string)) error {
+func (s Store) Reseed(b *Record, sizeBytes int64) error {
 	if err := s.Recover(b.Name); err != nil {
 		return err
 	}
 	s.op(api.OpReseeding)
 	root, nextVol, prev := s.volume(b.Name, Root), s.volume(b.Name, next), s.volume(b.Name, Prev)
-	if err := s.seed(b, nextVol, sizeBytes, progress); err != nil {
+	if err := s.seed(b, nextVol, sizeBytes); err != nil {
 		s.Destroy(b.Name, next)
 		return err
 	}
-	progress("carrying the SSH host keys over to " + nextVol)
-	if err := s.carry(b.Name); err != nil {
+	log.Printf("carrying the SSH host keys over to %s", nextVol)
+	if err := s.mounted(b.Name, func(dirs []string) error { return carryFiles(dirs[0], dirs[1]) },
+		mount{device(root), "ro"}, mount{device(nextVol), "rw"}); err != nil {
 		s.Destroy(b.Name, next)
 		return err
 	}
@@ -48,7 +48,7 @@ func (s Store) Reseed(b *Record, sizeBytes int64, progress func(string)) error {
 	if err := rename(root, prev); err != nil {
 		return err
 	}
-	progress("replaced " + root + "; the old disk is " + prev + " until the next reseed")
+	log.Printf("replaced %s; the old disk is %s until the next reseed", root, prev)
 	if err := sh.Run("zfs", "rename", nextVol, root); err != nil {
 		return err
 	}
@@ -103,13 +103,6 @@ func ResolveID(ctx context.Context, ref string) (id, pinned string, err error) {
 	return cfg.String(), r.Context().Digest(digest.String()).String(), nil
 }
 
-// carry mounts name's root disk read-only and its new disk, and copies
-// what identifies the box from one to the other (see carryFiles).
-func (s Store) carry(name string) error {
-	return s.mounted(name, func(dirs []string) error { return carryFiles(dirs[0], dirs[1]) },
-		mount{device(s.volume(name, Root)), "ro"}, mount{device(s.volume(name, next)), "rw"})
-}
-
 type mount struct{ dev, opts string }
 
 // mounted mounts each of ms on a dir of its own under <dir>/tmp, calls
@@ -157,7 +150,10 @@ func carryFiles(src, dst string) error {
 	}
 	defer to.Close()
 	names, err := hostKeys(from)
-	if err != nil {
+	if err != nil || len(names) == 0 {
+		return err
+	}
+	if err := to.MkdirAll("etc/ssh", 0o755); err != nil {
 		return err
 	}
 	for _, name := range names {
@@ -168,13 +164,14 @@ func carryFiles(src, dst string) error {
 		if !fi.Mode().IsRegular() {
 			continue
 		}
-		if err := to.MkdirAll(path.Dir(name), 0o755); err != nil {
+		data, err := from.ReadFile(name)
+		if err != nil {
 			return err
 		}
 		if err := to.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := copyFile(from, to, name, fi.Mode().Perm()); err != nil {
+		if err := to.WriteFile(name, data, fi.Mode().Perm()); err != nil {
 			return err
 		}
 	}
@@ -194,24 +191,6 @@ func hostKeys(root *os.Root) ([]string, error) {
 		}
 	}
 	return names, err
-}
-
-// copyFile copies name from one tree to the other, where it must not exist.
-func copyFile(from, to *os.Root, name string, perm fs.FileMode) error {
-	src, err := from.Open(name)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	dst, err := to.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(dst, src)
-	if cerr := dst.Close(); err == nil {
-		err = cerr
-	}
-	return err
 }
 
 // NewMachineID is a random machine ID, as systemd would make one.

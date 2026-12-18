@@ -73,32 +73,22 @@ func cacheTTL(msg []byte) (time.Duration, bool) {
 		return 0, false
 	}
 	ttl, seen := maxTTL, false
-	note := func(r dnsmessage.ResourceHeader) {
-		seen = true
-		ttl = min(ttl, time.Duration(r.TTL)*time.Second)
-	}
-	for {
-		r, err := p.AnswerHeader()
-		if err == dnsmessage.ErrSectionDone {
-			break
-		} else if err != nil {
-			return 0, false
-		}
-		note(r)
-		if err := p.SkipAnswer(); err != nil {
-			return 0, false
-		}
-	}
-	for {
-		r, err := p.AuthorityHeader()
-		if err == dnsmessage.ErrSectionDone {
-			break
-		} else if err != nil {
-			return 0, false
-		}
-		note(r)
-		if err := p.SkipAuthority(); err != nil {
-			return 0, false
+	for _, sec := range []struct {
+		hdr  func() (dnsmessage.ResourceHeader, error)
+		skip func() error
+	}{{p.AnswerHeader, p.SkipAnswer}, {p.AuthorityHeader, p.SkipAuthority}} {
+		for {
+			r, err := sec.hdr()
+			if err == dnsmessage.ErrSectionDone {
+				break
+			} else if err != nil {
+				return 0, false
+			}
+			seen = true
+			ttl = min(ttl, time.Duration(r.TTL)*time.Second)
+			if err := sec.skip(); err != nil {
+				return 0, false
+			}
 		}
 	}
 	if !seen {

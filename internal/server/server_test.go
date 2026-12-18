@@ -17,6 +17,7 @@ import (
 	"github.com/makethisright/cy/internal/box"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/credential"
+	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/token"
@@ -25,14 +26,12 @@ import (
 func testServer(t *testing.T) *Server {
 	t.Helper()
 	confDir := t.TempDir()
+	os.MkdirAll(filepath.Join(confDir, "default"), 0o755)
 	for name, content := range map[string]string{
 		"default/dev.cynetwork": "[Network]\n",
 		"default/a.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
 		"default/b.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
 	} {
-		if err := os.MkdirAll(filepath.Join(confDir, "default"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.WriteFile(filepath.Join(confDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -43,9 +42,31 @@ func testServer(t *testing.T) *Server {
 	}
 	t.Cleanup(func() { store.Close() })
 	return &Server{
-		Conf: confDir, Routes: filepath.Join(t.TempDir(), "routes"), Domain: "X.test", Tokens: store,
-		Run: &run.Runner{State: t.TempDir()}, RoutesChanged: func() error { return nil },
+		Conf: confDir, Leases: t.TempDir(), Routes: filepath.Join(t.TempDir(), "routes"), Domain: "X.test", Tokens: store,
+		Credentials: credential.Store{Dir: t.TempDir()},
+		Run:         &run.Runner{State: t.TempDir()}, RoutesChanged: func() error { return nil },
 	}
+}
+
+func startFakeBox(t *testing.T, rt driver.Runtime) *Server {
+	t.Helper()
+	s := testServer(t)
+	s.Run.Runtimes = []driver.Runtime{rt}
+	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
+	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte(rt.Name()), 0o644)
+	return s
+}
+
+func writeImageRecord(t *testing.T, s *Server, name string, rec box.Record) string {
+	t.Helper()
+	dir := filepath.Join(s.Run.State, "disks", name)
+	os.MkdirAll(dir, 0o755)
+	data, _ := json.Marshal(rec)
+	p := filepath.Join(dir, "image.json")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func call(t *testing.T, h http.Handler, method, path string, in, out any) int {
@@ -64,12 +85,15 @@ func call(t *testing.T, h http.Handler, method, path string, in, out any) int {
 	return w.Code
 }
 
-// Tokens are made for a scope, listed with their secret, their login
-// link and the hosts they open, and expire or go away.
-// GET /v1/boxes lists every tenant's boxes, or with ?tenant= one's.
+func mustCall(t *testing.T, h http.Handler, method, path string, in, out any) {
+	t.Helper()
+	if code := call(t, h, method, path, in, out); code != 200 {
+		t.Fatalf("%s %s: status %d", method, path, code)
+	}
+}
+
 func TestListTenant(t *testing.T) {
 	s := testServer(t)
-	s.Leases = t.TempDir()
 	os.MkdirAll(filepath.Join(s.Conf, "acme"), 0o755)
 	os.WriteFile(filepath.Join(s.Conf, "acme", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
 	os.WriteFile(filepath.Join(s.Conf, "acme", "a.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
@@ -80,9 +104,7 @@ func TestListTenant(t *testing.T) {
 		"?tenant=none":    nil,
 	} {
 		var boxes []api.Box
-		if code := call(t, s.Handler(), "GET", "/v1/boxes"+q, nil, &boxes); code != 200 {
-			t.Fatalf("%q: %d", q, code)
-		}
+		mustCall(t, s.Handler(), "GET", "/v1/boxes"+q, nil, &boxes)
 		var got []string
 		for _, b := range boxes {
 			got = append(got, b.Name)
@@ -215,13 +237,10 @@ func TestSetState(t *testing.T) {
 // private again. unexpose removes ports.
 func TestExposeMerge(t *testing.T) {
 	s := testServer(t)
-	s.Leases = t.TempDir()
 	h := s.Handler()
 	expose := func(public bool, ports map[string]int) {
 		t.Helper()
-		if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: public}, nil); code != 200 {
-			t.Fatalf("expose %v: %d", ports, code)
-		}
+		mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: public}, nil)
 	}
 	route := func() map[string]proxy.Route {
 		t.Helper()
@@ -239,13 +258,12 @@ func TestExposeMerge(t *testing.T) {
 		t.Errorf("after two exposes: %+v, want %+v", got, want)
 	}
 	var boxes []api.Box
-	if call(t, h, "GET", "/v1/boxes", nil, &boxes); len(boxes) == 0 || boxes[0].Route == nil || !slices.Equal(boxes[0].Route.Public, []string{"service-b.a.x.test"}) {
+	mustCall(t, h, "GET", "/v1/boxes", nil, &boxes)
+	if len(boxes) == 0 || boxes[0].Route == nil || !slices.Equal(boxes[0].Route.Public, []string{"service-b.a.x.test"}) {
 		t.Errorf("ls: %+v", boxes)
 	}
 
-	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=service-c", nil, nil); code != 200 {
-		t.Fatalf("unexpose service-c: %d", code)
-	}
+	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=service-c", nil, nil)
 	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=nope", nil, nil); code == 200 {
 		t.Error("unexposed a port the route doesn't have")
 	}
@@ -255,9 +273,7 @@ func TestExposeMerge(t *testing.T) {
 		t.Errorf("after unexpose and re-expose: %+v, want %+v", got, want)
 	}
 
-	if code := call(t, h, "DELETE", "/v1/boxes/a/route?port=service-a&port=service-b", nil, nil); code != 200 {
-		t.Fatalf("unexpose the rest: %d", code)
-	}
+	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=service-a&port=service-b", nil, nil)
 	if _, ok := route()["a"]; ok {
 		t.Error("route outlived its last port")
 	}
@@ -266,26 +282,18 @@ func TestExposeMerge(t *testing.T) {
 // A box lists the credentials its image asks for, and whose it gets.
 func TestCredentialSlots(t *testing.T) {
 	s := testServer(t)
-	s.Credentials = credential.Store{Dir: t.TempDir()}
 	h := s.Handler()
 	var slots []api.CredentialSlot
 	if code := call(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots); code == 200 {
 		t.Error("listed the slots of a box that was never seeded")
 	}
-	img := box.Record{Name: "a", Defaults: box.Defaults{
+	writeImageRecord(t, s, "a", box.Record{Name: "a", Defaults: box.Defaults{
 		Credentials:     []string{"key", "ssh", "token"},
 		CredentialAbout: map[string]string{"token": "joins the tailnet"},
-	}}
-	data, _ := json.Marshal(img)
-	os.MkdirAll(filepath.Join(s.Run.State, "disks", "a"), 0o755)
-	if err := os.WriteFile(filepath.Join(s.Run.State, "disks", "a", "image.json"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	}})
 	s.Credentials.Set(credential.Scope{Tenant: "default"}, "key", []byte("all"))
 	s.Credentials.Set(credential.Scope{Tenant: "default", Box: "a"}, "ssh", []byte("a"))
-	if code := call(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots); code != 200 {
-		t.Fatalf("code %d", code)
-	}
+	mustCall(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots)
 	want := []api.CredentialSlot{{Name: "key", From: "tenant"}, {Name: "ssh", From: "box"}, {Name: "token", About: "joins the tailnet"}}
 	if !slices.Equal(slots, want) {
 		t.Errorf("got %+v, want %+v", slots, want)

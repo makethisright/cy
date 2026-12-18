@@ -125,19 +125,18 @@ func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
 // as ?name= says (in any tenant there is), or as it was exported.
 // ?machine_id=new gives it a machine ID of its own, and ?host_keys=new
 // new SSH host keys.
-func (s *Server) importBox(w http.ResponseWriter, r *http.Request) {
+func (s *Server) importBox(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	for _, k := range []string{"machine_id", "host_keys"} {
 		if v := q.Get(k); v != "" && v != "keep" && v != "new" {
-			reply(w, nil, fmt.Errorf("%s=%q: want keep or new", k, v))
-			return
+			return nil, fmt.Errorf("%s=%q: want keep or new", k, v)
 		}
 	}
 	id := run.Identity{NewMachineID: q.Get("machine_id") == "new", NewHostKeys: q.Get("host_keys") == "new"}
 	s.importMu.Lock()
 	defer s.importMu.Unlock()
 	name, err := s.importFile(r.Body, q.Get("name"), id)
-	reply(w, api.Imported{Name: name}, err)
+	return api.Imported{Name: name}, err
 }
 
 func (s *Server) importFile(body io.Reader, name string, id run.Identity) (string, error) {
@@ -215,7 +214,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 	if err := systemctl("daemon-reload"); err != nil {
 		return name, fmt.Errorf("imported %s, but %w; run systemctl daemon-reload before starting it", name, err)
 	}
-	return name, s.RoutesChanged()
+	return name, s.routesChanged()
 }
 
 // checkRoute checks an export's route as expose would have made it: at

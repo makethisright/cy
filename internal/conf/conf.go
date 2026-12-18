@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/makethisright/cy/internal/agent"
@@ -45,10 +44,6 @@ const (
 	KindService = "cyservice"
 	KindBox     = "cybox"
 )
-
-// Kinds lists the primitives in dependency order: each may only refer to
-// kinds before it, except that a network attaches services.
-var Kinds = []string{KindGateway, KindNetwork, KindService, KindBox}
 
 // Address plan, all inside 10.42.0.0/16:
 //
@@ -75,8 +70,7 @@ const DefaultTenant = "default"
 // Network is a Linux bridge: one broadcast domain on 10.42.<Index>.0/24.
 // What its members reach beyond each other is exactly what it attaches.
 type Network struct {
-	Name     string // full name (see FullName)
-	Tenant   string
+	Name     string   // full name (see FullName)
 	Index    int      // 0 to MaxNetworkIndex, leased; picks the /24
 	Services []string // Attach=service:<name>, any number
 	Gateway  string   // Attach=gateway:<name>, at most one; "" = sealed
@@ -99,7 +93,6 @@ func (n *Network) Addr(last byte) netip.Addr {
 // own legs into it.
 type Gateway struct {
 	Name   string // full name (see FullName)
-	Tenant string
 	Index  int    // 0 to MaxLinkIndex, leased; picks the uplink /31
 	Kind   string // "direct" or "wireguard"
 	Config string // wireguard: path to its wg-quick file, read at start
@@ -134,8 +127,7 @@ type Workload struct {
 // Service is a confined container with a leg in every network that
 // attaches it and a link to one gateway.
 type Service struct {
-	Name     string // full name (see FullName)
-	Tenant   string
+	Name     string          // full name (see FullName)
 	Index    int             // 0 to MaxLinkIndex, leased; picks the gateway link /31
 	Octets   map[string]byte // network -> last octet there, leased (see FirstMember)
 	Workload Workload
@@ -179,7 +171,6 @@ func DefaultMemoryMinMB(memMB int) int {
 // Box is a VM (or runc container) with a disk, in one network.
 type Box struct {
 	Name     string // full name (see FullName)
-	Tenant   string
 	Workload Workload
 	// MemoryMinMB is the lower memory bound for VM memory ballooning
 	// (MemoryMin=). Zero means DefaultMemoryMinMB.
@@ -209,7 +200,7 @@ type Problem struct {
 	Err        error
 }
 
-func (p Problem) Error() string { return fmt.Sprintf("%s: %v", File(p.Kind, p.Name), p.Err) }
+func (p Problem) Error() string { return fmt.Sprintf("%s: %v", file(p.Kind, p.Name), p.Err) }
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
@@ -308,14 +299,18 @@ func (c *Config) loadTenant(dir, tenant string, ents []os.DirEntry) []Problem {
 	var probs []Problem
 	for _, e := range ents {
 		name, kind, ok := strings.Cut(e.Name(), ".")
-		if !ok || !slices.Contains(Kinds, kind) || e.IsDir() {
+		if !ok || sections[kind] == "" || e.IsDir() {
 			continue
 		}
 		if !ValidName(name) {
 			probs = append(probs, Problem{kind, FullName(name, tenant), fmt.Errorf("invalid name")})
 			continue
 		}
-		if err := c.parseFile(filepath.Join(dir, e.Name()), kind, name, tenant); err != nil {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err == nil {
+			err = c.parse(bytes.NewReader(data), kind, name, tenant)
+		}
+		if err != nil {
 			probs = append(probs, Problem{kind, FullName(name, tenant), err})
 		}
 	}
@@ -323,10 +318,9 @@ func (c *Config) loadTenant(dir, tenant string, ents []os.DirEntry) []Problem {
 }
 
 // Path is where the file for the object with full name full lives in dir.
-func Path(dir, kind, full string) string { return filepath.Join(dir, File(kind, full)) }
+func Path(dir, kind, full string) string { return filepath.Join(dir, file(kind, full)) }
 
-// File is Path relative to the conf dir: <tenant>/<name>.<kind>.
-func File(kind, full string) string {
+func file(kind, full string) string {
 	name, tenant, _ := SplitName(full)
 	return tenant + "/" + name + "." + kind
 }
@@ -361,73 +355,44 @@ func CheckNew(dir, kind, full string, data []byte) error {
 	return nil
 }
 
-func (c *Config) parseFile(path, kind, name, tenant string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return c.parse(f, kind, name, tenant)
-}
-
 func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
-	secs, err := parseINI(r)
+	sec, err := parseSection(r, sections[kind])
 	if err != nil {
 		return err
 	}
-	// Any section but the kind's own rejects the file before anything is
-	// stored, so a rejected object never ends up in the Config.
-	want := sections[kind]
-	var sec *fields
-	for _, s := range secs {
-		if s.name != want {
-			return fmt.Errorf("unknown section [%s]", s.name)
-		}
-		if sec != nil {
-			return fmt.Errorf("section [%s] given more than once", s.name)
-		}
-		sec = newFields(s)
-	}
-	if sec == nil {
-		sec = newFields(section{name: want})
-	}
-	// The parsers store objects and their references by full name.
 	full := FullName(name, tenant)
 	ref := func(name string) string { return FullName(name, tenant) }
 	switch kind {
 	case KindNetwork:
-		return c.parseNetwork(full, tenant, ref, sec)
+		return c.parseNetwork(full, ref, sec)
 	case KindGateway:
-		return c.parseGateway(full, tenant, sec)
+		return c.parseGateway(full, sec)
 	case KindService:
-		return c.parseService(full, tenant, ref, sec)
+		return c.parseService(full, ref, sec)
 	case KindBox:
-		return c.parseBox(full, tenant, ref, sec)
+		return c.parseBox(full, ref, sec)
 	}
 	return nil
 }
 
-func (c *Config) parseNetwork(name, tenant string, ref func(string) string, f *fields) error {
-	n := &Network{Name: name, Tenant: tenant}
+func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) error {
+	n := &Network{Name: name}
 	for _, a := range f.all("Attach") {
 		kind, target, _ := strings.Cut(a, ":")
-		valid := ValidName(target)
-		target = ref(target)
-		switch {
-		case !valid:
+		if !ValidName(target) || (kind != "service" && kind != "gateway") {
 			return bad("Attach", a, "want service:<name> or gateway:<name>")
-		case kind == "service":
+		}
+		target = ref(target)
+		if kind == "service" {
 			if slices.Contains(n.Services, target) {
 				return bad("Attach", a, "given twice")
 			}
 			n.Services = append(n.Services, target)
-		case kind == "gateway":
+		} else {
 			if n.Gateway != "" {
 				return fmt.Errorf("a network attaches at most one gateway")
 			}
 			n.Gateway = target
-		default:
-			return bad("Attach", a, "want service:<name> or gateway:<name>")
 		}
 	}
 	if err := f.done(); err != nil {
@@ -437,17 +402,8 @@ func (c *Config) parseNetwork(name, tenant string, ref func(string) string, f *f
 	return nil
 }
 
-func (c *Config) parseGateway(name, tenant string, f *fields) error {
-	g := &Gateway{Name: name, Tenant: tenant}
-	var err error
-	for _, kv := range []struct {
-		key string
-		dst *string
-	}{{"Kind", &g.Kind}, {"Config", &g.Config}, {"DNS", &g.DNS}, {"Uplink", &g.Uplink}} {
-		if *kv.dst, err = f.one(kv.key); err != nil {
-			return err
-		}
-	}
+func (c *Config) parseGateway(name string, f *fields) error {
+	g := &Gateway{Name: name, Kind: f.one("Kind"), Config: f.one("Config"), DNS: f.one("DNS"), Uplink: f.one("Uplink")}
 	if err := f.done(); err != nil {
 		return err
 	}
@@ -478,215 +434,131 @@ func (c *Config) parseGateway(name, tenant string, f *fields) error {
 	return nil
 }
 
-// ifname is a Linux interface name: at most 15 bytes, and nothing that
-// would need quoting in an nft rule.
-var ifname = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+var (
+	ifname     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+	secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+)
 
-var secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
-
-// parseService reads a cyservice, which has all its keys in [Service].
-func (c *Config) parseService(name, tenant string, ref func(string) string, f *fields) error {
-	s := &Service{Name: name, Tenant: tenant}
-	var err error
-	if s.Workload, err = parseWorkload(f); err != nil {
-		return err
-	}
-	if s.Gateway, err = f.one("Gateway"); err != nil {
-		return err
-	}
-	if !ValidName(s.Gateway) {
-		return fmt.Errorf("[Service] needs Gateway=<name>")
-	}
-	s.Gateway = ref(s.Gateway)
+func (c *Config) parseService(name string, ref func(string) string, f *fields) error {
+	s := &Service{Name: name, Workload: parseWorkload(f), Gateway: f.one("Gateway")}
 	for _, v := range f.all("Secret") {
 		n, p, _ := strings.Cut(v, ":")
 		if !secretName.MatchString(n) || !filepath.IsAbs(p) {
-			return bad("Secret", v, "want NAME:/absolute/path")
+			f.fail(bad("Secret", v, "want NAME:/absolute/path"))
+		} else if slices.ContainsFunc(s.Secrets, func(x Secret) bool { return x.Name == n }) {
+			f.fail(bad("Secret", v, "name given twice"))
+		} else {
+			s.Secrets = append(s.Secrets, Secret{n, p})
 		}
-		if slices.ContainsFunc(s.Secrets, func(x Secret) bool { return x.Name == n }) {
-			return bad("Secret", v, "name given twice")
-		}
-		s.Secrets = append(s.Secrets, Secret{n, p})
+	}
+	if f.err == nil && !ValidName(s.Gateway) {
+		f.fail(fmt.Errorf("[Service] needs Gateway=<name>"))
 	}
 	if err := f.done(); err != nil {
 		return err
 	}
+	s.Gateway = ref(s.Gateway)
 	c.Services[name] = s
 	return nil
 }
 
-// parseBox reads a cybox, which has all its keys in [Box].
-func (c *Config) parseBox(name, tenant string, ref func(string) string, f *fields) error {
-	b := &Box{Name: name, Tenant: tenant}
-	var err error
-	if b.Workload, err = parseWorkload(f); err != nil {
-		return err
+func (c *Config) parseBox(name string, ref func(string) string, f *fields) error {
+	b := &Box{
+		Name:        name,
+		Workload:    parseWorkload(f),
+		MemoryMinMB: f.sizeMB("MemoryMin"),
+		DataMB:      f.sizeMB("DataSize"),
+		Network:     f.one("Network"),
+		Autostart:   f.boolean("Autostart"),
 	}
-	memMin, err := f.one("MemoryMin")
-	if err != nil {
-		return err
-	}
-	if b.MemoryMinMB, err = sizeMB(memMin, "MemoryMin"); err != nil {
-		return err
-	}
-	if effMem := cmp.Or(b.Workload.MemoryMB, DefaultMemoryMB); b.MemoryMinMB > effMem {
-		return bad("MemoryMin", memMin, fmt.Sprintf("exceeds Memory (%dM)", effMem))
+	if f.err == nil {
+		if effMem := cmp.Or(b.Workload.MemoryMB, DefaultMemoryMB); b.MemoryMinMB > effMem {
+			f.fail(bad("MemoryMin", fmt.Sprintf("%dM", b.MemoryMinMB), fmt.Sprintf("exceeds Memory (%dM)", effMem)))
+		}
 	}
 	for _, v := range f.all("Volume") {
 		if !agent.VolumeOK(v) {
-			return bad("Volume", v, "want a clean absolute path other than /")
+			f.fail(bad("Volume", v, "want a clean absolute path other than /"))
 		}
 		b.Volumes = append(b.Volumes, v)
 	}
-	data, err := f.one("DataSize")
-	if err != nil {
-		return err
-	}
-	if b.DataMB, err = sizeMB(data, "DataSize"); err != nil {
-		return err
-	}
-	if b.Network, err = f.one("Network"); err != nil {
-		return err
-	}
-	if !ValidName(b.Network) {
-		return fmt.Errorf("[Box] needs Network=<name>")
-	}
-	b.Network = ref(b.Network)
-	auto, err := f.one("Autostart")
-	if err != nil {
-		return err
-	}
-	if b.Autostart, err = boolean(auto, "Autostart"); err != nil {
-		return err
+	if f.err == nil && !ValidName(b.Network) {
+		f.fail(fmt.Errorf("[Box] needs Network=<name>"))
 	}
 	if err := f.done(); err != nil {
 		return err
 	}
+	b.Network = ref(b.Network)
 	c.Boxes[name] = b
 	return nil
 }
 
-// parseWorkload takes the keys boxes and services share from f, and
-// leaves the rest of f to the caller.
-func parseWorkload(f *fields) (Workload, error) {
-	var w Workload
-	var err error
-	if w.Image, err = f.one("Image"); err != nil {
-		return w, err
+func parseWorkload(f *fields) Workload {
+	w := Workload{
+		Image:    f.one("Image"),
+		Env:      f.all("Env"),
+		WorkDir:  f.one("WorkingDirectory"),
+		User:     f.one("User"),
+		CPUs:     f.intIn("CPU", 1, 256),
+		MemoryMB: f.sizeMB("Memory"),
+		DiskMB:   f.sizeMB("DiskSize"),
+		Runtime:  f.one("Runtime"),
+		Root:     f.one("Root"),
 	}
-	exec, err := f.one("Exec")
-	if err != nil {
-		return w, err
-	}
-	if w.Exec, err = splitWords(exec); err != nil {
-		return w, bad("Exec", exec, err.Error())
-	}
-	w.Env = f.all("Env")
-	for _, kv := range w.Env {
-		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" {
-			return w, bad("Env", kv, "want KEY=VALUE")
+	if exec := f.one("Exec"); exec != "" {
+		var err error
+		if w.Exec, err = splitWords(exec); err != nil {
+			f.fail(bad("Exec", exec, err.Error()))
 		}
 	}
-	if w.WorkDir, err = f.one("WorkingDirectory"); err != nil {
-		return w, err
-	}
-	if w.User, err = f.one("User"); err != nil {
-		return w, err
-	}
-	cpus, err := f.one("CPU")
-	if err != nil {
-		return w, err
-	}
-	if w.CPUs, err = intIn(cpus, "CPU", 1, 256); err != nil {
-		return w, err
-	}
-	mem, err := f.one("Memory")
-	if err != nil {
-		return w, err
-	}
-	if w.MemoryMB, err = sizeMB(mem, "Memory"); err != nil {
-		return w, err
-	}
-	disk, err := f.one("DiskSize")
-	if err != nil {
-		return w, err
-	}
-	if w.DiskMB, err = sizeMB(disk, "DiskSize"); err != nil {
-		return w, err
-	}
-	if w.Runtime, err = f.one("Runtime"); err != nil {
-		return w, err
-	}
-	if w.Root, err = f.one("Root"); err != nil {
-		return w, err
+	for _, kv := range w.Env {
+		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" {
+			f.fail(bad("Env", kv, "want KEY=VALUE"))
+		}
 	}
 	if w.Root != "" && w.Root != "keep" && w.Root != "replace" {
-		return w, bad("Root", w.Root, "want keep or replace")
+		f.fail(bad("Root", w.Root, "want keep or replace"))
 	}
-	return w, nil
+	return w
 }
 
-// check resolves references between objects. It drops every object that
-// refers to a missing or dropped one, until nothing changes, and reports
-// each drop.
+// check resolves references in dependency order (Gateway <- Service <- Network <- Box),
+// dropping every object that refers to a missing or dropped one.
 func (c *Config) check() []Problem {
 	var probs []Problem
-	drop := func(kind, name string, err error) {
-		probs = append(probs, Problem{kind, name, err})
-		switch kind {
-		case KindGateway:
-			delete(c.Gateways, name)
-		case KindNetwork:
-			delete(c.Networks, name)
-		case KindService:
-			delete(c.Services, name)
-		case KindBox:
+	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
+		if c.Services[name] != nil {
+			probs = append(probs, Problem{KindBox, name, fmt.Errorf("name already used by %s %s", KindService, name)})
 			delete(c.Boxes, name)
 		}
 	}
-
-	// Checks between objects of the same kind first; they don't cascade.
-	// Boxes and services are both workloads, named alike in DNS and on
-	// the host (container, run dir), so a name can only be one of them.
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
+		if gw := c.Services[name].Gateway; c.Gateways[gw] == nil {
+			probs = append(probs, Problem{KindService, name, fmt.Errorf("gateway %s: not usable", gw)})
+			delete(c.Services, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
+		n := c.Networks[name]
+		if n.Gateway != "" && c.Gateways[n.Gateway] == nil {
+			probs = append(probs, Problem{KindNetwork, name, fmt.Errorf("gateway %s: not usable", n.Gateway)})
+			delete(c.Networks, name)
+			continue
+		}
+		for _, s := range n.Services {
+			if c.Services[s] == nil {
+				probs = append(probs, Problem{KindNetwork, name, fmt.Errorf("service %s: not usable", s)})
+				delete(c.Networks, name)
+				break
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-		if c.Services[name] != nil {
-			drop(KindBox, name, fmt.Errorf("name already used by %s %s", KindService, name))
+		if net := c.Boxes[name].Network; c.Networks[net] == nil {
+			probs = append(probs, Problem{KindBox, name, fmt.Errorf("network %s: not usable", net)})
+			delete(c.Boxes, name)
 		}
 	}
-
-	for changed := true; changed; {
-		changed = false
-		for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-			n := c.Networks[name]
-			if n.Gateway != "" && c.Gateways[n.Gateway] == nil {
-				drop(KindNetwork, name, fmt.Errorf("gateway %s: not usable", n.Gateway))
-				changed = true
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(c.Services)) {
-			s := c.Services[name]
-			if c.Gateways[s.Gateway] == nil {
-				drop(KindService, name, fmt.Errorf("gateway %s: not usable", s.Gateway))
-				changed = true
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-			for _, s := range c.Networks[name].Services {
-				if c.Services[s] == nil {
-					drop(KindNetwork, name, fmt.Errorf("service %s: not usable", s))
-					changed = true
-					break
-				}
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-			if c.Networks[c.Boxes[name].Network] == nil {
-				drop(KindBox, name, fmt.Errorf("network %s: not usable", c.Boxes[name].Network))
-				changed = true
-			}
-		}
-	}
-
 	return probs
 }
 
@@ -701,48 +573,7 @@ func (c *Config) AttachedBy(s string) []string {
 	return out
 }
 
-// bad is the error for a key whose value can't be used.
 func bad(key, value, why string) error { return fmt.Errorf("%s=%s: %s", key, value, why) }
-
-func intIn(s, key string, lo, hi int) (int, error) {
-	if s == "" {
-		return 0, nil
-	}
-	v, err := strconv.Atoi(s)
-	if err != nil || v < lo || v > hi {
-		return 0, fmt.Errorf("%s=%s: want a number from %d to %d", key, s, lo, hi)
-	}
-	return v, nil
-}
-
-// sizeMB parses a size with an M or G suffix (a bare number is MiB).
-func sizeMB(s, key string) (int, error) {
-	if s == "" {
-		return 0, nil
-	}
-	mult := 1
-	switch {
-	case strings.HasSuffix(s, "G"):
-		mult, s = 1024, strings.TrimSuffix(s, "G")
-	case strings.HasSuffix(s, "M"):
-		s = strings.TrimSuffix(s, "M")
-	}
-	v, err := strconv.Atoi(s)
-	if err != nil || v <= 0 || v > 1<<30/mult {
-		return 0, fmt.Errorf("%s=%s: want a size like 512M or 4G", key, s)
-	}
-	return v * mult, nil
-}
-
-func boolean(s, key string) (bool, error) {
-	switch s {
-	case "", "no", "false", "0":
-		return false, nil
-	case "yes", "true", "1":
-		return true, nil
-	}
-	return false, fmt.Errorf("%s=%s: want yes or no", key, s)
-}
 
 // splitWords splits a command line on spaces, honouring single and double
 // quotes and backslash escapes inside double quotes. No variables, no

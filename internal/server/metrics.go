@@ -202,81 +202,45 @@ func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machin
 	}
 	minBytes = min(minBytes, maxBytes)
 
-	target, change := nextBalloon(cur, maxBytes, minBytes, met.MemAvailable)
-	if !change || !s.sameRun(name, w) {
-		return
+	if target, change := nextBalloon(cur, maxBytes, minBytes, met.MemAvailable); change {
+		s.resizeBalloon(name, b, m, w, target)
 	}
-	if err := b.ResizeBalloon(m, target); err != nil {
-		if errors.Is(err, driver.ErrNoBalloon) {
-			s.watchMu.Lock()
-			w.noBalloon = true
-			s.watchMu.Unlock()
-			return
-		}
-		// The VMM may have applied target before the error/timeout; force
-		// reconciliation on the next poll instead of trusting cached state.
-		s.watchMu.Lock()
-		w.balloonInit = false
-		s.watchMu.Unlock()
-		slog.Warn("balloon resize failed", "box", name, "bytes", target, "err", err)
-		return
-	}
-	s.watchMu.Lock()
-	w.balloon = target
-	s.watchMu.Unlock()
 }
 
 // deflateBalloon drops the balloon to 0 when a VM's agent stops answering,
 // in case it is thrashing under memory pressure.
 func (s *Server) deflateBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) {
+	inited := s.initBalloon(name, b, m, w)
+	s.watchMu.Lock()
+	skip := w.noBalloon || (inited && w.balloon == 0)
+	s.watchMu.Unlock()
+	if !skip {
+		s.resizeBalloon(name, b, m, w, 0)
+	}
+}
+
+func (s *Server) resizeBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch, target uint64) {
 	if !s.sameRun(name, w) {
 		return
 	}
-	s.watchMu.Lock()
-	if w.noBalloon {
-		s.watchMu.Unlock()
-		return
-	}
-	inited, cur := w.balloonInit, w.balloon
-	s.watchMu.Unlock()
-
-	if !inited {
-		if s.initBalloon(name, b, m, w) {
-			s.watchMu.Lock()
-			inited, cur = w.balloonInit, w.balloon
-			s.watchMu.Unlock()
-		} else {
-			s.watchMu.Lock()
-			noBalloon := w.noBalloon
-			s.watchMu.Unlock()
-			if noBalloon {
-				return
-			}
-		}
-	}
-	if (inited && cur == 0) || !s.sameRun(name, w) {
-		return
-	}
-	if err := b.ResizeBalloon(m, 0); err != nil {
-		if errors.Is(err, driver.ErrNoBalloon) {
-			s.watchMu.Lock()
-			w.noBalloon = true
-			s.watchMu.Unlock()
-			return
-		}
+	if err := b.ResizeBalloon(m, target); err != nil {
 		s.watchMu.Lock()
-		w.balloonInit = false
+		if errors.Is(err, driver.ErrNoBalloon) {
+			w.noBalloon = true
+		} else {
+			// The VMM may have applied target before the error/timeout; force
+			// reconciliation on the next poll instead of trusting cached state.
+			w.balloonInit = false
+		}
 		s.watchMu.Unlock()
-		slog.Warn("balloon deflate failed", "box", name, "err", err)
+		if !errors.Is(err, driver.ErrNoBalloon) {
+			slog.Warn("balloon resize failed", "box", name, "bytes", target, "err", err)
+		}
 		return
 	}
 	s.watchMu.Lock()
-	w.balloon = 0
+	w.balloon = target
 	s.watchMu.Unlock()
-}
-
-func balloonHeadroom(maxBytes uint64) uint64 {
-	return min(max(maxBytes/8, balloonMinHead), balloonMaxHead)
 }
 
 // nextBalloon picks the next virtio-balloon target in bytes given the
@@ -288,7 +252,7 @@ func nextBalloon(current, maxBytes, minBytes, memAvail uint64) (uint64, bool) {
 		return 0, current != 0
 	}
 	maxBalloon := (maxBytes - minBytes) &^ (balloonAlign - 1)
-	headroom := balloonHeadroom(maxBytes)
+	headroom := min(max(maxBytes/8, balloonMinHead), balloonMaxHead)
 
 	if memAvail < headroom/2 {
 		return 0, current != 0
@@ -310,11 +274,7 @@ func nextBalloon(current, maxBytes, minBytes, memAvail uint64) (uint64, bool) {
 	if current == maxBalloon {
 		return current, false
 	}
-	excess := memAvail - headroom
-	if excess <= balloonMinStep {
-		return current, false
-	}
-	step := min(excess/4, balloonMaxInflate) &^ (balloonAlign - 1)
+	step := min((memAvail-headroom)/4, balloonMaxInflate) &^ (balloonAlign - 1)
 	if step < balloonMinStep {
 		return current, false
 	}

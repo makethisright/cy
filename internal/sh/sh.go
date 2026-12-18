@@ -17,6 +17,15 @@ func Run(name string, args ...string) error {
 	return nil
 }
 
+// Output runs a command and returns its trimmed stdout.
+func Output(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // Quote joins args into one string a POSIX shell splits back into args.
 func Quote(args []string) string {
 	q := make([]string, len(args))

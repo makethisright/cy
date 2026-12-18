@@ -17,7 +17,6 @@ package dns
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"maps"
 	"net"
@@ -212,16 +211,11 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 		return reply(h, nil, dnsmessage.RCodeFormatError, nil)
 	}
 	z := s.load()
-	var client *Client
-	for i := range z.Clients {
-		if z.Clients[i].From.Contains(from.Unmap()) {
-			client = &z.Clients[i]
-			break
-		}
-	}
-	if client == nil {
+	i := slices.IndexFunc(z.Clients, func(cl Client) bool { return cl.From.Contains(from.Unmap()) })
+	if i < 0 {
 		return reply(h, &q, dnsmessage.RCodeRefused, nil)
 	}
+	client := &z.Clients[i]
 
 	name := strings.ToLower(q.Name.String())
 	if name == zone || strings.HasSuffix(name, "."+zone) {
@@ -283,7 +277,20 @@ func reply(h dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, 
 // Either may be nil.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 	slots := make(chan struct{}, inFlight)
+	tryRun := func(fn func()) bool {
+		select {
+		case slots <- struct{}{}:
+			go func() {
+				defer func() { <-slots }()
+				fn()
+			}()
+			return true
+		default:
+			return false
+		}
+	}
 	if pc != nil {
+		defer pc.Close()
 		go func() {
 			buf := make([]byte, 65535)
 			for {
@@ -295,49 +302,32 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 				if !ok {
 					continue
 				}
-				select {
-				case slots <- struct{}{}:
-				default:
-					continue
-				}
 				query := append([]byte(nil), buf[:n]...)
-				go func() {
-					defer func() { <-slots }()
+				tryRun(func() {
 					ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 					defer cancel()
 					if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
 						pc.WriteTo(ans, from)
 					}
-				}()
+				})
 			}
 		}()
 	}
 	if l != nil {
+		defer l.Close()
 		go func() {
 			for {
 				c, err := l.Accept()
 				if err != nil {
 					return
 				}
-				select {
-				case slots <- struct{}{}:
-					go func() {
-						defer func() { <-slots }()
-						s.serveTCP(ctx, c)
-					}()
-				default:
+				if !tryRun(func() { s.serveTCP(ctx, c) }) {
 					c.Close()
 				}
 			}
 		}()
 	}
 	<-ctx.Done()
-	if pc != nil {
-		pc.Close()
-	}
-	if l != nil {
-		l.Close()
-	}
 }
 
 // serveTCP answers length-prefixed queries on c until it goes quiet.
@@ -349,19 +339,12 @@ func (s *Server) serveTCP(ctx context.Context, c net.Conn) {
 	}
 	for {
 		c.SetDeadline(time.Now().Add(10 * time.Second))
-		var size [2]byte
-		if _, err := io.ReadFull(c, size[:]); err != nil {
-			return
-		}
-		query := make([]byte, int(size[0])<<8|int(size[1]))
-		if _, err := io.ReadFull(c, query); err != nil {
+		query, err := readTCP(c)
+		if err != nil {
 			return
 		}
 		ans := s.Answer(ctx, src.AddrPort().Addr(), query)
-		if ans == nil {
-			return
-		}
-		if _, err := c.Write(append([]byte{byte(len(ans) >> 8), byte(len(ans))}, ans...)); err != nil {
+		if ans == nil || writeTCP(c, ans) != nil {
 			return
 		}
 	}

@@ -62,7 +62,7 @@ func Load(certFile, keyFile string) (*CA, error) {
 	if !ok {
 		return nil, fmt.Errorf("local CA: %s: unsupported key type", keyFile)
 	}
-	return &CA{cert: cert, chain: kp.Certificate, signer: signer}, nil
+	return &CA{cert: cert, chain: kp.Certificate, signer: signer, leaves: map[string]*tls.Certificate{}}, nil
 }
 
 // LoadOrCreate loads dir/ca.crt and dir/ca.key, first generating them if
@@ -149,9 +149,6 @@ func (ca *CA) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, erro
 	c, err := ca.issue(host)
 	if err != nil {
 		return nil, fmt.Errorf("local CA: %s: %w", host, err)
-	}
-	if ca.leaves == nil {
-		ca.leaves = map[string]*tls.Certificate{}
 	}
 	ca.leaves[host] = c
 	return c, nil

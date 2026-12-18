@@ -9,7 +9,10 @@ import (
 // Files and streams come back as they went in: a stream longer than a
 // chunk in one piece, an empty one, and one right after another.
 func TestRoundTrip(t *testing.T) {
-	long := bytes.Repeat([]byte("0123456789abcdef"), ChunkSize/16*2+1)
+	old := chunkSize
+	chunkSize = 1024
+	t.Cleanup(func() { chunkSize = old })
+	long := bytes.Repeat([]byte("0123456789abcdef"), chunkSize/16*2+1)
 	var buf bytes.Buffer
 	w, err := NewWriter(&buf, Manifest{Name: "a.t", Snapshot: "cyac-export-1"})
 	if err != nil {
@@ -70,7 +73,7 @@ func TestNotAnExport(t *testing.T) {
 func TestReadFileTooLong(t *testing.T) {
 	var buf bytes.Buffer
 	w, _ := NewWriter(&buf, Manifest{Name: "a", Snapshot: "s"})
-	w.Stream("box.cybox", bytes.NewReader(make([]byte, MaxFile+1)))
+	w.Stream("box.cybox", bytes.NewReader(make([]byte, maxFile+1)))
 	w.Close()
 	r, err := NewReader(&buf)
 	if err != nil {

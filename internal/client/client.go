@@ -20,24 +20,21 @@ import (
 	"github.com/makethisright/cy/internal/api"
 )
 
-type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+var baseURL = &url.URL{Scheme: "http", Host: "cyac", Path: "/"}
 
 type Client struct {
-	Socket string
-	base   *url.URL
-	dial   dialFunc
+	socket string
 	http   *http.Client
 }
 
 func New(socket string) *Client {
-	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}
 	return &Client{
-		Socket: socket,
-		base:   &url.URL{Scheme: "http", Host: "cyac", Path: "/"},
-		dial:   dial,
-		http:   &http.Client{Transport: &http.Transport{DialContext: dial}},
+		socket: socket,
+		http: &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+		}},
 	}
 }
 
@@ -46,9 +43,7 @@ func New(socket string) *Client {
 func (c *Client) WithTimeout(d time.Duration) *Client {
 	h := *c.http
 	h.Timeout = d
-	cc := *c
-	cc.http = &h
-	return &cc
+	return &Client{socket: c.socket, http: &h}
 }
 
 // url resolves ref, an escaped path with an optional query, against the
@@ -61,40 +56,31 @@ func (c *Client) url(ref string) (*url.URL, error) {
 	if r.Scheme != "" || r.Host != "" || r.User != nil {
 		return nil, fmt.Errorf("client: %q is not a path", ref)
 	}
-	u := c.base.JoinPath(r.EscapedPath())
+	u := baseURL.JoinPath(r.EscapedPath())
 	u.RawQuery = r.RawQuery
 	return u, nil
 }
 
 // Do sends in (if non-nil) as JSON and decodes the reply into out (if non-nil).
 func (c *Client) Do(method, path string, in, out any) error {
-	req, err := c.request(method, path, in)
+	body, err := jsonBody(in)
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
+	r, err := c.Stream(method, path, body)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return apiError(resp)
-	}
+	defer r.Close()
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(r).Decode(out)
 }
 
-// Stream sends body (if non-nil) as it is and returns the reply's body,
-// for requests whose bodies aren't JSON, such as export files. The
-// caller closes it.
+// Stream sends body (if non-nil) as it is and returns the reply's body.
 func (c *Client) Stream(method, path string, body io.Reader) (io.ReadCloser, error) {
-	u, err := c.url(path)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequest(method, u.String(), body)
+	req, err := c.newRequest(method, path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -130,13 +116,10 @@ func (c *Client) Exec(name string, args []string, root bool) error {
 	return err
 }
 
-// DetachKey ends a console session: Ctrl-], as in telnet. So does ~. at
-// the start of a line, as in ssh, for keyboards where Ctrl-] is awkward.
-// Ctrl-C and Ctrl-D go to the box.
-const DetachKey = 0x1d
+// detachKey is Ctrl-], as in telnet. ~. at line start also detaches.
+const detachKey = 0x1d
 
-// Console attaches the local terminal to the box's console until the user
-// detaches.
+// Console attaches the local terminal to the box's console until detach.
 func (c *Client) Console(name string) error {
 	conn, br, err := c.upgrade("/v1/boxes/"+url.PathEscape(name)+"/console", api.ConsoleUpgrade, nil)
 	if err != nil {
@@ -171,18 +154,15 @@ func (c *Client) Console(name string) error {
 	}
 }
 
-// escaper finds the detach sequences in console input.
 type escaper struct {
-	lineStart bool // the last byte ended a line
-	tilde     bool // holding a ~ typed at the start of a line
+	lineStart bool // last byte ended a line
+	tilde     bool // holding ~ typed at line start
 }
 
-// filter returns the bytes to send and whether the user asked to detach.
-// After a held ~, . detaches, ~ sends one ~, and anything else sends both.
 func (e *escaper) filter(in []byte) (out []byte, detach bool) {
 	for _, b := range in {
 		switch {
-		case b == DetachKey:
+		case b == detachKey:
 			return out, true
 		case e.tilde:
 			e.tilde = false
@@ -202,8 +182,6 @@ func (e *escaper) filter(in []byte) (out []byte, detach bool) {
 	return out, false
 }
 
-// rawTerminal puts stdin in raw mode if it is a terminal and returns the
-// function that restores it.
 func rawTerminal() func() {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
@@ -216,53 +194,62 @@ func rawTerminal() func() {
 	return func() { term.Restore(fd, old) }
 }
 
-// upgrade POSTs body (if non-nil) to path asking to switch to token, and
+// upgrade POSTs in (if non-nil) to path asking to switch to token, and
 // returns the raw connection once the daemon answers 101.
-func (c *Client) upgrade(path, token string, body any) (net.Conn, *bufio.Reader, error) {
-	req, err := c.request("POST", path, body)
+func (c *Client) upgrade(path, token string, in any) (net.Conn, *bufio.Reader, error) {
+	body, err := jsonBody(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := c.newRequest("POST", path, body)
 	if err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", token)
 
-	conn, err := c.dial(req.Context(), "tcp", req.URL.Host)
+	conn, err := net.Dial("unix", c.socket)
 	if err != nil {
+		return nil, nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			conn.Close()
+		}
+	}()
+	if err := req.Write(conn); err != nil {
 		return nil, nil, err
 	}
 	br := bufio.NewReader(conn)
-	resp, err := func() (*http.Response, error) {
-		if err := req.Write(conn); err != nil {
-			return nil, err
-		}
-		return http.ReadResponse(br, req)
-	}()
+	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		conn.Close()
 		return nil, nil, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		defer conn.Close()
 		return nil, nil, apiError(resp)
 	}
+	ok = true
 	return conn, br, nil
 }
 
-// request is a request to the daemon with body (if non-nil) as JSON.
-func (c *Client) request(method, path string, body any) (*http.Request, error) {
+func (c *Client) newRequest(method, path string, body io.Reader) (*http.Request, error) {
 	u, err := c.url(path)
 	if err != nil {
 		return nil, err
 	}
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		r = bytes.NewReader(b)
+	return http.NewRequest(method, u.String(), body)
+}
+
+func jsonBody(v any) (io.Reader, error) {
+	if v == nil {
+		return nil, nil
 	}
-	return http.NewRequest(method, u.String(), r)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.NewReader(b), nil
 }
 
 // apiError is the error a failed response carries, or its status.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/url"
@@ -19,9 +20,21 @@ import (
 	"github.com/makethisright/cy/internal/proxy"
 )
 
-// apiClient talks to the daemon on $CYAC_SOCKET.
-func apiClient() *client.Client {
-	return client.New(env("CYAC_SOCKET", api.DefaultSocket))
+func apiClient() *client.Client { return client.New(env("CYAC_SOCKET", api.DefaultSocket)) }
+
+func boxPath(arg, suffix string) string {
+	return "/v1/boxes/" + url.PathEscape(boxName(arg)) + suffix
+}
+
+func boxAction(use, short string, fn func(arg string) error) *cobra.Command {
+	return &cobra.Command{
+		Use:               use + " <box>",
+		GroupID:           "box",
+		Short:             short,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeBox,
+		RunE:              func(_ *cobra.Command, args []string) error { return fn(args[0]) },
+	}
 }
 
 // boxCmds are the commands on boxes, and on their exposed ports.
@@ -37,59 +50,47 @@ func boxCmds() []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return listBoxes(apiClient(), q, lsIn.all)
+			return listBoxes(q, lsIn.all)
 		},
 	}
 	lsIn.flags(ls)
 
-	start := &cobra.Command{
-		Use:               "start <box>",
+	start := boxAction("start", "Start a box (systemctl start cybox@<box>)", func(a string) error {
+		return apiClient().Do("POST", boxPath(a, "/start"), nil, nil)
+	})
+	stop := boxAction("stop", "Stop a box", func(a string) error {
+		return apiClient().Do("POST", boxPath(a, "/stop"), nil, nil)
+	})
+	console := boxAction("console", "Attach to a box's console; Ctrl-] or Enter ~ . detaches", func(a string) error {
+		return apiClient().Console(boxName(a))
+	})
+
+	var execRoot bool
+	execCmd := &cobra.Command{
+		Use:               "exec <box> [<cmd>...]",
+		Aliases:           []string{"shell"},
 		GroupID:           "box",
-		Short:             "Start a box (systemctl start cybox@<box>)",
-		Args:              cobra.ExactArgs(1),
+		Short:             "Run a command in a box, with this terminal attached",
+		Long:              "Runs <cmd> in the box (default: bash -l), as the image's login user or, with --root, as root.",
+		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
-			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/start", nil, nil)
+			command := args[1:]
+			if len(command) == 0 {
+				command = []string{"/bin/bash", "-l"}
+			}
+			return apiClient().Exec(boxName(args[0]), command, execRoot)
 		},
 	}
-
-	stop := &cobra.Command{
-		Use:               "stop <box>",
-		GroupID:           "box",
-		Short:             "Stop a box",
-		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: completeBox,
-		RunE: func(_ *cobra.Command, args []string) error {
-			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/stop", nil, nil)
-		},
-	}
-
-	// shell is exec's old name, kept working but out of the help.
-	exec, shell := execCmd("exec"), execCmd("shell")
-	shell.Hidden = true
-
-	console := &cobra.Command{
-		Use:               "console <box>",
-		GroupID:           "box",
-		Short:             "Attach to a box's console; Ctrl-] or Enter ~ . detaches",
-		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: completeBox,
-		RunE:              func(_ *cobra.Command, args []string) error { return apiClient().Console(boxName(args[0])) },
-	}
+	execCmd.Flags().SetInterspersed(false)
+	execCmd.Flags().BoolVar(&execRoot, "root", false, "run as root instead of the image's login user")
 
 	var force bool
-	reseed := &cobra.Command{
-		Use:     "reseed <box>",
-		GroupID: "box",
-		Short:   "Seed a box's disk again from its Image=",
-		Long: `Seeds the box's disk again from its Image= if that now resolves to another
-image (a tag that moved), or always with --force; restarts it if it runs.`,
-		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: completeBox,
-		RunE: func(_ *cobra.Command, args []string) error {
-			return apiClient().Do("POST", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/reseed", api.Reseed{Force: force}, nil)
-		},
-	}
+	reseed := boxAction("reseed", "Seed a box's disk again from its Image=", func(a string) error {
+		return apiClient().Do("POST", boxPath(a, "/reseed"), api.Reseed{Force: force}, nil)
+	})
+	reseed.Long = `Seeds the box's disk again from its Image= if that now resolves to another
+image (a tag that moved), or always with --force; restarts it if it runs.`
 	reseed.Flags().BoolVar(&force, "force", false, "reseed even if the image is the same")
 
 	var public bool
@@ -119,9 +120,8 @@ to serve locally as well).`,
 				}
 				ports[name] = port
 			}
-			req := api.Expose{Ports: ports, Public: public, Edges: exposeEdges}
 			var e api.Exposed
-			if err := apiClient().Do("PUT", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route", req, &e); err != nil {
+			if err := apiClient().Do("PUT", boxPath(args[0], "/route"), api.Expose{Ports: ports, Public: public, Edges: exposeEdges}, &e); err != nil {
 				return err
 			}
 			printExposed(e)
@@ -140,11 +140,8 @@ to serve locally as well).`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			q := url.Values{"port": args[1:]}
-			for _, e := range unexposeEdges {
-				q.Add("edge", e)
-			}
-			return apiClient().Do("DELETE", "/v1/boxes/"+url.PathEscape(boxName(args[0]))+"/route?"+q.Encode(), nil, nil)
+			q := url.Values{"port": args[1:], "edge": unexposeEdges}
+			return apiClient().Do("DELETE", boxPath(args[0], "/route?")+q.Encode(), nil, nil)
 		},
 	}
 	unexpose.Flags().StringSliceVar(&unexposeEdges, "edge", nil, "remove only from this named edge (repeatable)")
@@ -159,13 +156,13 @@ to serve locally as well).`,
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) > 0 {
-				return listRoutes(apiClient(), "", boxName(args[0]))
+				return listRoutes("", boxName(args[0]))
 			}
 			q, err := routesIn.query()
 			if err != nil {
 				return err
 			}
-			return listRoutes(apiClient(), q, "")
+			return listRoutes(q, "")
 		},
 	}
 	routesIn.flags(routes)
@@ -199,33 +196,9 @@ reseed. A workload that names a pruned image again unpacks it again.`,
 		},
 	}
 
-	return []*cobra.Command{ls, start, stop, exec, shell, console, reseed, prune, expose, unexpose, routes}
+	return []*cobra.Command{ls, start, stop, execCmd, console, reseed, prune, expose, unexpose, routes}
 }
 
-func execCmd(name string) *cobra.Command {
-	var root bool
-	cmd := &cobra.Command{
-		Use:               name + " <box> [<cmd>...]",
-		GroupID:           "box",
-		Short:             "Run a command in a box, with this terminal attached",
-		Long:              "Runs <cmd> in the box (default: bash -l), as the image's login user or, with --root, as root.",
-		Args:              cobra.MinimumNArgs(1),
-		ValidArgsFunction: completeBox,
-		RunE: func(_ *cobra.Command, args []string) error {
-			command := args[1:]
-			if len(command) == 0 {
-				command = []string{"/bin/bash", "-l"}
-			}
-			return apiClient().Exec(boxName(args[0]), command, root)
-		},
-	}
-	// Flags go before the box; the command's own are passed through as is.
-	cmd.Flags().SetInterspersed(false)
-	cmd.Flags().BoolVar(&root, "root", false, "run as root instead of the image's login user")
-	return cmd
-}
-
-// percent is n of size in percent, or "-" for nothing of nothing.
 func percent(n, size uint64) string {
 	if size == 0 {
 		return "-"
@@ -233,11 +206,9 @@ func percent(n, size uint64) string {
 	return fmt.Sprintf("%d%%", n*100/size)
 }
 
-// listRoutes prints one line per exposed host of box, or if box is "",
-// of every box the query q to /v1/boxes picks.
-func listRoutes(c *client.Client, q, box string) error {
+func listRoutes(q, box string) error {
 	var boxes []api.Box
-	if err := c.Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
+	if err := apiClient().Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
 		return err
 	}
 	if box != "" && !slices.ContainsFunc(boxes, func(b api.Box) bool { return b.Name == box }) {
@@ -250,30 +221,20 @@ func listRoutes(c *client.Client, q, box string) error {
 			continue
 		}
 		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
-			pname := b.Route.PortNames[h]
-			if pname == "" {
-				// Fallback for older daemons: <pname>.<box>.<root domain>.
-				pname, _, _ = strings.Cut(h, ".")
-			}
 			access := "token"
 			if slices.Contains(b.Route.Public, h) {
 				access = "public"
 			}
-			ep := b.Route.Endpoints[h]
-			if ep == "" {
-				ep = proxy.LocalEdge
-			}
-			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\t%s\n", shortName(b.Name), pname, h, b.Route.Hosts[h], access, ep)
+			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\t%s\n",
+				shortName(b.Name), b.Route.PortNames[h], h, b.Route.Hosts[h], access, cmp.Or(b.Route.Endpoints[h], proxy.LocalEdge))
 		}
 	}
 	return w.Flush()
 }
 
-// listBoxes prints the boxes the query q to /v1/boxes picks, with their
-// tenants if they can be of more than one.
-func listBoxes(c *client.Client, q string, withTenant bool) error {
+func listBoxes(q string, withTenant bool) error {
 	var boxes []api.Box
-	if err := c.Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
+	if err := apiClient().Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)

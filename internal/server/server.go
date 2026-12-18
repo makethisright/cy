@@ -56,8 +56,7 @@ type Server struct {
 	mu       sync.Mutex // serializes route changes
 	importMu sync.Mutex // serializes imports
 
-	syncMu   sync.Mutex        // serializes SyncBoxFiles
-	fileErrs map[string]string // its last error by box:path, under stateMu
+	syncMu sync.Mutex // serializes SyncBoxFiles
 
 	stateMu sync.Mutex
 	states  map[string]api.State // by kind/name, as supervisors report them
@@ -68,35 +67,35 @@ type Server struct {
 	// name and path; a box that starts or stops loses its entry.
 	files map[string]map[string]boxFileWrite
 
-	endpointMu sync.Mutex
-	endpoints  *EndpointRegistry
+	endpointMu sync.RWMutex
+	remotes    map[string]endpoint
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/boxes", s.list)
-	mux.HandleFunc("POST /v1/boxes/{name}/start", s.unit("start"))
-	mux.HandleFunc("POST /v1/boxes/{name}/stop", s.unit("stop"))
-	mux.HandleFunc("PUT /v1/boxes/{name}/route", s.expose)
-	mux.HandleFunc("DELETE /v1/boxes/{name}/route", s.unexpose)
+	mux.HandleFunc("GET /v1/boxes", jsonHandler(s.list))
+	mux.HandleFunc("POST /v1/boxes/{name}/start", jsonHandler(s.unit("start")))
+	mux.HandleFunc("POST /v1/boxes/{name}/stop", jsonHandler(s.unit("stop")))
+	mux.HandleFunc("PUT /v1/boxes/{name}/route", jsonHandler(s.expose))
+	mux.HandleFunc("DELETE /v1/boxes/{name}/route", jsonHandler(s.unexpose))
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
-	mux.HandleFunc("POST /v1/boxes/{name}/reseed", s.reseed)
+	mux.HandleFunc("POST /v1/boxes/{name}/reseed", jsonHandler(s.reseed))
 	mux.HandleFunc("GET /v1/boxes/{name}/export", s.export)
-	mux.HandleFunc("POST /v1/boxes/import", s.importBox)
-	mux.HandleFunc("GET /v1/boxes/{name}/credentials", s.credentialSlots)
-	mux.HandleFunc("PUT /v1/state/{kind}/{name}", s.report)
-	mux.HandleFunc("POST /v1/images/prune", s.prune)
-	mux.HandleFunc("GET /v1/credentials", s.listCredentials)
+	mux.HandleFunc("POST /v1/boxes/import", jsonHandler(s.importBox))
+	mux.HandleFunc("GET /v1/boxes/{name}/credentials", jsonHandler(s.credentialSlots))
+	mux.HandleFunc("PUT /v1/state/{kind}/{name}", jsonHandler(s.report))
+	mux.HandleFunc("POST /v1/images/prune", jsonHandler(s.prune))
+	mux.HandleFunc("GET /v1/credentials", jsonHandler(s.listCredentials))
 	mux.HandleFunc("PUT /v1/credentials/{name}", s.setCredential)
-	mux.HandleFunc("DELETE /v1/credentials/{name}", s.removeCredential)
-	mux.HandleFunc("GET /v1/tokens", s.listTokens)
-	mux.HandleFunc("POST /v1/tokens", s.createToken)
-	mux.HandleFunc("POST /v1/tokens/{id}/expire", s.expireToken)
-	mux.HandleFunc("DELETE /v1/tokens/{id}", s.deleteToken)
-	mux.HandleFunc("GET /v1/endpoints", s.listEndpoints)
-	mux.HandleFunc("PUT /v1/endpoints/{name}", s.attachEndpoint)
-	mux.HandleFunc("DELETE /v1/endpoints/{name}", s.detachEndpoint)
+	mux.HandleFunc("DELETE /v1/credentials/{name}", jsonHandler(s.removeCredential))
+	mux.HandleFunc("GET /v1/tokens", jsonHandler(s.listTokens))
+	mux.HandleFunc("POST /v1/tokens", jsonHandler(s.createToken))
+	mux.HandleFunc("POST /v1/tokens/{id}/expire", jsonHandler(s.expireToken))
+	mux.HandleFunc("DELETE /v1/tokens/{id}", jsonHandler(s.deleteToken))
+	mux.HandleFunc("GET /v1/endpoints", jsonHandler(func(*http.Request) (any, error) { return s.endpointStatuses(), nil }))
+	mux.HandleFunc("PUT /v1/endpoints/{name}", jsonHandler(s.attachEndpoint))
+	mux.HandleFunc("DELETE /v1/endpoints/{name}", jsonHandler(s.detachEndpoint))
 	return logRequests(mux)
 }
 
@@ -129,13 +128,51 @@ func logRequests(h http.Handler) http.Handler {
 	})
 }
 
+type httpError struct {
+	code int
+	err  error
+}
+
+func (e httpError) Error() string { return e.err.Error() }
+
 func reply(w http.ResponseWriter, v any, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
+		code := http.StatusBadRequest
+		var he httpError
+		if errors.As(err, &he) {
+			code = he.code
+		}
+		w.WriteHeader(code)
 		v = api.Error{Error: err.Error()}
+	} else if v == nil {
+		v = struct{}{}
 	}
 	json.NewEncoder(w).Encode(v)
+}
+
+func jsonHandler(fn func(*http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, err := fn(r)
+		reply(w, v, err)
+	}
+}
+
+func decodeJSON[T any](r io.Reader) (T, error) {
+	var v T
+	return v, json.NewDecoder(r).Decode(&v)
+}
+
+func (s *Server) routesChanged() error {
+	if s.RoutesChanged != nil {
+		return s.RoutesChanged()
+	}
+	return nil
+}
+
+func (s *Server) notifyRoutes() error {
+	go s.SyncBoxFiles()
+	return s.routesChanged()
 }
 
 // box returns the box the conf defines as name.
@@ -155,22 +192,20 @@ func (s *Server) box(name string) (*conf.Box, error) {
 	return nil, fmt.Errorf("no box %q (no %s)", name, conf.Path(s.Conf, conf.KindBox, name))
 }
 
-func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+func (s *Server) list(r *http.Request) (any, error) {
 	c, _, err := conf.Load(s.Conf)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	if err := lease.Read(s.Leases, c); err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	routes, err := proxy.LoadRoutes(s.Routes)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	tenant := r.URL.Query().Get("tenant") // "": every tenant's
+	eps := s.activeEndpoints()
 	out := []api.Box{}
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		if tenant != "" && conf.TenantOf(name) != tenant {
@@ -183,59 +218,44 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 			v.IP = b.Address.String()
 		}
 		if rt, ok := routes[name]; ok {
-			ar := &api.Route{Hosts: map[string]int{}, Ports: maps.Clone(rt.Ports)}
-			for _, ep := range s.Endpoints().Active() {
-				for _, n := range slices.Sorted(maps.Keys(rt.Ports)) {
-					if !rt.OnEdge(n, ep.Name()) {
-						continue
-					}
-					h, ok := ep.HostFor(name, n)
-					if !ok {
-						continue
-					}
+			ar := &api.Route{Hosts: map[string]int{}, Ports: maps.Clone(rt.Ports), PortNames: map[string]string{}}
+			for _, ep := range eps {
+				forRouteHosts(ep, name, rt, func(n, h string) {
 					ar.Hosts[h] = rt.Ports[n]
+					ar.PortNames[h] = n
 					if rt.Public[n] {
 						ar.Public = append(ar.Public, h)
 					}
-					if ep.Name() != proxy.LocalEdge {
+					if ep.Name != proxy.LocalEdge {
 						if ar.Endpoints == nil {
 							ar.Endpoints = map[string]string{}
 						}
-						ar.Endpoints[h] = ep.Name()
+						ar.Endpoints[h] = ep.Name
 					}
-					if ar.PortNames == nil {
-						ar.PortNames = map[string]string{}
-					}
-					ar.PortNames[h] = n
-				}
+				})
 			}
 			v.Route = ar
 		}
 		out = append(out, v)
 	}
-	reply(w, out, nil)
+	return out, nil
 }
 
 // report takes a supervisor's word for what its workload is doing.
-func (s *Server) report(w http.ResponseWriter, r *http.Request) {
+func (s *Server) report(r *http.Request) (any, error) {
 	if uid, ok := r.Context().Value(peerUID{}).(uint32); !ok || uid != 0 {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(api.Error{Error: "only root's supervisors report states"})
-		return
+		return nil, httpError{http.StatusForbidden, errors.New("only root's supervisors report states")}
 	}
-	var st api.State
-	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
-		reply(w, nil, err)
-		return
+	st, err := decodeJSON[api.State](r.Body)
+	if err != nil {
+		return nil, err
 	}
 	kind, name := r.PathValue("kind"), r.PathValue("name")
 	if kind != conf.KindBox && kind != conf.KindService || !conf.ValidFullName(name) {
-		reply(w, nil, fmt.Errorf("no workload %s %s", kind, name))
-		return
+		return nil, fmt.Errorf("no workload %s %s", kind, name)
 	}
 	s.setState(kind, name, st, true)
-	reply(w, struct{}{}, nil)
+	return nil, nil
 }
 
 // Recovered takes a state the daemon asked a supervisor for when it
@@ -309,67 +329,70 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 }
 
 // unit starts or stops the box's unit; systemd does the rest.
-func (s *Server) unit(verb string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+func (s *Server) unit(verb string) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
 		name := r.PathValue("name")
 		if _, err := s.box(name); err != nil {
-			reply(w, nil, err)
-			return
+			return nil, err
 		}
-		reply(w, struct{}{}, sh.Run("systemctl", verb, units.Name(conf.KindBox, name)))
+		return nil, systemctl(verb, units.Name(conf.KindBox, name))
 	}
 }
 
 // reseed asks for the box's disk to be seeded again on its next start,
 // and restarts it if it runs, so that is now.
-func (s *Server) reseed(w http.ResponseWriter, r *http.Request) {
-	var req api.Reseed
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
+func (s *Server) reseed(r *http.Request) (any, error) {
+	req, err := decodeJSON[api.Reseed](r.Body)
+	if err != nil {
+		return nil, err
 	}
 	name := r.PathValue("name")
 	if _, err := s.box(name); err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
 	if err := s.Run.MarkReseed(name, req.Force); err != nil {
-		reply(w, nil, err)
-		return
+		return nil, err
 	}
-	reply(w, struct{}{}, sh.Run("systemctl", "try-restart", units.Name(conf.KindBox, name)))
+	return nil, systemctl("try-restart", units.Name(conf.KindBox, name))
 }
 
-func (s *Server) prune(w http.ResponseWriter, r *http.Request) {
-	var req api.Prune
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
+func (s *Server) prune(r *http.Request) (any, error) {
+	req, err := decodeJSON[api.Prune](r.Body)
+	if err != nil {
+		return nil, err
 	}
 	ids, err := s.Run.PruneImages(req.Before)
 	for _, id := range ids {
 		slog.Info("pruned image", "id", id)
 	}
-	reply(w, api.Pruned{Images: ids}, err)
+	return api.Pruned{Images: ids}, err
 }
 
-func (s *Server) expose(w http.ResponseWriter, r *http.Request) {
-	var req api.Expose
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		reply(w, nil, err)
-		return
+func (s *Server) expose(r *http.Request) (any, error) {
+	req, err := decodeJSON[api.Expose](r.Body)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := r.PathValue("name")
 	route, err := s.addRoute(name, req)
-	reply(w, s.exposed(name, route), err)
+	if err != nil {
+		return nil, err
+	}
+	return s.exposed(name, route), nil
+}
+
+func setPortEdges(edges map[string][]string, port string, list []string) {
+	if norm := token.NormalizeEdges(list); len(norm) > 0 {
+		edges[port] = norm
+	} else {
+		delete(edges, port)
+	}
 }
 
 // addRoute adds req's ports to the box's route, or changes them, and
-// leaves the route's other ports as they were. The ports req names are
-// public if req.Public says so, private if not. The image's default
-// ports join the route if it doesn't have them yet.
+// leaves the route's other ports as they were.
 func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
@@ -378,7 +401,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		return nil, errors.New("--public needs the ports to make public, as <name>=<port>")
 	}
 	for _, e := range req.Edges {
-		if !validEdge(e) {
+		if !conf.ValidName(e) {
 			return nil, fmt.Errorf("invalid edge name %q", e)
 		}
 	}
@@ -414,31 +437,18 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			edges[n] = slices.Clone(es)
 		}
 	}
-	if len(req.Edges) > 0 {
-		targetPorts := req.Ports
-		if len(targetPorts) == 0 {
-			targetPorts = ports
+	switch {
+	case len(req.Edges) > 0 || len(req.Ports) > 0:
+		targets := req.Ports
+		if len(targets) == 0 {
+			targets = ports
 		}
-		norm := token.NormalizeEdges(req.Edges)
-		for n := range targetPorts {
-			if len(norm) > 0 {
-				edges[n] = slices.Clone(norm)
-			} else {
-				delete(edges, n)
-			}
+		for n := range targets {
+			setPortEdges(edges, n, req.Edges)
 		}
-	} else if len(req.Ports) > 0 {
-		for n := range req.Ports {
-			delete(edges, n)
-		}
-	} else {
+	default:
 		for n := range ports {
-			next := append(slices.Clone(old.PortEdges(n)), proxy.LocalEdge)
-			if norm := token.NormalizeEdges(next); len(norm) > 0 {
-				edges[n] = norm
-			} else {
-				delete(edges, n)
-			}
+			setPortEdges(edges, n, append(slices.Clone(old.PortEdges(n)), proxy.LocalEdge))
 		}
 	}
 	route := &proxy.Route{Ports: ports, Public: public, Edges: edges}
@@ -446,8 +456,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		return nil, err
 	}
 	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)), "edges", edges)
-	go s.SyncBoxFiles()
-	return route, s.RoutesChanged()
+	return route, s.notifyRoutes()
 }
 
 // checkPorts fails unless box name can expose ports.
@@ -459,10 +468,9 @@ func (s *Server) checkPorts(name string, ports map[string]int) error {
 		if p < 1 || p > 65535 {
 			return fmt.Errorf("%s: need a port between 1 and 65535", n)
 		}
-	}
-	// autocert only serves hosts that pass the same check (no "--" in
-	// positions 3 and 4, no trailing hyphen).
-	for h := range proxy.Hosts(name, s.Domain, proxy.Route{Ports: ports}) {
+		// autocert only serves hosts that pass the same check (no "--" in
+		// positions 3 and 4, no trailing hyphen).
+		h := proxy.Host(n, name, s.Domain)
 		if _, err := idna.Lookup.ToASCII(h); err != nil {
 			return fmt.Errorf("%s can't get a certificate: %w", h, err)
 		}
@@ -473,29 +481,19 @@ func (s *Server) checkPorts(name string, ports map[string]int) error {
 // exposed is what expose answers: every host across active endpoints, with
 // how many live tokens open it, and whether it takes none.
 func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
-	if r == nil {
-		return nil
-	}
 	toks, _ := s.Tokens.List()
 	now := time.Now()
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
-	for _, ep := range s.Endpoints().Active() {
-		for n, port := range r.Ports {
-			if !r.OnEdge(n, ep.Name()) {
-				continue
-			}
-			host, ok := ep.HostFor(name, n)
-			if !ok {
-				continue
-			}
-			h := api.Host{Port: port, Public: r.Public[n], Endpoint: ep.Name()}
+	for _, ep := range s.activeEndpoints() {
+		forRouteHosts(ep, name, *r, func(n, host string) {
+			h := api.Host{Port: r.Ports[n], Public: r.Public[n], Endpoint: ep.Name}
 			for _, t := range toks {
-				if t.Live(now) && t.ForEdge(ep.Name()) && t.Covers(conf.TenantOf(name), name, n) {
+				if t.Live(now) && t.ForEdge(ep.Name) && t.Covers(conf.TenantOf(name), name, n) {
 					h.Tokens++
 				}
 			}
 			e.Hosts[host] = h
-		}
+		})
 	}
 	return e
 }
@@ -504,11 +502,11 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 // their port tokens, or the whole route if none are named. With ?edge=,
 // only those endpoints are removed from the selected ports; a port with
 // no remaining endpoints is removed completely.
-func (s *Server) unexpose(w http.ResponseWriter, r *http.Request) {
+func (s *Server) unexpose(r *http.Request) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name := r.PathValue("name")
-	reply(w, struct{}{}, s.removePorts(name, r.URL.Query()["port"], r.URL.Query()["edge"]))
+	q := r.URL.Query()
+	return nil, s.removePorts(r.PathValue("name"), q["port"], q["edge"])
 }
 
 func (s *Server) removePorts(name string, names, edges []string) error {
@@ -525,46 +523,36 @@ func (s *Server) removePorts(name string, names, edges []string) error {
 			return fmt.Errorf("%s has no port named %q", name, n)
 		}
 	}
-	if len(edges) == 0 {
-		for _, n := range names {
-			delete(route.Ports, n)
-			delete(route.Public, n)
-			delete(route.Edges, n)
-		}
-		if len(names) == 0 {
-			clear(route.Ports)
-			clear(route.Public)
-			clear(route.Edges)
-		}
-	} else {
-		targets := names
-		if len(targets) == 0 {
-			targets = slices.Collect(maps.Keys(route.Ports))
-		}
-		for _, n := range targets {
-			var keep []string
+	targets := names
+	if len(targets) == 0 {
+		targets = slices.Collect(maps.Keys(route.Ports))
+	}
+	for _, n := range targets {
+		var keep []string
+		if len(edges) > 0 {
 			for _, e := range route.PortEdges(n) {
 				if !slices.Contains(edges, e) {
 					keep = append(keep, e)
 				}
 			}
-			if len(keep) == 0 {
-				delete(route.Ports, n)
-				delete(route.Public, n)
-				delete(route.Edges, n)
-			} else if norm := token.NormalizeEdges(keep); len(norm) > 0 {
-				if route.Edges == nil {
-					route.Edges = map[string][]string{}
-				}
-				route.Edges[n] = norm
-			} else {
-				delete(route.Edges, n)
+		}
+		if len(keep) == 0 {
+			delete(route.Ports, n)
+			delete(route.Public, n)
+			delete(route.Edges, n)
+		} else {
+			if route.Edges == nil {
+				route.Edges = map[string][]string{}
 			}
+			setPortEdges(route.Edges, n, keep)
 		}
 	}
+	keep := slices.Collect(maps.Keys(route.Ports))
 	// Tokens first, so a failure leaves the route to try again with.
-	if err := s.dropPortTokens(name, slices.Collect(maps.Keys(route.Ports))); err != nil {
+	if n, err := s.Tokens.DropPorts(name, keep); err != nil {
 		return err
+	} else if n > 0 {
+		slog.Info("deleted port tokens", "box", name, "count", n, "kept_ports", keep)
 	}
 	saved := &route
 	if len(route.Ports) == 0 {
@@ -574,8 +562,7 @@ func (s *Server) removePorts(name string, names, edges []string) error {
 		return err
 	}
 	slog.Info("unexposed", "box", name, "ports", names, "edges", edges, "left", slices.Sorted(maps.Keys(route.Ports)))
-	go s.SyncBoxFiles()
-	return s.RoutesChanged()
+	return s.notifyRoutes()
 }
 
 // command returns a command that runs args inside the running box; start

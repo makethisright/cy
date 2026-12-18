@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -13,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/crane"
@@ -23,90 +23,89 @@ import (
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/sh"
 )
 
 // loginUserLabels name the user `cyac exec` logs in as, in order of
 // precedence. exe.dev's label makes exeuntu land as exedev, as it does there.
-var loginUserLabels = []string{"cyac.nullvoid.space/login-user", "exe.dev/login-user"}
+var (
+	loginUserLabels = []string{"cyac.nullvoid.space/login-user", "exe.dev/login-user"}
+	validUser       = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+)
 
-var validUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+const (
+	exposeLabel     = "cyac.nullvoid.space/expose."
+	credentialLabel = "cyac.nullvoid.space/credential."
+	rootLabel       = "cyac.nullvoid.space/root"
+)
 
-// exposeLabel followed by <name> gives a port `cyac expose` serves by
-// default, as <name>.
-const exposeLabel = "cyac.nullvoid.space/expose."
-
-// credentialLabel followed by <name> asks for credential <name>: the
-// daemon writes the box's or its tenant's credential of that name, where
-// there is one, to /run/cyac/credentials/<name> in the running box (see
-// package credential). The label's value is
-// free text, for people reading the image.
-const credentialLabel = "cyac.nullvoid.space/credential."
-
-// rootLabel set to "keep" marks an image whose disks are never reseeded
-// when a workload moves to another image (see Defaults.KeepRoot).
-const rootLabel = "cyac.nullvoid.space/root"
-
-// credentials reads the credentials an image asks for from its labels,
-// sorted, and what each label says about its credential, where it says
-// anything.
-func credentials(labels map[string]string) (names []string, about map[string]string, err error) {
-	for label, v := range labels {
-		name, ok := strings.CutPrefix(label, credentialLabel)
-		if !ok {
-			continue
-		}
-		if !credential.ValidName(name) {
-			return nil, nil, fmt.Errorf("label %s: %q is not a credential name", label, name)
-		}
-		names = append(names, name)
-		if v != "" {
-			if about == nil {
-				about = map[string]string{}
+func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
+	c := cfg.Config
+	d := Defaults{
+		Init:    append(c.Entrypoint, c.Cmd...),
+		Env:     c.Env,
+		Cwd:     c.WorkingDir,
+		RunAs:   c.User,
+		Volumes: slices.Sorted(maps.Keys(c.Volumes)),
+	}
+	for _, label := range loginUserLabels {
+		if u := c.Labels[label]; u != "" {
+			if !validUser.MatchString(u) {
+				return d, fmt.Errorf("label %s=%q is not a valid user name", label, u)
 			}
-			about[name] = v
+			d.User = u
+			break
 		}
 	}
-	slices.Sort(names)
-	return names, about, nil
-}
-
-// exposes reads the default exposes from an image's labels, by name.
-func exposes(labels map[string]string) (map[string]int, error) {
-	var ports map[string]int
-	for label, v := range labels {
-		name, ok := strings.CutPrefix(label, exposeLabel)
-		if !ok {
-			continue
-		}
-		port, err := strconv.Atoi(v)
-		if err != nil {
-			return nil, fmt.Errorf("label %s=%q is not a port", label, v)
-		}
-		if ports == nil {
-			ports = map[string]int{}
-		}
-		ports[name] = port
+	switch v := c.Labels[rootLabel]; v {
+	case "keep":
+		d.KeepRoot = true
+	case "", "replace":
+	default:
+		return d, fmt.Errorf("label %s=%q: want keep or replace", rootLabel, v)
 	}
-	return ports, nil
+	for label, v := range c.Labels {
+		switch {
+		case strings.HasPrefix(label, exposeLabel):
+			name := strings.TrimPrefix(label, exposeLabel)
+			port, err := strconv.Atoi(v)
+			if err != nil {
+				return d, fmt.Errorf("label %s=%q is not a port", label, v)
+			}
+			if d.Expose == nil {
+				d.Expose = map[string]int{}
+			}
+			d.Expose[name] = port
+		case strings.HasPrefix(label, credentialLabel):
+			name := strings.TrimPrefix(label, credentialLabel)
+			if !credential.ValidName(name) {
+				return d, fmt.Errorf("label %s: %q is not a credential name", label, name)
+			}
+			d.Credentials = append(d.Credentials, name)
+			if v != "" {
+				if d.CredentialAbout == nil {
+					d.CredentialAbout = map[string]string{}
+				}
+				d.CredentialAbout[name] = v
+			}
+		}
+	}
+	slices.Sort(d.Credentials)
+	return d, nil
 }
 
 // Seed gives a box its disk from an OCI image. The image is resolved to
 // its ID and unpacked once per ID (see Images); the box's disk is a clone
 // of that, grown to sizeBytes, and the box takes the image's defaults.
 // A clone can't shrink, so sizeBytes under the image's disk is an error.
-// It runs once per box; afterwards the disk is the box and the image is no longer
-// consulted. progress gets a line per step and, while unpacking, every
-// few seconds.
-func (s Store) Seed(b *Record, sizeBytes int64, progress func(string)) error {
+func (s Store) Seed(b *Record, sizeBytes int64) error {
 	s.op(api.OpSeeding)
-	return s.seed(b, s.volume(b.Name, Root), sizeBytes, progress)
+	return s.seed(b, s.volume(b.Name, Root), sizeBytes)
 }
 
 // seed makes vol, a new disk for b, as Seed describes.
-func (s Store) seed(b *Record, vol string, sizeBytes int64, progress func(string)) error {
+func (s Store) seed(b *Record, vol string, sizeBytes int64) error {
 	ref := cmp.Or(b.Pinned, b.Image)
-	progress("resolving " + ref)
+	log.Printf("resolving %s", ref)
 	img, err := pull(ref)
 	if err != nil {
 		return fmt.Errorf("pull %s: %w", ref, err)
@@ -121,58 +120,35 @@ func (s Store) seed(b *Record, vol string, sizeBytes int64, progress func(string
 		return err
 	}
 	defer unlock()
-	rec, err := s.Images.get(img, id, progress)
+	rec, imageSize, err := s.Images.get(img, id)
 	if err != nil {
 		return err
 	}
 	b.Defaults = rec.Defaults
-
-	imageSize, err := volsize(s.Images.volume(id))
-	if err != nil {
-		return err
-	}
 	if sizeBytes < imageSize {
 		return fmt.Errorf("DiskSize= is smaller than the image needs (%s)", mib(imageSize))
 	}
-	progress("cloning " + s.Images.snapshot(id) + " to " + vol)
-	if err := cloneVolume(s.Images.snapshot(id), vol); err != nil {
+	snap := s.Images.snapshot(id)
+	log.Printf("cloning %s to %s", snap, vol)
+	if err := makeVolume(vol, "clone", "-o", "volmode=dev", snap, vol); err != nil {
 		return err
 	}
-	if err := grow(vol, sizeBytes, func(string) {}); err != nil {
+	if _, err := grow(vol, sizeBytes, func(string) {}); err != nil {
 		return err
 	}
 	return s.Images.used(id, rec)
 }
 
 // unpack writes img's filesystem to vol, a new zvol of the size the tree
-// needs: pull, flatten, unpack into a scratch dir under tmp, drop in a
-// few config files, pick PID 1, and mkfs.ext4 -d it onto the zvol. It
-// returns the image's defaults.
-func unpack(img v1.Image, tmp, vol string, progress func(string)) (Defaults, error) {
-	var d Defaults
+// needs, and returns the image's defaults and disk size.
+func unpack(img v1.Image, tmp, vol string) (Defaults, int64, error) {
 	cfg, err := img.ConfigFile()
 	if err != nil {
-		return d, err
+		return Defaults{}, 0, err
 	}
-	d.Init = append(cfg.Config.Entrypoint, cfg.Config.Cmd...)
-	d.Env, d.Cwd, d.RunAs = cfg.Config.Env, cfg.Config.WorkingDir, cfg.Config.User
-	for _, label := range loginUserLabels {
-		if u := cfg.Config.Labels[label]; u != "" {
-			if !validUser.MatchString(u) {
-				return d, fmt.Errorf("label %s=%q is not a valid user name", label, u)
-			}
-			d.User = u
-			break
-		}
-	}
-	if d.Expose, err = exposes(cfg.Config.Labels); err != nil {
-		return d, err
-	}
-	if d.Credentials, d.CredentialAbout, err = credentials(cfg.Config.Labels); err != nil {
-		return d, err
-	}
-	if d.Volumes, d.KeepRoot, err = imageVolumes(cfg); err != nil {
-		return d, err
+	d, err := parseDefaults(cfg)
+	if err != nil {
+		return d, 0, err
 	}
 	if layers, err := img.Layers(); err == nil {
 		var compressed int64
@@ -180,12 +156,12 @@ func unpack(img v1.Image, tmp, vol string, progress func(string)) (Defaults, err
 			n, _ := l.Size()
 			compressed += n
 		}
-		progress(fmt.Sprintf("downloading and unpacking %d layers (%s compressed)", len(layers), mib(compressed)))
+		log.Printf("downloading and unpacking %d layers (%s compressed)", len(layers), mib(compressed))
 	}
 
 	scratch, err := os.MkdirTemp(tmp, filepath.Base(vol)+".seed-")
 	if err != nil {
-		return d, err
+		return d, 0, err
 	}
 	defer os.RemoveAll(scratch)
 
@@ -193,52 +169,28 @@ func unpack(img v1.Image, tmp, vol string, progress func(string)) (Defaults, err
 	// GNU tar defers symlink creation, so entries can't write outside scratch.
 	layers := mutate.Extract(img)
 	defer layers.Close()
-	counted := &counter{r: layers}
-	done := make(chan struct{})
-	go func() {
-		tick := time.NewTicker(5 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-tick.C:
-				progress("unpacked " + mib(counted.n.Load()))
-			case <-done:
-				return
-			}
-		}
-	}()
+	pr := &progressReader{r: layers, last: time.Now()}
 	untar := exec.Command("tar", "-x", "-p", "--numeric-owner", "--xattrs", "--xattrs-include=*", "-C", scratch)
-	untar.Stdin = counted
-	out, err := untar.CombinedOutput()
-	close(done)
-	if err != nil {
-		return d, fmt.Errorf("unpack image: %v: %s", err, out)
+	untar.Stdin = pr
+	if out, err := untar.CombinedOutput(); err != nil {
+		return d, 0, fmt.Errorf("unpack image: %v: %s", err, out)
 	}
-	progress("unpacked " + mib(counted.n.Load()))
+	log.Printf("unpacked %s", mib(pr.n))
 
 	if err := prepare(scratch, &d); err != nil {
-		return d, err
+		return d, 0, err
 	}
 	size, err := treeSize(scratch)
 	if err != nil {
-		return d, err
+		return d, 0, err
 	}
-
-	progress("writing a " + mib(size) + " ext4 disk to " + vol)
-	if err := createVolume(vol, size); err != nil {
-		return d, err
-	}
-	if out, err := exec.Command("mkfs.ext4", "-q", "-F", "-L", "cyac-root", "-d", scratch, device(vol)).CombinedOutput(); err != nil {
-		sh.Run("zfs", "destroy", vol)
-		return d, fmt.Errorf("mkfs.ext4: %v: %s", err, out)
-	}
-	return d, nil
+	log.Printf("writing a %s ext4 disk to %s", mib(size), vol)
+	return d, size, formatExt4(vol, size, "-q", "-F", "-L", "cyac-root", "-d", scratch)
 }
 
 // pull fetches ref from its registry, or, if ref is an absolute path,
 // reads it from that file: an uncompressed `docker save` tarball, such as
-// the flake's dockerTools images with compressor = "none". opts go to
-// the registry, not the file.
+// the flake's dockerTools images with compressor = "none".
 func pull(ref string, opts ...crane.Option) (v1.Image, error) {
 	if filepath.IsAbs(ref) {
 		return crane.Load(ref)
@@ -248,11 +200,8 @@ func pull(ref string, opts ...crane.Option) (v1.Image, error) {
 }
 
 // prepare picks the image's mode and readies the tree for any workload:
-// an empty machine-id, so systemd generates a fresh one on first boot,
-// and no hostname or hosts, which a workload gets on its first start
-// (agent.WriteNetConfig), as it gets its network config on every start.
-// The scratch tree is untrusted image content, so all writes go through
-// os.Root, which refuses to follow symlinks out of it.
+// an empty machine-id and no hostname/hosts (agent.WriteNetConfig writes
+// them on start). All writes go through os.Root to block symlink escapes.
 func prepare(scratch string, d *Defaults) error {
 	root, err := os.OpenRoot(scratch)
 	if err != nil {
@@ -273,10 +222,9 @@ func prepare(scratch string, d *Defaults) error {
 	return agent.ReplaceFile(root, "etc/machine-id", "")
 }
 
-// pickMode settles what runs b.Init: an init (named init or systemd, like
-// exeuntu's /usr/local/bin/init) becomes PID 1, any other command runs
-// under cyac-init, like a container, and an image with neither a command
-// nor /sbin/init gets pause mode.
+// pickMode settles what runs b.Init: an init (named init or systemd)
+// becomes PID 1, any other command runs under cyac-init, and an image
+// with neither a command nor /sbin/init gets pause mode.
 func pickMode(root *os.Root, b *Defaults) error {
 	if len(b.Init) == 0 {
 		if _, err := root.Lstat("sbin/init"); err != nil {
@@ -304,30 +252,20 @@ func ModeFor(init []string) string {
 	return "command"
 }
 
-// counter counts the bytes read through it.
-type counter struct {
-	r io.Reader
-	n atomic.Int64
+type progressReader struct {
+	r    io.Reader
+	n    int64
+	last time.Time
 }
 
-func (c *counter) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n.Add(int64(n))
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.n += int64(n)
+	if time.Since(p.last) >= 5*time.Second {
+		log.Printf("unpacked %s", mib(p.n))
+		p.last = time.Now()
+	}
 	return n, err
 }
 
 func mib(n int64) string { return fmt.Sprintf("%d MiB", n>>20) }
-
-// imageVolumes reads an image's VOLUMEs and whether its root label says
-// to keep the root (see Defaults).
-func imageVolumes(cfg *v1.ConfigFile) ([]string, bool, error) {
-	vols := slices.Sorted(maps.Keys(cfg.Config.Volumes))
-	switch v := cfg.Config.Labels[rootLabel]; v {
-	case "keep":
-		return vols, true, nil
-	case "", "replace":
-		return vols, false, nil
-	default:
-		return nil, false, fmt.Errorf("label %s=%q: want keep or replace", rootLabel, v)
-	}
-}

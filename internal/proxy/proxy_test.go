@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -29,6 +30,42 @@ import (
 	"github.com/makethisright/cy/internal/lease"
 	"github.com/makethisright/cy/internal/token"
 )
+
+func dialTestServer(srv *httptest.Server) func(context.Context, string, uint16) (net.Conn, error) {
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	return func(context.Context, string, uint16) (net.Conn, error) { return net.Dial("tcp", addr) }
+}
+
+func setupTableConf(t *testing.T, boxes ...string) (confDir, leases, routes string) {
+	t.Helper()
+	confDir, leases, routes = t.TempDir(), t.TempDir(), t.TempDir()
+	def := filepath.Join(confDir, "default")
+	os.MkdirAll(def, 0o755)
+	os.WriteFile(filepath.Join(def, "dev.cynetwork"), []byte("[Network]\n"), 0o644)
+	for _, b := range boxes {
+		os.WriteFile(filepath.Join(def, b+".cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
+	}
+	c, _, err := conf.Load(confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Assign(leases, c, func(string, string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	return confDir, leases, routes
+}
+
+func startTestBroker(t *testing.T, table *Table, dial func(Target) (net.Conn, error)) string {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "proxy.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go ServeBroker(ln, table, dial)
+	return sock
+}
 
 // testHosts are two boxes' hosts, all in the default tenant.
 var testHosts = map[string]HostRecord{
@@ -58,40 +95,20 @@ func testGrants() map[string][]Grant {
 // whose box has no file isn't served. Each named port gets its own host,
 // and the bare box host gets nothing.
 func TestTable(t *testing.T) {
-	confDir, routes := t.TempDir(), filepath.Join(t.TempDir(), "routes")
-	for name, content := range map[string]string{
-		"default/dev.cynetwork": "[Network]\n",
-		"default/a.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
-		"default/b.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
+	confDir, leases, routes := setupTableConf(t, "a", "b")
+	for name, r := range map[string]*Route{
+		"a":    {Ports: map[string]int{"web": 8080}},
+		"b":    {Ports: map[string]int{"ui": 80, "api": 3000}, Public: map[string]bool{"ui": true}},
+		"gone": {Ports: map[string]int{"web": 80}},
 	} {
-		if err := os.MkdirAll(filepath.Join(confDir, "default"), 0o755); err != nil {
+		if err := SaveRoute(routes, name, r); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(confDir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := SaveRoute(routes, "a", &Route{Ports: map[string]int{"web": 8080}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveRoute(routes, "b", &Route{Ports: map[string]int{"ui": 80, "api": 3000}, Public: map[string]bool{"ui": true}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveRoute(routes, "gone", &Route{Ports: map[string]int{"web": 80}}); err != nil {
-		t.Fatal(err)
 	}
 	if err := SaveRoute(routes, "../x", &Route{Ports: map[string]int{"web": 80}}); err == nil {
 		t.Error("saved a route under a path")
 	}
 
-	leases := t.TempDir()
-	c, _, err := conf.Load(confDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Assign(leases, c, func(string, string) bool { return false }); err != nil {
-		t.Fatal(err)
-	}
 	s := &Table{Conf: confDir, Leases: leases, Routes: routes, Domain: "Boxes.Example.com"}
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
@@ -284,11 +301,7 @@ func TestTokenSources(t *testing.T) {
 	var got http.Header
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header }))
 	defer box.Close()
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
-		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
-		},
-	}
+	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(), dial: dialTestServer(box)}
 	basic := func(pw string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+pw)) }
 	for _, c := range []struct {
 		name     string
@@ -367,20 +380,15 @@ func TestBroker(t *testing.T) {
 	table := &Table{Tokens: store, hosts: map[string]Target{
 		"web.a.boxes.example.com": {Box: "a", Name: "web", Addr: netip.MustParseAddrPort("10.42.0.3:8080")},
 	}}
-	sock := filepath.Join(t.TempDir(), "proxy.sock")
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go ServeBroker(ln, table, func(tg Target) (net.Conn, error) {
+	sock := startTestBroker(t, table, func(tg Target) (net.Conn, error) {
 		if tg.Box != "a" || tg.Addr.Port() != 8080 {
 			t.Errorf("dial %+v", tg)
 		}
 		return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
 	})
 
-	s := &Server{Domain: "boxes.example.com", Backend: &UnixBroker{Socket: sock}}
+	ub := &UnixBroker{Socket: sock}
+	s := &Server{Domain: "boxes.example.com", Backend: ub}
 	// Unknown to it yet: the miss makes it ask.
 	r := httptest.NewRequest("GET", "https://web.a.boxes.example.com/", nil)
 	r.Header.Set("Authorization", "Bearer tok")
@@ -396,25 +404,19 @@ func TestBroker(t *testing.T) {
 	if err := s.HostPolicy(context.Background(), "web.a.boxes.example.com"); err != nil {
 		t.Errorf("no certificate: %v", err)
 	}
-	if _, err := dialBroker(context.Background(), sock, "", "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
+	if _, err := ub.Dial(context.Background(), "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
 		t.Errorf("dialed a host that isn't exposed: %v", err)
 	}
 	// The proxy still thinks web.a is on 9090: refused, so that
 	// connection can't be pooled as 9090's.
-	if _, err := dialBroker(context.Background(), sock, "", "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
+	if _, err := ub.Dial(context.Background(), "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
 		t.Errorf("dialed a port that changed: %v", err)
 	}
 }
 
 // A broker request is one short line: a longer one is cut off unanswered.
 func TestBrokerLongRequest(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "proxy.sock")
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go ServeBroker(ln, &Table{}, nil)
+	sock := startTestBroker(t, &Table{}, nil)
 	c, err := net.Dial("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -473,11 +475,7 @@ func TestNoTimeoutWithToken(t *testing.T) {
 		io.WriteString(w, "done")
 	}))
 	defer box.Close()
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
-		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
-		},
-	}
+	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(), dial: dialTestServer(box)}
 	front := httptest.NewUnstartedServer(s)
 	front.Config.ReadTimeout = 100 * time.Millisecond
 	front.Config.WriteTimeout = 100 * time.Millisecond
@@ -513,11 +511,7 @@ func TestPublic(t *testing.T) {
 	}))
 	defer box.Close()
 	hosts := map[string]HostRecord{"site.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
-	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(),
-		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
-		},
-	}
+	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(), dial: dialTestServer(box)}
 	for path, hdr := range map[string]map[string]string{
 		"/":             nil,
 		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
@@ -775,28 +769,13 @@ func TestLogin(t *testing.T) {
 }
 
 func TestTableEdgeFilter(t *testing.T) {
-	confDir, leases, routes := t.TempDir(), t.TempDir(), t.TempDir()
-	os.MkdirAll(filepath.Join(confDir, "default"), 0o755)
-	os.WriteFile(filepath.Join(confDir, "default", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
-	os.WriteFile(filepath.Join(confDir, "default", "b.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
-	c, _, err := conf.Load(confDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Assign(leases, c, func(string, string) bool { return false }); err != nil {
-		t.Fatal(err)
-	}
-
+	confDir, leases, routes := setupTableConf(t, "b")
 	if err := SaveRoute(routes, "b", &Route{
 		Ports: map[string]int{"localonly": 8080, "both": 8081, "edgeonly": 8082},
-		Edges: map[string][]string{
-			"both":     {LocalEdge, RemoteEdge},
-			"edgeonly": {RemoteEdge},
-		},
+		Edges: map[string][]string{"both": {LocalEdge, RemoteEdge}, "edgeonly": {RemoteEdge}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -811,26 +790,25 @@ func TestTableEdgeFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	localTable := &Table{Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Domain: "local.test", Edge: LocalEdge}
-	if err := localTable.Reload(); err != nil {
-		t.Fatal(err)
+	check := func(name string, tbl *Table, wantHosts []string, wantHash string) {
+		t.Helper()
+		if err := tbl.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		st, err := tbl.state()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Sorted(maps.Keys(st.Hosts)); !slices.Equal(got, wantHosts) {
+			t.Errorf("%s hosts = %v, want %v", name, got, wantHosts)
+		}
+		if wantHash != "" && (len(st.Grants) != 1 || st.Grants[0].Hash != wantHash) {
+			t.Errorf("%s grants = %+v", name, st.Grants)
+		}
 	}
-	localState, err := localTable.state()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := localState.Hosts["localonly.b.local.test"]; !ok {
-		t.Errorf("local missing localonly: %+v", localState.Hosts)
-	}
-	if _, ok := localState.Hosts["both.b.local.test"]; !ok {
-		t.Errorf("local missing both: %+v", localState.Hosts)
-	}
-	if _, ok := localState.Hosts["edgeonly.b.local.test"]; ok {
-		t.Errorf("local leaked edgeonly: %+v", localState.Hosts)
-	}
-	if len(localState.Grants) != 1 || localState.Grants[0].Hash != token.Hash(localTok.Secret) {
-		t.Errorf("local grants = %+v", localState.Grants)
-	}
+
+	check("local", &Table{Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Domain: "local.test", Edge: LocalEdge},
+		[]string{"both.b.local.test", "localonly.b.local.test"}, token.Hash(localTok.Secret))
 
 	edgeTable := &Table{
 		Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Edge: RemoteEdge,
@@ -841,38 +819,10 @@ func TestTableEdgeFilter(t *testing.T) {
 			return Host(port, box, "edge.test"), true
 		},
 	}
-	if err := edgeTable.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	edgeState, err := edgeTable.state()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := edgeState.Hosts["localonly.b.edge.test"]; ok {
-		t.Errorf("edge leaked localonly: %+v", edgeState.Hosts)
-	}
-	if _, ok := edgeState.Hosts["both.b-abcd.edge.test"]; !ok {
-		t.Errorf("edge missing assigned host for both: %+v", edgeState.Hosts)
-	}
-	if _, ok := edgeState.Hosts["edgeonly.b.edge.test"]; !ok {
-		t.Errorf("edge missing edgeonly: %+v", edgeState.Hosts)
-	}
-	if len(edgeState.Grants) != 1 || edgeState.Grants[0].Hash != token.Hash(edgeTok.Secret) {
-		t.Errorf("edge grants = %+v", edgeState.Grants)
-	}
+	check("edge", edgeTable, []string{"both.b-abcd.edge.test", "edgeonly.b.edge.test"}, token.Hash(edgeTok.Secret))
 
-	// Detached edge (HostFunc returns ok=false) must serve no hosts.
 	edgeTable.HostFunc = func(string, string) (string, bool) { return "", false }
-	if err := edgeTable.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	detachedState, err := edgeTable.state()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(detachedState.Hosts) != 0 {
-		t.Errorf("detached edge still served hosts: %+v", detachedState.Hosts)
-	}
+	check("detached", edgeTable, nil, "")
 }
 
 func TestReassignedHostDoesNotReuseConnection(t *testing.T) {

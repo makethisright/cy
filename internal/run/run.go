@@ -131,7 +131,6 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 			return err
 		}
 	}
-	missing := fmt.Errorf("no %s %s in the conf", kind, name)
 	switch kind {
 	case conf.KindGateway:
 		if g := c.Gateways[name]; g != nil {
@@ -158,7 +157,7 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 	default:
 		return fmt.Errorf("unknown kind %q", kind)
 	}
-	return missing
+	return fmt.Errorf("no %s %s in the conf", kind, name)
 }
 
 // tunnel reads wireguard gateway g's wg-quick file from where its unit's
@@ -236,7 +235,7 @@ func (r *Runner) Stop(kind, name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
-	if kind == conf.KindBox || kind == conf.KindService {
+	if isWorkload(kind) {
 		r.cleanup(kind, name)
 	}
 	path := r.path(kind, name)
@@ -268,9 +267,5 @@ func (r *Runner) record(kind, name string, down []render.Step) error {
 	if err := os.MkdirAll(r.Dir, 0o700); err != nil {
 		return err
 	}
-	tmp := r.path(kind, name) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.path(kind, name))
+	return writeAtomic(r.path(kind, name), data)
 }

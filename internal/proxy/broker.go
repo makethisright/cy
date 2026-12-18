@@ -152,18 +152,8 @@ type UnixBroker struct {
 
 // State fetches the exposed hosts and live tokens from the daemon.
 func (u *UnixBroker) State(ctx context.Context) (State, error) {
-	return fetchState(ctx, u.Socket, u.Edge)
-}
-
-// Dial asks the daemon for a connection to host's box on port.
-func (u *UnixBroker) Dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
-	return dialBroker(ctx, u.Socket, u.Edge, host, port)
-}
-
-// fetchState asks the daemon for the exposed hosts and live tokens.
-func fetchState(ctx context.Context, sock, edge string) (State, error) {
 	var st State
-	c, err := brokerCall(ctx, sock, brokerRequest{Op: "state", Edge: edge})
+	c, err := brokerCall(ctx, u.Socket, brokerRequest{Op: "state", Edge: u.Edge})
 	if err != nil {
 		return st, err
 	}
@@ -171,9 +161,9 @@ func fetchState(ctx context.Context, sock, edge string) (State, error) {
 	return st, json.NewDecoder(c).Decode(&st)
 }
 
-// dialBroker asks the daemon for a connection to host's box, on port.
-func dialBroker(ctx context.Context, sock, edge, host string, port uint16) (net.Conn, error) {
-	c, err := brokerCall(ctx, sock, brokerRequest{Op: "dial", Edge: edge, Host: host, Port: port})
+// Dial asks the daemon for a connection to host's box on port.
+func (u *UnixBroker) Dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
+	c, err := brokerCall(ctx, u.Socket, brokerRequest{Op: "dial", Edge: u.Edge, Host: host, Port: port})
 	if err != nil {
 		return nil, err
 	}
@@ -183,18 +173,20 @@ func dialBroker(ctx context.Context, sock, edge, host string, port uint16) (net.
 	if err != nil {
 		return nil, err
 	}
-	var fds []int
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
 	if msgs, err := unix.ParseSocketControlMessage(oob[:oobn]); err == nil {
 		for _, m := range msgs {
 			if rights, err := unix.ParseUnixRights(&m); err == nil {
-				fds = append(fds, rights...)
+				for _, fd := range rights {
+					files = append(files, os.NewFile(uintptr(fd), host))
+				}
 			}
 		}
-	}
-	files := make([]*os.File, len(fds))
-	for i, fd := range fds {
-		files[i] = os.NewFile(uintptr(fd), host)
-		defer files[i].Close()
 	}
 	line := strings.TrimSpace(string(buf[:n]))
 	if line != "OK" || len(files) != 1 {

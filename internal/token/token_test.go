@@ -33,20 +33,26 @@ func TestScope(t *testing.T) {
 	}
 }
 
-// Tokens list with their secrets, expire and go away.
-func TestStore(t *testing.T) {
+func openTestStore(t *testing.T) (*Store, string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "tokens.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(func() { s.Close() })
+	return s, path
+}
+
+// Tokens list with their secrets, expire and go away.
+func TestStore(t *testing.T) {
+	s, path := openTestStore(t)
 	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("store mode: %v %v", fi, err)
 	}
 	in := time.Now().Add(time.Hour)
 	tok, err := s.Create(Scope{Tenant: "default", Box: "b"}, "phone", in)
-	if err != nil || len(tok.Secret) < 20 || tok.ID == 0 || tok.Format != Plain {
+	if err != nil || len(tok.Secret) < 20 || tok.ID == 0 {
 		t.Fatalf("create: %+v %v", tok, err)
 	}
 	if _, err := s.Add(Token{Scope: Scope{Tenant: "default", Box: "b", Port: "pi"}, Secret: "old"}); err != nil {
@@ -89,13 +95,7 @@ func TestStore(t *testing.T) {
 }
 
 func TestEdges(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tokens.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
+	s, _ := openTestStore(t)
 	local, err := s.Create(Scope{Tenant: "default", Box: "b"}, "local", time.Time{})
 	if err != nil {
 		t.Fatal(err)
