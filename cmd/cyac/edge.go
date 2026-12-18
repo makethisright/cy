@@ -24,6 +24,7 @@ import (
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/client"
+	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/edge"
 	"github.com/makethisright/cy/internal/proxy"
 )
@@ -101,6 +102,7 @@ same node alongside tunneled peers.`,
 		RunE:  func(*cobra.Command, []string) error { return connectEdge(co) },
 	}
 	f = connect.Flags()
+	f.StringVar(&co.Name, "name", proxy.RemoteEdge, "endpoint name registered with the daemon")
 	f.StringVar(&co.Server, "server", "", "edge server URL: tls://<host>:443 or tcp://<host>:<port> (required)")
 	f.StringVar(&co.ServerName, "server-name", "", "TLS SNI hostname (defaults to host from --server)")
 	f.StringVar(&co.ServerPin, "server-pin", "", "server SPKI pin as sha256/<base64> (required)")
@@ -314,6 +316,7 @@ func serveEdge(o edgeServeOptions) error {
 }
 
 type edgeConnectOptions struct {
+	Name       string
 	Server     string
 	ServerName string
 	ServerPin  string
@@ -324,6 +327,12 @@ type edgeConnectOptions struct {
 }
 
 func connectEdge(o edgeConnectOptions) error {
+	if o.Name == "" {
+		o.Name = proxy.RemoteEdge
+	}
+	if !conf.ValidName(o.Name) || o.Name == proxy.LocalEdge {
+		return fmt.Errorf("invalid --name %q", o.Name)
+	}
 	if o.Server == "" {
 		return errors.New("--server is required")
 	}
@@ -358,24 +367,25 @@ func connectEdge(o edgeConnectOptions) error {
 		return err
 	}
 	setupLog()
-	slog.Info("edge connector starting", "server", o.Server, "sni", serverName, "pin", id.Pin, "sessions", o.Sessions)
+	slog.Info("edge connector starting", "name", o.Name, "server", o.Server, "sni", serverName, "pin", id.Pin, "sessions", o.Sessions)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
 	apiCli := client.New(o.Socket).WithTimeout(5 * time.Second)
 	tlsCfg := edge.ClientTLSConfig(id, serverName, serverPin)
+	epPath := "/v1/endpoints/" + url.PathEscape(o.Name)
 
 	detach := func() error {
-		if err := apiCli.Do("DELETE", "/v1/endpoints/"+proxy.RemoteEdge, nil, nil); err != nil {
-			slog.Warn("edge detach failed", "err", err)
+		if err := apiCli.Do("DELETE", epPath, nil, nil); err != nil {
+			slog.Warn("edge detach failed", "name", o.Name, "err", err)
 			return err
 		}
 		return nil
 	}
 
 	conn := &edge.Connector{
-		Broker:   &proxy.UnixBroker{Socket: o.Broker},
+		Broker:   &proxy.UnixBroker{Socket: o.Broker, Edge: o.Name},
 		Sessions: o.Sessions,
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			d := &tls.Dialer{
@@ -391,15 +401,15 @@ func connectEdge(o edgeConnectOptions) error {
 				Sessions: sessions,
 				RTT:      rtt,
 			}
-			if err := apiCli.Do("PUT", "/v1/endpoints/"+proxy.RemoteEdge, req, nil); err != nil {
-				slog.Warn("edge attach failed", "err", err)
+			if err := apiCli.Do("PUT", epPath, req, nil); err != nil {
+				slog.Warn("edge attach failed", "name", o.Name, "err", err)
 				return err
 			}
-			slog.Info("edge attached", "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond), "hosts", len(ack.Hosts))
+			slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond), "hosts", len(ack.Hosts))
 			return nil
 		},
 		OnDetach: func() error {
-			slog.Info("all edge sessions down, detaching")
+			slog.Info("all edge sessions down, detaching", "name", o.Name)
 			return detach()
 		},
 	}

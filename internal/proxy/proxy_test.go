@@ -396,12 +396,12 @@ func TestBroker(t *testing.T) {
 	if err := s.HostPolicy(context.Background(), "web.a.boxes.example.com"); err != nil {
 		t.Errorf("no certificate: %v", err)
 	}
-	if _, err := dialBroker(context.Background(), sock, "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
+	if _, err := dialBroker(context.Background(), sock, "", "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
 		t.Errorf("dialed a host that isn't exposed: %v", err)
 	}
 	// The proxy still thinks web.a is on 9090: refused, so that
 	// connection can't be pooled as 9090's.
-	if _, err := dialBroker(context.Background(), sock, "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
+	if _, err := dialBroker(context.Background(), sock, "", "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
 		t.Errorf("dialed a port that changed: %v", err)
 	}
 }

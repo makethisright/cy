@@ -144,13 +144,11 @@ type BoxPort struct {
 //
 // Public makes every port in Ports take no token at all: anyone may use
 // them. Without it, they take a token again.
-// Edges names endpoints to expose the ports on (empty: ["local"]). Only
-// replaces a port's edge list instead of adding to it.
+// Edges sets the exact endpoints for the exposed ports (empty: ["local"]).
 type Expose struct {
 	Ports  map[string]int `json:"ports"`
 	Public bool           `json:"public,omitempty"`
 	Edges  []string       `json:"edges,omitempty"`
-	Only   bool           `json:"only,omitempty"`
 }
 
 // Exposed answers Expose.

@@ -414,11 +414,11 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 	peerBTok := "peer-b-token"
 	tb.reconcilePeer("home", proxy.State{
 		Hosts: map[string]proxy.HostRecord{
-			"web.app.edge.test": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: proxy.RemoteEdge},
+			"web.app.edge.test": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: "perimeter"},
 		},
 		Grants: []proxy.Grant{
-			{Hash: token.Hash(homeTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{proxy.RemoteEdge}}},
-			{Hash: token.Hash(forgedLocalTok), Scope: token.Scope{Tenant: "default", Edges: []string{proxy.LocalEdge, proxy.RemoteEdge}}},
+			{Hash: token.Hash(homeTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"perimeter"}}},
+			{Hash: token.Hash(forgedLocalTok), Scope: token.Scope{Tenant: "default", Edges: []string{proxy.LocalEdge, "perimeter"}}},
 		},
 	})
 	tb.reconcilePeer("peerB", proxy.State{

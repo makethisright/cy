@@ -17,18 +17,18 @@ Baseline: **NIST Level 3+ / 192-bit+ floor**, **ML-DSA-87 (Level 5) identity def
 
 ## Selective Exposure and Tokens
 
-Ports and tokens remain local-only by default.
+Ports and tokens remain local-only by default. Passing `--edge <name>` exposes the ports **only** on the named edge(s); repeat `--edge` (including `--edge local`) to serve on more than one endpoint.
 
 ```sh
-cyac expose --edge web app=8000              # add edge (keeps local)
-cyac expose --edge --only web app=8000       # edge only
-cyac unexpose --edge web app                 # remove from edge (keeps local)
-cyac token create --edge web --note phone    # edge-scoped token and login URL
-cyac routes                                  # live URLs across active endpoints
-cyac edge status                             # endpoint state, sessions, RTT, assigned hosts
+cyac expose --edge perimeter web app=8000                 # perimeter only
+cyac expose --edge local --edge perimeter web app=8000    # both local and perimeter
+cyac unexpose --edge perimeter web app                    # remove from perimeter only
+cyac token create --edge perimeter web --note phone       # perimeter-scoped token and login URL
+cyac routes                                               # live URLs across active endpoints
+cyac edge status                                          # endpoint state, sessions, RTT, assigned hosts
 ```
 
-The daemon serves a filtered broker socket at `/run/cyac/edge.sock` containing only ports assigned to `edge` and tokens scoped to `edge`. On a combined node running both local boxes and an edge server, `HostRecord.Edge` and `Scope.ForEdge` keep local tokens and edge tokens isolated.
+The daemon serves a per-edge filtered broker socket at `/run/cyac/edge.sock` containing only ports assigned to each named edge and tokens scoped to it. On a combined node running both local boxes and an edge server, `HostRecord.Edge` and `Scope.ForEdge` keep local tokens and edge tokens isolated. In `/run/cyac/box.json`, each exposed port's primary `host` and `url` prefer non-`.internal` hosts over `.internal`, and remote edges over `local` on ties.
 
 ## Hostname Allocation
 
@@ -95,11 +95,12 @@ services.cyac = {
 };
 ```
 
-### Internal Host Connector (`cyedge.service`)
+### Internal Host Connector (`cyedge-<name>.service`)
+
+Each attribute under `services.cyac.edge.connect` defines a named endpoint (for example `perimeter`, usable as `cyac expose --edge perimeter ...`) and spawns a `cyedge-<name>.service` unit:
 
 ```nix
-services.cyac.edge.connect = {
-  enable = true;
+services.cyac.edge.connect.perimeter = {
   server = "tls://perimeter.example.com:443";
   serverName = "tunnel.perimeter.example.com";
   serverPin = "sha256/...";

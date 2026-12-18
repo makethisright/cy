@@ -191,11 +191,12 @@ func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]st
 		hosts[h] = rec
 	}
 
-	// Never trust local edge scope from a remote peer; bind every accepted
-	// grant to proxy.RemoteEdge and the authenticated peer name.
+	// Never trust local edge scope from a remote peer; accept only grants
+	// carrying at least one non-local edge and bind them to proxy.RemoteEdge
+	// and the authenticated peer name.
 	grants := make([]proxy.Grant, 0, len(st.Grants))
 	for _, g := range st.Grants {
-		if !g.ForEdge(proxy.RemoteEdge) {
+		if !hasRemoteEdge(g.Edges) {
 			continue
 		}
 		g.Edges = []string{proxy.RemoteEdge}
@@ -220,6 +221,15 @@ func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]st
 		b.hostOwner[h] = peer
 	}
 	return assigned
+}
+
+func hasRemoteEdge(edges []string) bool {
+	for _, e := range edges {
+		if e != "" && e != proxy.LocalEdge {
+			return true
+		}
+	}
+	return false
 }
 
 // State implements proxy.Backend, returning all non-stale hosts and grants

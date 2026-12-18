@@ -377,12 +377,9 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	if req.Public && len(req.Ports) == 0 {
 		return nil, errors.New("--public needs the ports to make public, as <name>=<port>")
 	}
-	if req.Only && len(req.Edges) == 0 {
-		return nil, errors.New("--only requires --edge")
-	}
 	for _, e := range req.Edges {
 		if !validEdge(e) {
-			return nil, fmt.Errorf("unsupported edge name %q", e)
+			return nil, fmt.Errorf("invalid edge name %q", e)
 		}
 	}
 	routes, err := proxy.LoadRoutes(s.Routes)
@@ -417,28 +414,21 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			edges[n] = slices.Clone(es)
 		}
 	}
-	targetPorts := req.Ports
-	if len(targetPorts) == 0 {
-		targetPorts = ports
-	}
-	reqEdges := req.Edges
-	if len(reqEdges) == 0 {
-		reqEdges = []string{proxy.LocalEdge}
-	}
-	for n := range targetPorts {
-		var next []string
-		if req.Only {
-			next = slices.Clone(reqEdges)
-		} else {
-			if _, existed := old.Ports[n]; existed {
-				next = append(slices.Clone(old.PortEdges(n)), reqEdges...)
+	if len(req.Edges) > 0 {
+		targetPorts := req.Ports
+		if len(targetPorts) == 0 {
+			targetPorts = ports
+		}
+		norm := token.NormalizeEdges(req.Edges)
+		for n := range targetPorts {
+			if len(norm) > 0 {
+				edges[n] = slices.Clone(norm)
 			} else {
-				next = append([]string{proxy.LocalEdge}, reqEdges...)
+				delete(edges, n)
 			}
 		}
-		if norm := token.NormalizeEdges(next); len(norm) > 0 {
-			edges[n] = norm
-		} else {
+	} else {
+		for n := range req.Ports {
 			delete(edges, n)
 		}
 	}

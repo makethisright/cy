@@ -44,6 +44,7 @@ const DefaultEdgeBroker = "/run/cyac/edge.sock"
 
 type brokerRequest struct {
 	Op   string `json:"op"`
+	Edge string `json:"edge,omitempty"`
 	Host string `json:"host,omitempty"`
 	Port uint16 `json:"port,omitempty"`
 }
@@ -51,6 +52,12 @@ type brokerRequest struct {
 // ServeBroker answers the proxy on ln from t, opening connections with
 // dial.
 func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, error)) error {
+	return ServeBrokerFunc(ln, func(string) (*Table, error) { return t, nil }, dial)
+}
+
+// ServeBrokerFunc answers broker requests on ln using tableFor(req.Edge)
+// to select the routing table for each request.
+func ServeBrokerFunc(ln *net.UnixListener, tableFor func(edge string) (*Table, error), dial func(Target) (net.Conn, error)) error {
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
@@ -58,14 +65,14 @@ func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, er
 		}
 		go func() {
 			defer c.Close()
-			if err := broker(c, t, dial); err != nil {
+			if err := broker(c, tableFor, dial); err != nil {
 				slog.Warn("proxy broker", "err", err)
 			}
 		}()
 	}
 }
 
-func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) error {
+func broker(c *net.UnixConn, tableFor func(string) (*Table, error), dial func(Target) (net.Conn, error)) error {
 	c.SetDeadline(time.Now().Add(30 * time.Second))
 	// A request is a short line; the proxy is not trusted with more.
 	line, err := bufio.NewReader(io.LimitReader(c, 1024)).ReadBytes('\n')
@@ -74,6 +81,11 @@ func broker(c *net.UnixConn, t *Table, dial func(Target) (net.Conn, error)) erro
 	}
 	var req brokerRequest
 	if err := json.Unmarshal(line, &req); err != nil {
+		return err
+	}
+	t, err := tableFor(req.Edge)
+	if err != nil {
+		fmt.Fprintf(c, "ERR %v\n", err)
 		return err
 	}
 	switch req.Op {
@@ -132,24 +144,26 @@ func brokerCall(ctx context.Context, sock string, req brokerRequest) (*net.UnixC
 }
 
 // UnixBroker talks to the daemon over its local Unix broker socket.
+// Edge, when non-empty, selects a named remote edge table on the edge broker.
 type UnixBroker struct {
 	Socket string
+	Edge   string
 }
 
 // State fetches the exposed hosts and live tokens from the daemon.
 func (u *UnixBroker) State(ctx context.Context) (State, error) {
-	return fetchState(ctx, u.Socket)
+	return fetchState(ctx, u.Socket, u.Edge)
 }
 
 // Dial asks the daemon for a connection to host's box on port.
 func (u *UnixBroker) Dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
-	return dialBroker(ctx, u.Socket, host, port)
+	return dialBroker(ctx, u.Socket, u.Edge, host, port)
 }
 
 // fetchState asks the daemon for the exposed hosts and live tokens.
-func fetchState(ctx context.Context, sock string) (State, error) {
+func fetchState(ctx context.Context, sock, edge string) (State, error) {
 	var st State
-	c, err := brokerCall(ctx, sock, brokerRequest{Op: "state"})
+	c, err := brokerCall(ctx, sock, brokerRequest{Op: "state", Edge: edge})
 	if err != nil {
 		return st, err
 	}
@@ -158,8 +172,8 @@ func fetchState(ctx context.Context, sock string) (State, error) {
 }
 
 // dialBroker asks the daemon for a connection to host's box, on port.
-func dialBroker(ctx context.Context, sock, host string, port uint16) (net.Conn, error) {
-	c, err := brokerCall(ctx, sock, brokerRequest{Op: "dial", Host: host, Port: port})
+func dialBroker(ctx context.Context, sock, edge, host string, port uint16) (net.Conn, error) {
+	c, err := brokerCall(ctx, sock, brokerRequest{Op: "dial", Edge: edge, Host: host, Port: port})
 	if err != nil {
 		return nil, err
 	}
