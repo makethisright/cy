@@ -334,25 +334,30 @@ func daemon(socket string, o daemonOptions) error {
 		}
 		edgeTablesMu.Lock()
 		et, ok := edgeTables[edge]
-		if !ok {
-			et = &proxy.Table{
-				Conf:   confDir,
-				Leases: table.Leases,
-				Routes: routes,
-				Tokens: tokens,
-				Edge:   edge,
-				HostFunc: func(box, port string) (string, bool) {
-					return srv.EndpointHost(edge, box, port)
-				},
-			}
-			edgeTables[edge] = et
-		}
 		edgeTablesMu.Unlock()
-		if !ok {
-			if err := et.Reload(); err != nil {
-				return nil, err
-			}
+		if ok {
+			return et, nil
 		}
+		et = &proxy.Table{
+			Conf:   confDir,
+			Leases: table.Leases,
+			Routes: routes,
+			Tokens: tokens,
+			Edge:   edge,
+			HostFunc: func(box, port string) (string, bool) {
+				return srv.EndpointHost(edge, box, port)
+			},
+		}
+		if err := et.Reload(); err != nil {
+			return nil, err
+		}
+		edgeTablesMu.Lock()
+		if existing, ok := edgeTables[edge]; ok {
+			edgeTablesMu.Unlock()
+			return existing, nil
+		}
+		edgeTables[edge] = et
+		edgeTablesMu.Unlock()
 		return et, nil
 	}
 	// Boxes get their files once they run, and again when they change.

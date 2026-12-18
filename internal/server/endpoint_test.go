@@ -227,6 +227,15 @@ func TestEdgeValidationLoginAndPortNames(t *testing.T) {
 	if tok.Login != wantLogin || !slices.Equal(tok.Hosts, []string{"https://custom.west.test"}) {
 		t.Errorf("multi-edge token = %+v, want login %q", tok, wantLogin)
 	}
+
+	// No-port, no-edge expose (`cyac expose a`) adds local while keeping west.
+	var inferred api.Exposed
+	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{}, &inferred); code != 200 {
+		t.Fatalf("expose inferred: %d", code)
+	}
+	if len(inferred.Hosts) != 2 || inferred.Hosts["api.a.x.test"].Endpoint != "local" || inferred.Hosts["custom.west.test"].Endpoint != "west" {
+		t.Errorf("inferred expose hosts = %+v", inferred.Hosts)
+	}
 }
 
 func TestBoxInfoPreferredHost(t *testing.T) {

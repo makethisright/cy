@@ -448,6 +448,52 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("peer B grant opened home box: %d", w.Code)
 	}
+
+	// 5. Two named connectors sharing one client peer ("home/west" and
+	//    "home/perimeter") keep separate routes, and a shared multi-edge token
+	//    hash authorizes both peers on the same proxy.
+	sharedTok := "shared-multi-edge-token"
+	tb.reconcilePeer("home/west", proxy.State{
+		Edge: "west",
+		Hosts: map[string]proxy.HostRecord{
+			"west.app.edge.test": {Tenant: "default", Box: "app", Name: "west", Port: 8001, Edge: "west"},
+		},
+		Grants: []proxy.Grant{
+			{Hash: token.Hash(sharedTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"west", "perimeter"}}},
+		},
+	})
+	tb.reconcilePeer("home/perimeter", proxy.State{
+		Edge: "perimeter",
+		Hosts: map[string]proxy.HostRecord{
+			"perim.app.edge.test": {Tenant: "default", Box: "app", Name: "perim", Port: 8002, Edge: "perimeter"},
+		},
+		Grants: []proxy.Grant{
+			{Hash: token.Hash(sharedTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"west", "perimeter"}}},
+		},
+	})
+	if err := px.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := tb.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Hosts["west.app.edge.test"]; !ok {
+		t.Fatalf("home/west host lost: %+v", st.Hosts)
+	}
+	if _, ok := st.Hosts["perim.app.edge.test"]; !ok {
+		t.Fatalf("home/perimeter host lost: %+v", st.Hosts)
+	}
+	for _, host := range []string{"west.app.edge.test", "perim.app.edge.test"} {
+		r = httptest.NewRequest("GET", "https://"+host+"/", nil)
+		r.Header.Set("Authorization", "Bearer "+sharedTok)
+		w = httptest.NewRecorder()
+		px.ServeHTTP(w, r)
+		// Auth must pass (dial fails with 502 because no live yamux session).
+		if w.Code == http.StatusUnauthorized {
+			t.Fatalf("shared multi-edge token rejected for %s: %d", host, w.Code)
+		}
+	}
 }
 
 func TestReadLineDoesNotOverread(t *testing.T) {

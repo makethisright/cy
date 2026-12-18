@@ -240,6 +240,7 @@ type Grant struct {
 
 // State is everything the proxy gets from the daemon.
 type State struct {
+	Edge   string                `json:"edge,omitempty"`
 	Hosts  map[string]HostRecord `json:"hosts"`
 	Grants []Grant               `json:"grants"`
 }
@@ -248,6 +249,9 @@ type State struct {
 func (t *Table) state() (State, error) {
 	st := State{Hosts: map[string]HostRecord{}}
 	edge := t.edge()
+	if edge != LocalEdge {
+		st.Edge = edge
+	}
 	t.mu.RLock()
 	for h, tg := range t.hosts {
 		rec := HostRecord{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
@@ -293,7 +297,7 @@ type Server struct {
 	mu        sync.RWMutex
 	fresh     time.Time             // last successful refresh
 	hosts     map[string]HostRecord // by lowercased host
-	grants    map[string]Grant      // by hash
+	grants    map[string][]Grant    // by hash
 
 	ticketMu sync.Mutex
 	tickets  map[string]ticket // see hop
@@ -326,9 +330,9 @@ func (s *Server) refresh() error {
 }
 
 func (s *Server) setState(st State, fresh time.Time) {
-	grants := make(map[string]Grant, len(st.Grants))
+	grants := make(map[string][]Grant, len(st.Grants))
 	for _, g := range st.Grants {
-		grants[g.Hash] = g
+		grants[g.Hash] = append(grants[g.Hash], g)
 	}
 	s.mu.Lock()
 	changed := targetsChanged(s.hosts, st.Hosts)
@@ -420,8 +424,16 @@ func (s *Server) grant(h *HostRecord, tok string) (g Grant, ok bool) {
 	}
 	hash := token.Hash(tok)
 	s.cached(func() {
-		g, ok = s.grants[hash]
-		ok = ok && (g.Expires.IsZero() || time.Now().Before(g.Expires)) && (h == nil || (g.Covers(h.Tenant, h.Box, h.Name) && g.ForEdge(h.Edge) && g.Peer == h.Peer))
+		now := time.Now()
+		for _, cand := range s.grants[hash] {
+			if !cand.Expires.IsZero() && !now.Before(cand.Expires) {
+				continue
+			}
+			if h == nil || (cand.Covers(h.Tenant, h.Box, h.Name) && cand.ForEdge(h.Edge) && cand.Peer == h.Peer) {
+				g, ok = cand, true
+				return
+			}
+		}
 	}, &ok)
 	return g, ok
 }

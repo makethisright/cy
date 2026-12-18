@@ -427,9 +427,18 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 				delete(edges, n)
 			}
 		}
-	} else {
+	} else if len(req.Ports) > 0 {
 		for n := range req.Ports {
 			delete(edges, n)
+		}
+	} else {
+		for n := range ports {
+			next := append(slices.Clone(old.PortEdges(n)), proxy.LocalEdge)
+			if norm := token.NormalizeEdges(next); len(norm) > 0 {
+				edges[n] = norm
+			} else {
+				delete(edges, n)
+			}
 		}
 	}
 	route := &proxy.Route{Ports: ports, Public: public, Edges: edges}

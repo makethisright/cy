@@ -19,6 +19,7 @@ import (
 
 	"github.com/hashicorp/yamux"
 
+	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/proxy"
 )
 
@@ -96,8 +97,9 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 	}
 	defer sess.Close()
 
-	b.addSession(peer, sess)
-	defer b.removeSession(peer, sess)
+	owner := peer
+	b.addSession(owner, sess)
+	defer func() { b.removeSession(owner, sess) }()
 
 	// Cancel session when ctx ends.
 	done := make(chan struct{})
@@ -126,6 +128,8 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 		return fmt.Errorf("send initial ack: %w", err)
 	}
 
+	var boundEdge string
+	bound := false
 	var lastAssigned map[string]string
 	dec := json.NewDecoder(stream)
 	for {
@@ -136,7 +140,21 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 			}
 			return err
 		}
-		assigned := b.reconcilePeer(peer, st)
+		if st.Edge != "" && (!conf.ValidName(st.Edge) || st.Edge == proxy.LocalEdge) {
+			return fmt.Errorf("invalid connector edge name %q", st.Edge)
+		}
+		if !bound {
+			bound = true
+			boundEdge = st.Edge
+			if st.Edge != "" {
+				nextOwner := peer + "/" + st.Edge
+				b.moveSession(owner, nextOwner, sess)
+				owner = nextOwner
+			}
+		} else if st.Edge != boundEdge {
+			return fmt.Errorf("connector edge name changed from %q to %q", boundEdge, st.Edge)
+		}
+		assigned := b.reconcilePeer(owner, st)
 		if !maps.Equal(assigned, lastAssigned) {
 			if err := enc.Encode(StateAck{Domain: b.Domain, Hosts: assigned}); err != nil {
 				return err
@@ -156,6 +174,23 @@ func (b *TunnelBackend) addSession(peer string, sess *yamux.Session) {
 	if ps == nil {
 		ps = &peerState{}
 		b.peers[peer] = ps
+	}
+	ps.sessions = append(ps.sessions, sess)
+}
+
+func (b *TunnelBackend) moveSession(from, to string, sess *yamux.Session) {
+	if from == to {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if ps := b.peers[from]; ps != nil {
+		ps.sessions = slices.DeleteFunc(ps.sessions, func(s *yamux.Session) bool { return s == sess })
+	}
+	ps := b.peers[to]
+	if ps == nil {
+		ps = &peerState{}
+		b.peers[to] = ps
 	}
 	ps.sessions = append(ps.sessions, sess)
 }
