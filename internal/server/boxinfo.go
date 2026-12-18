@@ -192,22 +192,55 @@ func boxInfo(name, domain string, r proxy.Route) api.BoxInfo {
 	return boxInfoForEndpoints(name, domain, []Endpoint{&LocalEndpoint{domain: strings.ToLower(domain)}}, r)
 }
 
-// boxInfoForEndpoints builds BoxInfo for box name across all active endpoints.
+// boxInfoForEndpoints builds BoxInfo for box name across all active endpoints,
+// preferring non-.internal hosts and then remote edges for each port's primary
+// Host and URL.
 func boxInfoForEndpoints(name, domain string, endpoints []Endpoint, r proxy.Route) api.BoxInfo {
 	info := api.BoxInfo{Name: conf.NameOf(name), Tenant: conf.TenantOf(name), Domain: domain, Internal: conf.NameOf(name) + "." + render.Domain, Ports: map[string]api.BoxPort{}}
 	for n, port := range r.Ports {
-		var hosts, urls []string
+		type candidate struct {
+			host     string
+			internal bool
+			remote   bool
+			edge     string
+		}
+		var cands []candidate
 		for _, ep := range endpoints {
 			if !ep.Active() || !r.OnEdge(n, ep.Name()) {
 				continue
 			}
 			if h, ok := ep.HostFor(name, n); ok && h != "" {
-				hosts = append(hosts, h)
-				urls = append(urls, "https://"+h+"/")
+				cands = append(cands, candidate{
+					host:     h,
+					internal: isInternalHost(h),
+					remote:   ep.Name() != proxy.LocalEdge,
+					edge:     ep.Name(),
+				})
 			}
 		}
-		if len(hosts) == 0 {
+		if len(cands) == 0 {
 			continue
+		}
+		slices.SortFunc(cands, func(a, b candidate) int {
+			if a.internal != b.internal {
+				if !a.internal {
+					return -1
+				}
+				return 1
+			}
+			if a.remote != b.remote {
+				if a.remote {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.edge, b.edge)
+		})
+		hosts := make([]string, len(cands))
+		urls := make([]string, len(cands))
+		for i, c := range cands {
+			hosts[i] = c.host
+			urls[i] = "https://" + c.host + "/"
 		}
 		bp := api.BoxPort{Port: port, Host: hosts[0], URL: urls[0]}
 		if len(hosts) > 1 {
@@ -217,6 +250,11 @@ func boxInfoForEndpoints(name, domain string, endpoints []Endpoint, r proxy.Rout
 		info.Ports[n] = bp
 	}
 	return info
+}
+
+func isInternalHost(h string) bool {
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	return h == "internal" || strings.HasSuffix(h, ".internal")
 }
 
 func (s *Server) writeBoxFile(name string, f boxFile) error {

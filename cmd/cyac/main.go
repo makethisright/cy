@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -284,12 +285,24 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	table := &proxy.Table{Conf: confDir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain, Edge: proxy.LocalEdge}
-	edgeTable := &proxy.Table{Conf: confDir, Leases: table.Leases, Routes: routes, Tokens: tokens, Edge: proxy.RemoteEdge}
+	var edgeTablesMu sync.Mutex
+	edgeTables := map[string]*proxy.Table{}
 	reloadTables := func() error {
 		if err := table.Reload(); err != nil {
 			return err
 		}
-		return edgeTable.Reload()
+		edgeTablesMu.Lock()
+		ets := make([]*proxy.Table, 0, len(edgeTables))
+		for _, et := range edgeTables {
+			ets = append(ets, et)
+		}
+		edgeTablesMu.Unlock()
+		for _, et := range ets {
+			if err := et.Reload(); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if err := reloadTables(); err != nil {
 		return err
@@ -312,8 +325,33 @@ func daemon(socket string, o daemonOptions) error {
 		Conf: confDir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
 		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
 	}
-	edgeTable.HostFunc = func(box, port string) (string, bool) {
-		return srv.EndpointHost(proxy.RemoteEdge, box, port)
+	edgeTableFor := func(edge string) (*proxy.Table, error) {
+		if edge == "" {
+			edge = proxy.RemoteEdge
+		}
+		if !conf.ValidName(edge) || edge == proxy.LocalEdge {
+			return nil, fmt.Errorf("invalid edge name %q", edge)
+		}
+		edgeTablesMu.Lock()
+		defer edgeTablesMu.Unlock()
+		if et, ok := edgeTables[edge]; ok {
+			return et, nil
+		}
+		et := &proxy.Table{
+			Conf:   confDir,
+			Leases: table.Leases,
+			Routes: routes,
+			Tokens: tokens,
+			Edge:   edge,
+			HostFunc: func(box, port string) (string, bool) {
+				return srv.EndpointHost(edge, box, port)
+			},
+		}
+		if err := et.Reload(); err != nil {
+			return nil, err
+		}
+		edgeTables[edge] = et
+		return et, nil
 	}
 	// Boxes get their files once they run, and again when they change.
 	go func() {
@@ -355,7 +393,7 @@ func daemon(socket string, o daemonOptions) error {
 		}
 		slog.Info("edge broker listening", "socket", o.EdgeBroker)
 		go func() {
-			log.Fatal(proxy.ServeBroker(ebl.(*net.UnixListener), edgeTable, dialBox))
+			log.Fatal(proxy.ServeBrokerFunc(ebl.(*net.UnixListener), edgeTableFor, dialBox))
 		}()
 	}
 
@@ -583,7 +621,8 @@ func describe(st api.State) string {
 }
 
 func printExposed(e api.Exposed) {
-	bareLocal, bareEdge := false, false
+	bareLocal := false
+	bareEdges := map[string]bool{}
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		host := e.Hosts[h]
 		fmt.Printf("https://%s → :%d", h, host.Port)
@@ -593,18 +632,23 @@ func printExposed(e api.Exposed) {
 		case host.Tokens == 0:
 			fmt.Print("  (no token opens it yet)")
 			if host.Endpoint != "" && host.Endpoint != proxy.LocalEdge {
-				bareEdge = true
+				bareEdges[host.Endpoint] = true
 			} else {
 				bareLocal = true
 			}
 		}
 		fmt.Println()
 	}
+	edges := slices.Sorted(maps.Keys(bareEdges))
 	switch {
-	case bareLocal && bareEdge:
-		fmt.Println("make one with: cyac token create <box> [<pname>] (or with --edge for edge hosts)")
-	case bareEdge:
-		fmt.Println("make one with: cyac token create --edge <box> [<pname>]")
+	case bareLocal && len(edges) == 1:
+		fmt.Printf("make one with: cyac token create <box> [<pname>] (or with --edge %s)\n", edges[0])
+	case bareLocal && len(edges) > 1:
+		fmt.Println("make one with: cyac token create <box> [<pname>] (or with --edge <edge>)")
+	case len(edges) == 1:
+		fmt.Printf("make one with: cyac token create --edge %s <box> [<pname>]\n", edges[0])
+	case len(edges) > 1:
+		fmt.Println("make one with: cyac token create --edge <edge> <box> [<pname>]")
 	case bareLocal:
 		fmt.Println("make one with: cyac token create <box> [<pname>]")
 	}

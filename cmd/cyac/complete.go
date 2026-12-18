@@ -73,6 +73,21 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+// completeEdge completes --edge with registered endpoint names.
+func completeEdge(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+	var eps []api.EndpointStatus
+	ask("/v1/endpoints", &eps)
+	var out []string
+	for _, ep := range eps {
+		desc := ep.Domain
+		if !ep.Active {
+			desc = "detached"
+		}
+		out = append(out, cobra.CompletionWithDesc(ep.Name, desc))
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
 // completeTenant completes --tenant with the tenants that have boxes,
 // and the default one.
 func completeTenant(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {

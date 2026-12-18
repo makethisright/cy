@@ -39,8 +39,8 @@ var testHosts = map[string]HostRecord{
 
 // testGrants are "tok" for pi.b, "box" for b, "cee" for c, "all" for the
 // tenant, and "old", which expired, for the tenant.
-func testGrants() map[string]Grant {
-	m := map[string]Grant{}
+func testGrants() map[string][]Grant {
+	m := map[string][]Grant{}
 	for tok, g := range map[string]Grant{
 		"tok": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "b", Port: "pi"}},
 		"box": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "b"}},
@@ -49,7 +49,7 @@ func testGrants() map[string]Grant {
 		"old": {Scope: token.Scope{Tenant: conf.DefaultTenant}, Expires: time.Now().Add(-time.Hour)},
 	} {
 		g.Hash = token.Hash(tok)
-		m[g.Hash] = g
+		m[g.Hash] = []Grant{g}
 	}
 	return m
 }
@@ -390,18 +390,18 @@ func TestBroker(t *testing.T) {
 		t.Errorf("%d %q", w.Code, w.Body.String())
 	}
 	// Only hashes reach the proxy, and only of live tokens.
-	if len(s.grants) != 1 || s.grants[token.Hash("tok")].Box != "a" {
+	if len(s.grants) != 1 || len(s.grants[token.Hash("tok")]) != 1 || s.grants[token.Hash("tok")][0].Box != "a" {
 		t.Errorf("grants %+v", s.grants)
 	}
 	if err := s.HostPolicy(context.Background(), "web.a.boxes.example.com"); err != nil {
 		t.Errorf("no certificate: %v", err)
 	}
-	if _, err := dialBroker(context.Background(), sock, "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
+	if _, err := dialBroker(context.Background(), sock, "", "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
 		t.Errorf("dialed a host that isn't exposed: %v", err)
 	}
 	// The proxy still thinks web.a is on 9090: refused, so that
 	// connection can't be pooled as 9090's.
-	if _, err := dialBroker(context.Background(), sock, "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
+	if _, err := dialBroker(context.Background(), sock, "", "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
 		t.Errorf("dialed a port that changed: %v", err)
 	}
 }

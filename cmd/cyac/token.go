@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/proxy"
 )
 
 // defaultExpiry is how long a new token works unless --expires says.
@@ -54,7 +53,7 @@ func tokenCmd() *cobra.Command {
 	}
 
 	var expires, note, tenant string
-	var onEdge bool
+	var tokenEdges []string
 	create := &cobra.Command{
 		Use:   "create (--tenant <tenant> | <box> [<pname>])",
 		Short: "Make a token for every box of a tenant, a box, or one named port of it",
@@ -68,10 +67,7 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 		},
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			req := api.NewToken{Tenant: tenant, Note: note}
-			if onEdge {
-				req.Edges = []string{proxy.RemoteEdge}
-			}
+			req := api.NewToken{Tenant: tenant, Note: note, Edges: tokenEdges}
 			if len(args) > 0 {
 				req.Box = boxName(args[0])
 			}
@@ -93,8 +89,9 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 	create.Flags().StringVar(&expires, "expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
 	create.Flags().StringVar(&note, "note", "", "what it's for, shown by ls")
 	create.Flags().StringVar(&tenant, "tenant", "", "open every box of this tenant")
-	create.Flags().BoolVar(&onEdge, "edge", false, "scope this token to the remote edge instead of the local proxy")
+	create.Flags().StringSliceVar(&tokenEdges, "edge", nil, "scope this token to the named edge (repeatable; default local)")
 	create.RegisterFlagCompletionFunc("tenant", completeTenant)
+	create.RegisterFlagCompletionFunc("edge", completeEdge)
 	create.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
 
 	expire := &cobra.Command{

@@ -414,11 +414,11 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 	peerBTok := "peer-b-token"
 	tb.reconcilePeer("home", proxy.State{
 		Hosts: map[string]proxy.HostRecord{
-			"web.app.edge.test": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: proxy.RemoteEdge},
+			"web.app.edge.test": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: "perimeter"},
 		},
 		Grants: []proxy.Grant{
-			{Hash: token.Hash(homeTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{proxy.RemoteEdge}}},
-			{Hash: token.Hash(forgedLocalTok), Scope: token.Scope{Tenant: "default", Edges: []string{proxy.LocalEdge, proxy.RemoteEdge}}},
+			{Hash: token.Hash(homeTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"perimeter"}}},
+			{Hash: token.Hash(forgedLocalTok), Scope: token.Scope{Tenant: "default", Edges: []string{proxy.LocalEdge, "perimeter"}}},
 		},
 	})
 	tb.reconcilePeer("peerB", proxy.State{
@@ -447,6 +447,55 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 	px.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("peer B grant opened home box: %d", w.Code)
+	}
+
+	// 5. Two named connectors sharing one client peer stay isolated and never
+	//    collide with another peer containing "/" or ":"; a shared multi-edge
+	//    token hash authorizes both peers on the same proxy.
+	if ownerKey("home", "west") == ownerKey("home/west", "") || ownerKey("home", "west") == ownerKey("home:west", "") {
+		t.Fatalf("ownerKey collision: %q", ownerKey("home", "west"))
+	}
+	sharedTok := "shared-multi-edge-token"
+	tb.reconcilePeer(ownerKey("home", "west"), proxy.State{
+		Edge: "west",
+		Hosts: map[string]proxy.HostRecord{
+			"west.app.edge.test": {Tenant: "default", Box: "app", Name: "west", Port: 8001, Edge: "west"},
+		},
+		Grants: []proxy.Grant{
+			{Hash: token.Hash(sharedTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"west", "perimeter"}}},
+		},
+	})
+	tb.reconcilePeer(ownerKey("home", "perimeter"), proxy.State{
+		Edge: "perimeter",
+		Hosts: map[string]proxy.HostRecord{
+			"perim.app.edge.test": {Tenant: "default", Box: "app", Name: "perim", Port: 8002, Edge: "perimeter"},
+		},
+		Grants: []proxy.Grant{
+			{Hash: token.Hash(sharedTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"west", "perimeter"}}},
+		},
+	})
+	if err := px.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := tb.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Hosts["west.app.edge.test"]; !ok {
+		t.Fatalf("home/west host lost: %+v", st.Hosts)
+	}
+	if _, ok := st.Hosts["perim.app.edge.test"]; !ok {
+		t.Fatalf("home/perimeter host lost: %+v", st.Hosts)
+	}
+	for _, host := range []string{"west.app.edge.test", "perim.app.edge.test"} {
+		r = httptest.NewRequest("GET", "https://"+host+"/", nil)
+		r.Header.Set("Authorization", "Bearer "+sharedTok)
+		w = httptest.NewRecorder()
+		px.ServeHTTP(w, r)
+		// Auth must pass (dial fails with 502 because no live yamux session).
+		if w.Code == http.StatusUnauthorized {
+			t.Fatalf("shared multi-edge token rejected for %s: %d", host, w.Code)
+		}
 	}
 }
 

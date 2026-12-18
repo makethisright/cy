@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/proxy"
 )
 
 func validEdge(name string) bool {
-	return name == proxy.LocalEdge || name == proxy.RemoteEdge
+	return conf.ValidName(name)
 }
 
 // Endpoint is a proxy serving exposed ports under a root domain: either
@@ -120,8 +121,8 @@ func NewEndpointRegistry(localDomain string) *EndpointRegistry {
 // Attach marks remote endpoint name active with req's domain and assigned
 // hostnames.
 func (r *EndpointRegistry) Attach(name string, req api.EdgeAttach) error {
-	if name != proxy.RemoteEdge {
-		return fmt.Errorf("unsupported endpoint name %q", name)
+	if !conf.ValidName(name) || name == proxy.LocalEdge {
+		return fmt.Errorf("invalid endpoint name %q", name)
 	}
 	domain := strings.TrimSuffix(strings.ToLower(req.Domain), ".")
 	if domain == "" {

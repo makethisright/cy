@@ -19,6 +19,7 @@ import (
 
 	"github.com/hashicorp/yamux"
 
+	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/proxy"
 )
 
@@ -96,8 +97,12 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 	}
 	defer sess.Close()
 
-	b.addSession(peer, sess)
-	defer b.removeSession(peer, sess)
+	var owner string
+	defer func() {
+		if owner != "" {
+			b.removeSession(owner, sess)
+		}
+	}()
 
 	// Cancel session when ctx ends.
 	done := make(chan struct{})
@@ -126,6 +131,8 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 		return fmt.Errorf("send initial ack: %w", err)
 	}
 
+	var boundEdge string
+	bound := false
 	var lastAssigned map[string]string
 	dec := json.NewDecoder(stream)
 	for {
@@ -136,7 +143,18 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 			}
 			return err
 		}
-		assigned := b.reconcilePeer(peer, st)
+		if st.Edge != "" && (!conf.ValidName(st.Edge) || st.Edge == proxy.LocalEdge) {
+			return fmt.Errorf("invalid connector edge name %q", st.Edge)
+		}
+		if !bound {
+			bound = true
+			boundEdge = st.Edge
+			owner = ownerKey(peer, st.Edge)
+			b.addSession(owner, sess)
+		} else if st.Edge != boundEdge {
+			return fmt.Errorf("connector edge name changed from %q to %q", boundEdge, st.Edge)
+		}
+		assigned := b.reconcilePeer(owner, st)
 		if !maps.Equal(assigned, lastAssigned) {
 			if err := enc.Encode(StateAck{Domain: b.Domain, Hosts: assigned}); err != nil {
 				return err
@@ -147,6 +165,12 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 			b.OnChange()
 		}
 	}
+}
+
+// ownerKey uniquely encodes a (peer, edge) pair so no peer name can collide
+// with another peer's named connector.
+func ownerKey(peer, edge string) string {
+	return fmt.Sprintf("%d:%s:%s", len(peer), peer, edge)
 }
 
 func (b *TunnelBackend) addSession(peer string, sess *yamux.Session) {
@@ -191,11 +215,12 @@ func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]st
 		hosts[h] = rec
 	}
 
-	// Never trust local edge scope from a remote peer; bind every accepted
-	// grant to proxy.RemoteEdge and the authenticated peer name.
+	// Never trust local edge scope from a remote peer; accept only grants
+	// carrying at least one non-local edge and bind them to proxy.RemoteEdge
+	// and the authenticated peer name.
 	grants := make([]proxy.Grant, 0, len(st.Grants))
 	for _, g := range st.Grants {
-		if !g.ForEdge(proxy.RemoteEdge) {
+		if !hasRemoteEdge(g.Edges) {
 			continue
 		}
 		g.Edges = []string{proxy.RemoteEdge}
@@ -220,6 +245,15 @@ func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]st
 		b.hostOwner[h] = peer
 	}
 	return assigned
+}
+
+func hasRemoteEdge(edges []string) bool {
+	for _, e := range edges {
+		if e != "" && e != proxy.LocalEdge {
+			return true
+		}
+	}
+	return false
 }
 
 // State implements proxy.Backend, returning all non-stale hosts and grants

@@ -13,7 +13,8 @@ self:
 let
   cfg = config.services.cyac;
   edgeServe = cfg.edge.serve;
-  edgeConnect = cfg.edge.connect;
+  edgeConnects = lib.filterAttrs (_: ec: ec.enable) cfg.edge.connect;
+  hasEdgeConnect = edgeConnects != { };
   localCA = cfg.proxy.localCA;
   ownCA = localCA.enable && localCA.certFile != null;
   edgeDomain = if edgeServe.domain != null then edgeServe.domain else cfg.proxy.domain;
@@ -268,51 +269,73 @@ in
         };
       };
 
-      connect = {
-        enable = lib.mkEnableOption "connecting this host's edge broker (/run/cyac/edge.sock) to a remote cyac edge server";
+      connect = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              enable = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether to run the connector for this named edge.";
+              };
 
-        server = lib.mkOption {
-          type = lib.types.str;
-          example = "tls://perimeter.example.com:443";
-          description = "Remote edge server URL (tls://<host>:443 or tcp://<host>:<port>).";
-        };
+              server = lib.mkOption {
+                type = lib.types.str;
+                example = "tls://perimeter.example.com:443";
+                description = "Remote edge server URL (tls://<host>:443 or tcp://<host>:<port>).";
+              };
 
-        serverName = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          example = "tunnel.perimeter.example.com";
-          description = "TLS SNI hostname for the edge tunnel (defaults to the host in server).";
-        };
+              serverName = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "tunnel.perimeter.example.com";
+                description = "TLS SNI hostname for the edge tunnel (defaults to the host in server).";
+              };
 
-        serverPin = lib.mkOption {
-          type = lib.types.str;
-          example = "sha256/...";
-          description = "Pinned SPKI digest (sha256/<base64>) of the remote edge server.";
-        };
+              serverPin = lib.mkOption {
+                type = lib.types.str;
+                example = "sha256/...";
+                description = "Pinned SPKI digest (sha256/<base64>) of the remote edge server.";
+              };
 
-        keyFile = lib.mkOption {
-          type = lib.types.str;
-          example = "/run/secrets/cyac-edge.key";
-          description = "Path to this host's edge private key PEM (loaded via systemd LoadCredential).";
-        };
+              keyFile = lib.mkOption {
+                type = lib.types.str;
+                example = "/run/secrets/cyac-edge.key";
+                description = "Path to this host's edge private key PEM (loaded via systemd LoadCredential).";
+              };
 
-        sessions = lib.mkOption {
-          type = lib.types.ints.positive;
-          default = 2;
-          description = "Number of concurrent mTLS + yamux sessions to maintain.";
-        };
+              sessions = lib.mkOption {
+                type = lib.types.ints.positive;
+                default = 2;
+                description = "Number of concurrent mTLS + yamux sessions to maintain.";
+              };
+            };
+          }
+        );
+        default = { };
+        description = ''
+          Named remote cyac edge servers to connect this host's edge broker
+          (/run/cyac/edge.sock) to. Each attribute name becomes the endpoint
+          name passed to `cyac expose --edge <name>` and spawns a
+          `cyedge-<name>.service` unit.
+        '';
       };
     };
   };
 
   config = lib.mkMerge [
     {
-      assertions = [
-        {
-          assertion = !edgeConnect.enable || cfg.enable;
-          message = "services.cyac.edge.connect requires services.cyac.enable = true.";
-        }
-      ];
+      assertions =
+        [
+          {
+            assertion = !hasEdgeConnect || cfg.enable;
+            message = "services.cyac.edge.connect requires services.cyac.enable = true.";
+          }
+        ]
+        ++ lib.mapAttrsToList (name: _: {
+          assertion = name != "local" && builtins.match "^[a-z][a-z0-9-]{0,30}$" name != null;
+          message = "services.cyac.edge.connect.${name}: edge name must match ^[a-z][a-z0-9-]{0,30}$ and must not be \"local\".";
+        }) edgeConnects;
     }
 
     (lib.mkIf (cfg.enable || edgeServe.enable) {
@@ -459,7 +482,7 @@ in
               "--proxy-group"
               "cyac-proxy"
             ]
-            ++ lib.optionals edgeConnect.enable [
+            ++ lib.optionals hasEdgeConnect [
               "--edge-group"
               "cyac-edge"
             ]
@@ -490,74 +513,79 @@ in
           '';
     })
 
-    (lib.mkIf edgeConnect.enable {
+    (lib.mkIf hasEdgeConnect {
       users.users.cyac-edge = {
         isSystemUser = true;
         group = "cyac-edge";
       };
       users.groups.cyac-edge = { };
-      systemd.services.cyedge = {
-        description = "cyac edge connector";
-        wantedBy = [ "multi-user.target" ];
-        wants = [
-          "network-online.target"
-          "cyac.service"
-        ];
-        after = [
-          "network-online.target"
-          "cyac.service"
-        ];
-        serviceConfig = {
-          ExecStart = lib.escapeShellArgs (
-            [
-              (lib.getExe cfg.package)
-              "edge"
-              "connect"
-              "--server"
-              edgeConnect.server
-              "--server-pin"
-              edgeConnect.serverPin
-              "--key"
-              "%d/edge.key"
-              "--sessions"
-              (toString edgeConnect.sessions)
-            ]
-            ++ lib.optionals (edgeConnect.serverName != null) [
-              "--server-name"
-              edgeConnect.serverName
-            ]
-          );
-          LoadCredential = [ "edge.key:${edgeConnect.keyFile}" ];
-          User = "cyac-edge";
-          Group = "cyac-edge";
-          SupplementaryGroups = [ "cyac" ];
-          NoNewPrivileges = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectKernelLogs = true;
-          ProtectControlGroups = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectProc = "invisible";
-          RestrictAddressFamilies = [
-            "AF_UNIX"
-            "AF_INET"
-            "AF_INET6"
+      systemd.services = lib.mapAttrs' (
+        name: ec:
+        lib.nameValuePair "cyedge-${name}" {
+          description = "cyac edge connector (${name})";
+          wantedBy = [ "multi-user.target" ];
+          wants = [
+            "network-online.target"
+            "cyac.service"
           ];
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          SystemCallFilter = [ "@system-service" ];
-          Restart = "on-failure";
-        };
-      };
+          after = [
+            "network-online.target"
+            "cyac.service"
+          ];
+          serviceConfig = {
+            ExecStart = lib.escapeShellArgs (
+              [
+                (lib.getExe cfg.package)
+                "edge"
+                "connect"
+                "--name"
+                name
+                "--server"
+                ec.server
+                "--server-pin"
+                ec.serverPin
+                "--key"
+                "%d/edge.key"
+                "--sessions"
+                (toString ec.sessions)
+              ]
+              ++ lib.optionals (ec.serverName != null) [
+                "--server-name"
+                ec.serverName
+              ]
+            );
+            LoadCredential = [ "edge.key:${ec.keyFile}" ];
+            User = "cyac-edge";
+            Group = "cyac-edge";
+            SupplementaryGroups = [ "cyac" ];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectKernelLogs = true;
+            ProtectControlGroups = true;
+            ProtectClock = true;
+            ProtectHostname = true;
+            ProtectProc = "invisible";
+            RestrictAddressFamilies = [
+              "AF_UNIX"
+              "AF_INET"
+              "AF_INET6"
+            ];
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = [ "@system-service" ];
+            Restart = "on-failure";
+          };
+        }
+      ) edgeConnects;
     })
   ];
 }
