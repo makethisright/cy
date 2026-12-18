@@ -449,11 +449,14 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 		t.Fatalf("peer B grant opened home box: %d", w.Code)
 	}
 
-	// 5. Two named connectors sharing one client peer ("home/west" and
-	//    "home/perimeter") keep separate routes, and a shared multi-edge token
-	//    hash authorizes both peers on the same proxy.
+	// 5. Two named connectors sharing one client peer stay isolated and never
+	//    collide with another peer containing "/" or ":"; a shared multi-edge
+	//    token hash authorizes both peers on the same proxy.
+	if ownerKey("home", "west") == ownerKey("home/west", "") || ownerKey("home", "west") == ownerKey("home:west", "") {
+		t.Fatalf("ownerKey collision: %q", ownerKey("home", "west"))
+	}
 	sharedTok := "shared-multi-edge-token"
-	tb.reconcilePeer("home/west", proxy.State{
+	tb.reconcilePeer(ownerKey("home", "west"), proxy.State{
 		Edge: "west",
 		Hosts: map[string]proxy.HostRecord{
 			"west.app.edge.test": {Tenant: "default", Box: "app", Name: "west", Port: 8001, Edge: "west"},
@@ -462,7 +465,7 @@ func TestEndToEndTunnelAndMultiBackend(t *testing.T) {
 			{Hash: token.Hash(sharedTok), Scope: token.Scope{Tenant: "default", Box: "app", Edges: []string{"west", "perimeter"}}},
 		},
 	})
-	tb.reconcilePeer("home/perimeter", proxy.State{
+	tb.reconcilePeer(ownerKey("home", "perimeter"), proxy.State{
 		Edge: "perimeter",
 		Hosts: map[string]proxy.HostRecord{
 			"perim.app.edge.test": {Tenant: "default", Box: "app", Name: "perim", Port: 8002, Edge: "perimeter"},

@@ -333,12 +333,11 @@ func daemon(socket string, o daemonOptions) error {
 			return nil, fmt.Errorf("invalid edge name %q", edge)
 		}
 		edgeTablesMu.Lock()
-		et, ok := edgeTables[edge]
-		edgeTablesMu.Unlock()
-		if ok {
+		defer edgeTablesMu.Unlock()
+		if et, ok := edgeTables[edge]; ok {
 			return et, nil
 		}
-		et = &proxy.Table{
+		et := &proxy.Table{
 			Conf:   confDir,
 			Leases: table.Leases,
 			Routes: routes,
@@ -351,13 +350,7 @@ func daemon(socket string, o daemonOptions) error {
 		if err := et.Reload(); err != nil {
 			return nil, err
 		}
-		edgeTablesMu.Lock()
-		if existing, ok := edgeTables[edge]; ok {
-			edgeTablesMu.Unlock()
-			return existing, nil
-		}
 		edgeTables[edge] = et
-		edgeTablesMu.Unlock()
 		return et, nil
 	}
 	// Boxes get their files once they run, and again when they change.
