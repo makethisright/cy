@@ -24,14 +24,20 @@ I make `cy` for myself, and I break formats, APIs and conventions whenever it is
 for me. Please do not expect stable footing, at least not yet.
 
 * cloud-hypervisor, runsc (aka gVisor) and runc (the bones of docker) support
-* network ingress via a shared proxy server, enters VMs via vsock
+* boots most standard containers, but also can boot `systemd` as PID 1, making it more of a
+  classic VM
+* all data is on a real block device (ZFS zvol) using ext4, not overlayfs/virtiofs.
+* the root disk is replaced when the image changes (and `Root=keep` is not set)
+* every VOLUME definition from the container is mounted from a secondary data disk and
+  seeded once
 * network egress via dedicated network namespace, attachable service containers
   (mostly credential-injecting proxies for now) and gateways, either using the upstream
-  directly or via a wireguard config.
+  directly (with private ranges locked down) or via a wireguard config.
 * a daemon to put in your VM, facilitating...
   * credential injection into VMs on a tenant and box level
   * spawning a fully-functional terminal inside your box
   * delivering host proxy terminated HTTP traffic into your box
   * metrics
+  * all of that over vsock; the NIC is for egress only
 * a proxy on the host, plus the ability to peer a different machine to share ingress routing
   from that machine (i.e. a cheap VPS forwards traffic to your Mini PC at home)
