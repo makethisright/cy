@@ -97,9 +97,12 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 	}
 	defer sess.Close()
 
-	owner := ownerKey(peer, "")
-	b.addSession(owner, sess)
-	defer func() { b.removeSession(owner, sess) }()
+	var owner string
+	defer func() {
+		if owner != "" {
+			b.removeSession(owner, sess)
+		}
+	}()
 
 	// Cancel session when ctx ends.
 	done := make(chan struct{})
@@ -146,11 +149,8 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 		if !bound {
 			bound = true
 			boundEdge = st.Edge
-			if st.Edge != "" {
-				nextOwner := ownerKey(peer, st.Edge)
-				b.moveSession(owner, nextOwner, sess)
-				owner = nextOwner
-			}
+			owner = ownerKey(peer, st.Edge)
+			b.addSession(owner, sess)
 		} else if st.Edge != boundEdge {
 			return fmt.Errorf("connector edge name changed from %q to %q", boundEdge, st.Edge)
 		}
@@ -180,26 +180,6 @@ func (b *TunnelBackend) addSession(peer string, sess *yamux.Session) {
 	if ps == nil {
 		ps = &peerState{}
 		b.peers[peer] = ps
-	}
-	ps.sessions = append(ps.sessions, sess)
-}
-
-func (b *TunnelBackend) moveSession(from, to string, sess *yamux.Session) {
-	if from == to {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if ps := b.peers[from]; ps != nil {
-		ps.sessions = slices.DeleteFunc(ps.sessions, func(s *yamux.Session) bool { return s == sess })
-		if len(ps.sessions) == 0 {
-			b.Alloc.PeerDisconnected(from)
-		}
-	}
-	ps := b.peers[to]
-	if ps == nil {
-		ps = &peerState{}
-		b.peers[to] = ps
 	}
 	ps.sessions = append(ps.sessions, sess)
 }
