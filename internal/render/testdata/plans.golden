@@ -198,16 +198,16 @@ up:
     	chain forward {
     		type filter hook forward priority 0; policy accept;
     		iifname "cys0-3" ether saddr != 02:c7:ac:00:00:03 drop
+    		iifname "cys0-3" ether type != { ip, arp } drop
     		iifname "cys0-3" ether type ip ip saddr != 10.42.0.3 drop
     		iifname "cys0-3" ether type arp arp saddr ip != 10.42.0.3 drop
-    		iifname "cys0-3" ether type ip6 drop
     	}
     	chain input {
     		type filter hook input priority 0; policy accept;
     		iifname "cys0-3" ether saddr != 02:c7:ac:00:00:03 drop
+    		iifname "cys0-3" ether type != { ip, arp } drop
     		iifname "cys0-3" ether type ip ip saddr != 10.42.0.3 drop
     		iifname "cys0-3" ether type arp arp saddr ip != 10.42.0.3 drop
-    		iifname "cys0-3" ether type ip6 drop
     	}
     }
     >>>
@@ -258,16 +258,16 @@ up:
     	chain forward {
     		type filter hook forward priority 0; policy accept;
     		iifname "cyb0-4" ether saddr != 02:c7:ac:00:00:04 drop
+    		iifname "cyb0-4" ether type != { ip, arp } drop
     		iifname "cyb0-4" ether type ip ip saddr != 10.42.0.4 drop
     		iifname "cyb0-4" ether type arp arp saddr ip != 10.42.0.4 drop
-    		iifname "cyb0-4" ether type ip6 drop
     	}
     	chain input {
     		type filter hook input priority 0; policy accept;
     		iifname "cyb0-4" ether saddr != 02:c7:ac:00:00:04 drop
+    		iifname "cyb0-4" ether type != { ip, arp } drop
     		iifname "cyb0-4" ether type ip ip saddr != 10.42.0.4 drop
     		iifname "cyb0-4" ether type arp arp saddr ip != 10.42.0.4 drop
-    		iifname "cyb0-4" ether type ip6 drop
     	}
     }
     >>>
@@ -310,16 +310,16 @@ up:
     	chain forward {
     		type filter hook forward priority 0; policy accept;
     		iifname "cyb0-4" ether saddr != 02:c7:ac:00:00:04 drop
+    		iifname "cyb0-4" ether type != { ip, arp } drop
     		iifname "cyb0-4" ether type ip ip saddr != 10.42.0.4 drop
     		iifname "cyb0-4" ether type arp arp saddr ip != 10.42.0.4 drop
-    		iifname "cyb0-4" ether type ip6 drop
     	}
     	chain input {
     		type filter hook input priority 0; policy accept;
     		iifname "cyb0-4" ether saddr != 02:c7:ac:00:00:04 drop
+    		iifname "cyb0-4" ether type != { ip, arp } drop
     		iifname "cyb0-4" ether type ip ip saddr != 10.42.0.4 drop
     		iifname "cyb0-4" ether type arp arp saddr ip != 10.42.0.4 drop
-    		iifname "cyb0-4" ether type ip6 drop
     	}
     }
     >>>
@@ -367,16 +367,16 @@ up:
     	chain forward {
     		type filter hook forward priority 0; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
+    		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type ip6 drop
     	}
     	chain input {
     		type filter hook input priority 0; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
+    		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type ip6 drop
     	}
     }
     >>>
@@ -420,16 +420,16 @@ up:
     	chain forward {
     		type filter hook forward priority 0; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
+    		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type ip6 drop
     	}
     	chain input {
     		type filter hook input priority 0; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
+    		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type ip6 drop
     	}
     }
     >>>
