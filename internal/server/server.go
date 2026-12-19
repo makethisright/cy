@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -620,26 +621,23 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
-	var waitMu sync.Mutex
-	waited := false
+	var outDone atomic.Bool
 	inDone := make(chan struct{})
 	go func() {
 		defer close(inDone)
 		io.Copy(tty, buf) // client keystrokes; ends when the conn closes
-		waitMu.Lock()
-		if !waited {
+		if !outDone.Load() {
 			cmd.Process.Kill()
 		}
-		waitMu.Unlock()
-		tty.Close()
 	}()
-	io.Copy(conn, tty) // command output; ends when the command exits or tty closes
-	waitMu.Lock()
-	err = cmd.Wait()
-	waited = true
-	waitMu.Unlock()
+	_, copyErr := io.Copy(conn, tty) // command output; ends when the command exits
+	outDone.Store(true)
 	conn.Close()
 	<-inDone
+	if copyErr != nil && !errors.Is(copyErr, syscall.EIO) {
+		cmd.Process.Kill()
+	}
+	err = cmd.Wait()
 	slog.Info("exec ended", "box", name, "pid", cmd.Process.Pid, "err", err)
 }
 
