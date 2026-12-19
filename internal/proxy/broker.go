@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/makethisright/cy/internal/api"
 )
 
 // The broker is how the proxy, which runs unprivileged and on no box's
@@ -43,10 +45,17 @@ const DefaultBroker = "/run/cyac/proxy.sock"
 const DefaultEdgeBroker = "/run/cyac/edge.sock"
 
 type brokerRequest struct {
-	Op   string `json:"op"`
-	Edge string `json:"edge,omitempty"`
-	Host string `json:"host,omitempty"`
-	Port uint16 `json:"port,omitempty"`
+	Op     string          `json:"op"`
+	Edge   string          `json:"edge,omitempty"`
+	Host   string          `json:"host,omitempty"`
+	Port   uint16          `json:"port,omitempty"`
+	Attach *api.EdgeAttach `json:"attach,omitempty"`
+}
+
+// EdgeController handles endpoint attach/detach requests on the edge broker.
+type EdgeController struct {
+	Attach func(edge string, req api.EdgeAttach) error
+	Detach func(edge string) error
 }
 
 // ServeBroker answers the proxy on ln from t, opening connections with
@@ -58,6 +67,16 @@ func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, er
 // ServeBrokerFunc answers broker requests on ln using tableFor(req.Edge)
 // to select the routing table for each request.
 func ServeBrokerFunc(ln *net.UnixListener, tableFor func(edge string) (*Table, error), dial func(Target) (net.Conn, error)) error {
+	return serveBroker(ln, tableFor, dial, EdgeController{}, 1024)
+}
+
+// ServeEdgeBroker answers edge broker requests on ln, including endpoint
+// attach/detach handled by ctrl.
+func ServeEdgeBroker(ln *net.UnixListener, tableFor func(edge string) (*Table, error), dial func(Target) (net.Conn, error), ctrl EdgeController) error {
+	return serveBroker(ln, tableFor, dial, ctrl, 64<<10)
+}
+
+func serveBroker(ln *net.UnixListener, tableFor func(edge string) (*Table, error), dial func(Target) (net.Conn, error), ctrl EdgeController, maxLine int64) error {
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
@@ -65,22 +84,48 @@ func ServeBrokerFunc(ln *net.UnixListener, tableFor func(edge string) (*Table, e
 		}
 		go func() {
 			defer c.Close()
-			if err := broker(c, tableFor, dial); err != nil {
+			if err := broker(c, tableFor, dial, ctrl, maxLine); err != nil {
 				slog.Warn("proxy broker", "err", err)
 			}
 		}()
 	}
 }
 
-func broker(c *net.UnixConn, tableFor func(string) (*Table, error), dial func(Target) (net.Conn, error)) error {
+func broker(c *net.UnixConn, tableFor func(string) (*Table, error), dial func(Target) (net.Conn, error), ctrl EdgeController, maxLine int64) error {
 	c.SetDeadline(time.Now().Add(30 * time.Second))
-	// A request is a short line; the proxy is not trusted with more.
-	line, err := bufio.NewReader(io.LimitReader(c, 1024)).ReadBytes('\n')
+	// A request is a short line; the peer is not trusted with more.
+	line, err := bufio.NewReader(io.LimitReader(c, maxLine)).ReadBytes('\n')
 	if err != nil {
 		return err
 	}
 	var req brokerRequest
 	if err := json.Unmarshal(line, &req); err != nil {
+		return err
+	}
+	switch req.Op {
+	case "attach":
+		if ctrl.Attach == nil {
+			return fmt.Errorf("unknown request %q", req.Op)
+		}
+		if req.Attach == nil {
+			fmt.Fprintf(c, "ERR missing attach payload\n")
+			return errors.New("missing attach payload")
+		}
+		if err := ctrl.Attach(req.Edge, *req.Attach); err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			return err
+		}
+		_, err := fmt.Fprint(c, "OK\n")
+		return err
+	case "detach":
+		if ctrl.Detach == nil {
+			return fmt.Errorf("unknown request %q", req.Op)
+		}
+		if err := ctrl.Detach(req.Edge); err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			return err
+		}
+		_, err := fmt.Fprint(c, "OK\n")
 		return err
 	}
 	t, err := tableFor(req.Edge)
@@ -159,6 +204,36 @@ func (u *UnixBroker) State(ctx context.Context) (State, error) {
 	}
 	defer c.Close()
 	return st, json.NewDecoder(c).Decode(&st)
+}
+
+// Attach registers u.Edge and its assigned hosts with the daemon over the edge broker.
+func (u *UnixBroker) Attach(ctx context.Context, req api.EdgeAttach) error {
+	return u.statusOp(ctx, brokerRequest{Op: "attach", Edge: u.Edge, Attach: &req})
+}
+
+// Detach marks u.Edge inactive on the daemon over the edge broker.
+func (u *UnixBroker) Detach(ctx context.Context) error {
+	return u.statusOp(ctx, brokerRequest{Op: "detach", Edge: u.Edge})
+}
+
+func (u *UnixBroker) statusOp(ctx context.Context, req brokerRequest) error {
+	c, err := brokerCall(ctx, u.Socket, req)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	line, err := bufio.NewReader(io.LimitReader(c, 4096)).ReadString('\n')
+	if err != nil {
+		return err
+	}
+	line = strings.TrimSpace(line)
+	if line == "OK" {
+		return nil
+	}
+	if r, ok := strings.CutPrefix(line, "ERR "); ok {
+		return errors.New(r)
+	}
+	return fmt.Errorf("broker answered %q", line)
 }
 
 // Dial asks the daemon for a connection to host's box on port.

@@ -357,7 +357,8 @@ func daemon(socket string, o daemonOptions) error {
 			return err
 		}
 		slog.Info("edge broker listening", "socket", o.EdgeBroker)
-		go func() { log.Fatal(proxy.ServeBrokerFunc(ebl, edgeTableFor, dialBox)) }()
+		ctrl := proxy.EdgeController{Attach: srv.AttachEndpoint, Detach: srv.DetachEndpoint}
+		go func() { log.Fatal(proxy.ServeEdgeBroker(ebl, edgeTableFor, dialBox, ctrl)) }()
 	}
 
 	// Boxes are their units' business; they outlive the daemon.

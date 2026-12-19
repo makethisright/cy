@@ -85,23 +85,27 @@ func (s *Server) attachEndpoint(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
+	return nil, s.AttachEndpoint(r.PathValue("name"), req)
+}
+
+// AttachEndpoint registers or updates remote endpoint name.
+func (s *Server) AttachEndpoint(name string, req api.EdgeAttach) error {
 	if !conf.ValidName(name) || name == proxy.LocalEdge {
-		return nil, fmt.Errorf("invalid endpoint name %q", name)
+		return fmt.Errorf("invalid endpoint name %q", name)
 	}
 	domain := strings.TrimSuffix(strings.ToLower(req.Domain), ".")
 	if domain == "" {
-		return nil, errors.New("endpoint domain is required")
+		return errors.New("endpoint domain is required")
 	}
 	hosts := make(map[string]string, len(req.Hosts))
 	seen := make(map[string]bool, len(req.Hosts))
 	for k, v := range req.Hosts {
 		v = strings.TrimSuffix(strings.ToLower(v), ".")
 		if v == "" {
-			return nil, fmt.Errorf("empty host for %q", k)
+			return fmt.Errorf("empty host for %q", k)
 		}
 		if seen[v] {
-			return nil, fmt.Errorf("host %q is assigned to more than one port", v)
+			return fmt.Errorf("host %q is assigned to more than one port", v)
 		}
 		seen[v] = true
 		hosts[k] = v
@@ -115,13 +119,17 @@ func (s *Server) attachEndpoint(r *http.Request) (any, error) {
 	}}
 	s.endpointMu.Unlock()
 	slog.Info("endpoint attached", "name", name, "domain", domain, "hosts", len(hosts))
-	return nil, s.notifyRoutes()
+	return s.notifyRoutes()
 }
 
 func (s *Server) detachEndpoint(r *http.Request) (any, error) {
-	name := r.PathValue("name")
+	return nil, s.DetachEndpoint(r.PathValue("name"))
+}
+
+// DetachEndpoint marks remote endpoint name inactive.
+func (s *Server) DetachEndpoint(name string) error {
 	if name == proxy.LocalEdge {
-		return nil, errors.New("cannot detach local endpoint")
+		return errors.New("cannot detach local endpoint")
 	}
 	s.endpointMu.Lock()
 	if ep, ok := s.remotes[name]; ok {
@@ -130,7 +138,7 @@ func (s *Server) detachEndpoint(r *http.Request) (any, error) {
 	}
 	s.endpointMu.Unlock()
 	slog.Info("endpoint detached", "name", name)
-	return nil, s.notifyRoutes()
+	return s.notifyRoutes()
 }
 
 func forRouteHosts(ep endpoint, box string, r proxy.Route, fn func(portName, host string)) {

@@ -557,7 +557,6 @@ in
             LoadCredential = [ "edge.key:${ec.keyFile}" ];
             User = "cyac-edge";
             Group = "cyac-edge";
-            SupplementaryGroups = [ "cyac" ];
             NoNewPrivileges = true;
             ProtectSystem = "strict";
             ProtectHome = true;

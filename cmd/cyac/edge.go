@@ -23,7 +23,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/client"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/edge"
 	"github.com/makethisright/cy/internal/proxy"
@@ -103,7 +102,6 @@ same node alongside tunneled peers.`,
 	f.StringVar(&co.Key, "key", "", "edge private key PEM (ML-DSA-65+, ECDSA P-384+, or newer) (required)")
 	f.IntVar(&co.Sessions, "sessions", 2, "concurrent mTLS + yamux sessions")
 	f.StringVar(&co.Broker, "broker", proxy.DefaultEdgeBroker, "daemon's edge broker socket")
-	f.StringVar(&co.Socket, "socket", env("CYAC_SOCKET", api.DefaultSocket), "daemon API socket for attach/detach")
 
 	status := &cobra.Command{
 		Use:   "status",
@@ -235,7 +233,6 @@ type edgeConnectOptions struct {
 	Key        string
 	Sessions   int
 	Broker     string
-	Socket     string
 }
 
 func connectEdge(o edgeConnectOptions) error {
@@ -278,12 +275,11 @@ func connectEdge(o edgeConnectOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	apiCli := client.New(o.Socket).WithTimeout(5 * time.Second)
+	broker := &proxy.UnixBroker{Socket: o.Broker, Edge: o.Name}
 	tlsCfg := edge.ClientTLSConfig(id, serverName, serverPin)
-	epPath := "/v1/endpoints/" + url.PathEscape(o.Name)
 
 	conn := &edge.Connector{
-		Broker:   &proxy.UnixBroker{Socket: o.Broker, Edge: o.Name},
+		Broker:   broker,
 		Sessions: o.Sessions,
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			d := &tls.Dialer{
@@ -294,7 +290,9 @@ func connectEdge(o edgeConnectOptions) error {
 		},
 		OnAttach: func(ack edge.StateAck, sessions int, rtt time.Duration) error {
 			req := api.EdgeAttach{Domain: ack.Domain, Hosts: ack.Hosts, Sessions: sessions, RTT: rtt}
-			if err := apiCli.Do("PUT", epPath, req, nil); err != nil {
+			actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := broker.Attach(actx, req); err != nil {
 				slog.Warn("edge attach failed", "name", o.Name, "err", err)
 				return err
 			}
@@ -303,7 +301,9 @@ func connectEdge(o edgeConnectOptions) error {
 		},
 		OnDetach: func() error {
 			slog.Info("all edge sessions down, detaching", "name", o.Name)
-			if err := apiCli.Do("DELETE", epPath, nil, nil); err != nil {
+			dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := broker.Detach(dctx); err != nil {
 				slog.Warn("edge detach failed", "name", o.Name, "err", err)
 				return err
 			}
