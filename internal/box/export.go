@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path"
 	"strings"
+	"syscall"
 
 	"github.com/makethisright/cy/internal/sh"
 )
@@ -140,7 +141,7 @@ func (s Store) Reidentify(name, oldHost string, newKeys bool) error {
 				return err
 			}
 		}
-		if host, err := root.ReadFile("etc/hostname"); err == nil && oldHost != "" && strings.TrimSpace(string(host)) == oldHost {
+		if oldHost != "" && hostnameMatches(root, oldHost) {
 			drop = append(drop, "etc/hostname", "etc/hosts")
 		}
 		for _, name := range drop {
@@ -150,4 +151,31 @@ func (s Store) Reidentify(name, oldHost string, newKeys bool) error {
 		}
 		return nil
 	}, mount{s.DiskPath(name), "rw"})
+}
+
+const maxHostnameFile = 4096
+
+// hostnameMatches checks whether root's etc/hostname is a regular file whose
+// trimmed content equals oldHost. Lstat rejects symlinks (os.Root follows
+// in-root symlinks even with O_NOFOLLOW); O_NOFOLLOW|O_NONBLOCK, SameFile,
+// and a size cap guard against TOCTOU races, FIFOs, and oversized files.
+func hostnameMatches(root *os.Root, oldHost string) bool {
+	lfi, err := root.Lstat("etc/hostname")
+	if err != nil || !lfi.Mode().IsRegular() || lfi.Size() > maxHostnameFile {
+		return false
+	}
+	f, err := root.OpenFile("etc/hostname", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) || fi.Size() > maxHostnameFile {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxHostnameFile+1))
+	if err != nil || len(data) > maxHostnameFile {
+		return false
+	}
+	return strings.TrimSpace(string(data)) == oldHost
 }
