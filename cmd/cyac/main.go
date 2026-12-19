@@ -266,9 +266,11 @@ func daemon(socket string, o daemonOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := lock(dir); err != nil {
+	lockFile, err := lock(dir)
+	if err != nil {
 		return err
 	}
+	defer lockFile.Close()
 	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "conf", confDir, "socket", socket)
 	routes := filepath.Join(dir, "routes")
 	tokens, err := token.Open(filepath.Join(dir, "tokens.db"))
@@ -543,21 +545,21 @@ func caHandler(domain string, caPEM []byte) http.Handler {
 	})
 }
 
-// lock takes an exclusive lock on dir for the life of the process, so
-// only one daemon serves it.
-func lock(dir string) error {
+// lock takes an exclusive lock on dir and returns the open lock file. The
+// caller must keep the file open for as long as the lock should be held.
+func lock(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// Released when the process exits.
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("%s is in use by another cyac daemon", dir)
+		f.Close()
+		return nil, fmt.Errorf("%s is in use by another cyac daemon", dir)
 	}
-	return nil
+	return f, nil
 }
 
 var validDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
