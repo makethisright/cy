@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -93,8 +94,12 @@ func (r Runtime) Start(m *driver.Machine) error {
 	if m.Addr.Gateway.IsValid() {
 		gw = m.Addr.Gateway.String()
 	}
-	cmdline := fmt.Sprintf("console=ttyS0 ip=%s::%s:%s:%s:eth0:off",
-		m.Addr.IP, gw, mask, m.Init.Hostname)
+	console := "ttyS0"
+	if runtime.GOARCH == "arm64" {
+		console = "ttyAMA0"
+	}
+	cmdline := fmt.Sprintf("console=%s ip=%s::%s:%s:%s:eth0:off",
+		console, m.Addr.IP, gw, mask, m.Init.Hostname)
 
 	log, in, err := driver.OpenConsole(m)
 	if err != nil {
