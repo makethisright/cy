@@ -85,7 +85,11 @@ func (r Runtime) Start(m *driver.Machine) error {
 	if err := os.Mkdir(rootfs(m), 0o755); err != nil {
 		return err
 	}
-	if err := sh.Run("mount", m.Disk, rootfs(m)); err != nil {
+	rootArgs := []string{m.Disk, rootfs(m)}
+	if m.Confined {
+		rootArgs = []string{"-o", "nodev", m.Disk, rootfs(m)}
+	}
+	if err := sh.Run("mount", rootArgs...); err != nil {
 		return err
 	}
 	// The zvol may have grown since the last start (DiskSize). A container
@@ -100,7 +104,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 		if err := os.Mkdir(dataDir(m), 0o700); err != nil {
 			return err
 		}
-		if err := sh.Run("mount", "-o", "discard", m.Data, dataDir(m)); err != nil {
+		if err := sh.Run("mount", "-o", "discard,nodev", m.Data, dataDir(m)); err != nil {
 			return err
 		}
 		if err := checkVolumes(dataDir(m), m.Init.Volumes); err != nil {
@@ -284,8 +288,9 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 			Devices:     devices,
 			CgroupsPath: "/cyac/" + m.Name,
 			Resources: &specs.LinuxResources{
-				Memory: &specs.LinuxMemory{Limit: &mem},
-				CPU:    &specs.LinuxCPU{Quota: &quota, Period: &period},
+				Memory:  &specs.LinuxMemory{Limit: &mem},
+				CPU:     &specs.LinuxCPU{Quota: &quota, Period: &period},
+				Devices: deviceRules(m.Confined),
 			},
 			MaskedPaths:   []string{"/proc/kcore", "/proc/keys", "/proc/timer_list", "/sys/firmware"},
 			ReadonlyPaths: []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"},
@@ -307,6 +312,30 @@ var boxCaps = slices.Concat(confinedCaps, []string{
 	"CAP_SYS_CHROOT", "CAP_SYS_ADMIN", "CAP_SYS_NICE", "CAP_SYS_RESOURCE",
 	"CAP_MKNOD", "CAP_LEASE",
 })
+
+// deviceRules installs a deny-all cgroup device rule with only the standard
+// pseudo-devices allowed; unconfined boxes also get /dev/console and /dev/net/tun.
+func deviceRules(confined bool) []specs.LinuxDeviceCgroup {
+	num := func(v int64) *int64 { return &v }
+	rules := []specs.LinuxDeviceCgroup{
+		{Allow: false, Access: "rwm"},
+		{Allow: true, Type: "c", Major: num(1), Minor: num(3), Access: "rwm"}, // /dev/null
+		{Allow: true, Type: "c", Major: num(1), Minor: num(5), Access: "rwm"}, // /dev/zero
+		{Allow: true, Type: "c", Major: num(1), Minor: num(7), Access: "rwm"}, // /dev/full
+		{Allow: true, Type: "c", Major: num(1), Minor: num(8), Access: "rwm"}, // /dev/random
+		{Allow: true, Type: "c", Major: num(1), Minor: num(9), Access: "rwm"}, // /dev/urandom
+		{Allow: true, Type: "c", Major: num(5), Minor: num(0), Access: "rwm"}, // /dev/tty
+		{Allow: true, Type: "c", Major: num(5), Minor: num(2), Access: "rwm"}, // /dev/ptmx
+		{Allow: true, Type: "c", Major: num(136), Access: "rwm"},              // /dev/pts/*
+	}
+	if !confined {
+		rules = append(rules,
+			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(5), Minor: num(1), Access: "rwm"},   // /dev/console
+			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(10), Minor: num(200), Access: "rwm"}, // /dev/net/tun
+		)
+	}
+	return rules
+}
 
 // baseMounts is the container's /proc, /dev, /sys and tmpfs mounts. A box
 // gets a writable cgroup subtree for systemd; a confined machine doesn't.
