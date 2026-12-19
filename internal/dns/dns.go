@@ -42,10 +42,13 @@ const Dir = "/run/cyac-dns"
 // order they are tried.
 var DefaultUpstreams = []string{"1.1.1.1", "1.0.0.1"}
 
-// inFlight caps the queries (UDP) and connections (TCP) served at once;
-// more are dropped, so a box that floods the resolver gets timeouts, not
-// the host's memory.
-const inFlight = 256
+// inFlight caps concurrent UDP queries and concurrent TCP connections
+// separately, so idle TCP connections cannot starve UDP resolution.
+// tcpPerClient caps concurrent TCP connections from one source address.
+const (
+	inFlight     = 256
+	tcpPerClient = 16
+)
 
 // Zone is what one gateway's resolver knows.
 type Zone struct {
@@ -294,19 +297,10 @@ func reply(h dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, 
 // Serve answers UDP queries on pc and TCP queries on l until ctx ends.
 // Either may be nil.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
-	slots := make(chan struct{}, inFlight)
-	tryRun := func(fn func()) bool {
-		select {
-		case slots <- struct{}{}:
-			go func() {
-				defer func() { <-slots }()
-				fn()
-			}()
-			return true
-		default:
-			return false
-		}
-	}
+	udpSlots := make(chan struct{}, inFlight)
+	tcpSlots := make(chan struct{}, inFlight)
+	var tcpMu sync.Mutex
+	tcpByIP := map[netip.Addr]int{}
 	if pc != nil {
 		defer pc.Close()
 		go func() {
@@ -321,10 +315,10 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 					continue
 				}
 				select {
-				case slots <- struct{}{}:
+				case udpSlots <- struct{}{}:
 					query := append([]byte(nil), buf[:n]...)
 					go func() {
-						defer func() { <-slots }()
+						defer func() { <-udpSlots }()
 						ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 						defer cancel()
 						if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
@@ -344,9 +338,38 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 				if err != nil {
 					return
 				}
-				if !tryRun(func() { s.serveTCP(ctx, c) }) {
+				src, ok := c.RemoteAddr().(*net.TCPAddr)
+				if !ok {
 					c.Close()
+					continue
 				}
+				ip := src.AddrPort().Addr().Unmap()
+				select {
+				case tcpSlots <- struct{}{}:
+				default:
+					c.Close()
+					continue
+				}
+				tcpMu.Lock()
+				if tcpByIP[ip] >= tcpPerClient {
+					tcpMu.Unlock()
+					<-tcpSlots
+					c.Close()
+					continue
+				}
+				tcpByIP[ip]++
+				tcpMu.Unlock()
+				go func() {
+					defer func() {
+						tcpMu.Lock()
+						if tcpByIP[ip]--; tcpByIP[ip] == 0 {
+							delete(tcpByIP, ip)
+						}
+						tcpMu.Unlock()
+						<-tcpSlots
+					}()
+					s.serveTCP(ctx, c)
+				}()
 			}
 		}()
 	}
@@ -366,7 +389,9 @@ func (s *Server) serveTCP(ctx context.Context, c net.Conn) {
 		if err != nil {
 			return
 		}
-		ans := s.Answer(ctx, src.AddrPort().Addr(), query)
+		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ans := s.Answer(qctx, src.AddrPort().Addr(), query)
+		cancel()
 		if ans == nil || writeTCP(c, ans) != nil {
 			return
 		}

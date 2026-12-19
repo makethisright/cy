@@ -351,3 +351,41 @@ func TestCacheBypassAndHeaderChecks(t *testing.T) {
 		t.Error("cacheTTL accepted a query (QR=0)")
 	}
 }
+
+func TestTCPCannotStarveUDP(t *testing.T) {
+	s := server(t, nil)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Serve(ctx, pc, l)
+
+	var conns []net.Conn
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	for range tcpPerClient + 4 {
+		c, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+
+	q := query(t, "a.cyac.internal.", dnsmessage.TypeA)
+	ans, err := exchange(ctx, "udp", pc.LocalAddr().String(), q)
+	if err != nil {
+		t.Fatalf("udp starved by tcp connections: %v", err)
+	}
+	if rcode, _ := parse(t, ans); rcode != dnsmessage.RCodeRefused {
+		t.Errorf("udp rcode = %v, want REFUSED", rcode)
+	}
+}
