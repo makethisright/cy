@@ -176,12 +176,12 @@ func TestTokens(t *testing.T) {
 		t.Fatal("create acme tenant token")
 	}
 	for q, want := range map[string][]int64{
-		"":              {port.ID, box.ID, tenant.ID, other.ID},
-		"?box=a":        all,
+		"":                {port.ID, box.ID, tenant.ID, other.ID},
+		"?box=a":          all,
 		"?box=a&port=web": all,
 		"?box=a&port=api": {box.ID, tenant.ID},
-		"?box=b":        {tenant.ID},
-		"?box=a.acme":   {other.ID},
+		"?box=b":          {tenant.ID},
+		"?box=a.acme":     {other.ID},
 	} {
 		if got := ids(q); !slices.Equal(got, want) {
 			t.Errorf("ls%s: %v, want %v", q, got, want)

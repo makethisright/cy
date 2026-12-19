@@ -21,12 +21,12 @@ import (
 
 // fakeRuntime records the machine it started; the workload exits at once.
 type fakeRuntime struct {
-	name      string
-	kind      driver.LinkKind
+	name       string
+	kind       driver.LinkKind
 	missing    bool
 	cleanupErr error
 	started    *driver.Machine
-	cleanedUp []string
+	cleanedUp  []string
 }
 
 func (f *fakeRuntime) Name() string { return f.name }
@@ -36,10 +36,10 @@ func (f *fakeRuntime) Available() error {
 	}
 	return nil
 }
-func (f *fakeRuntime) LinkKind() driver.LinkKind                              { return f.kind }
-func (f *fakeRuntime) Start(m *driver.Machine) error                          { f.started = m; return nil }
-func (f *fakeRuntime) Stop(*driver.Machine) error                             { return nil }
-func (f *fakeRuntime) Running(*driver.Machine) bool                           { return false }
+func (f *fakeRuntime) LinkKind() driver.LinkKind     { return f.kind }
+func (f *fakeRuntime) Start(m *driver.Machine) error { f.started = m; return nil }
+func (f *fakeRuntime) Stop(*driver.Machine) error    { return nil }
+func (f *fakeRuntime) Running(*driver.Machine) bool  { return false }
 func (f *fakeRuntime) Cleanup(m *driver.Machine) error {
 	f.cleanedUp = append(f.cleanedUp, m.RunDir)
 	return f.cleanupErr

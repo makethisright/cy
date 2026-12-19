@@ -355,7 +355,7 @@ func deviceRules(confined bool) []specs.LinuxDeviceCgroup {
 	}
 	if !confined {
 		rules = append(rules,
-			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(5), Minor: num(1), Access: "rwm"},   // /dev/console
+			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(5), Minor: num(1), Access: "rwm"},    // /dev/console
 			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(10), Minor: num(200), Access: "rwm"}, // /dev/net/tun
 		)
 	}

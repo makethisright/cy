@@ -20,13 +20,13 @@ type execFakeRuntime struct {
 	cmd func([]string) *exec.Cmd
 }
 
-func (f execFakeRuntime) Name() string                                       { return "fake" }
-func (f execFakeRuntime) Available() error                                   { return nil }
-func (f execFakeRuntime) LinkKind() driver.LinkKind                          { return driver.Tap }
-func (f execFakeRuntime) Start(*driver.Machine) error                        { return nil }
-func (f execFakeRuntime) Stop(*driver.Machine) error                         { return nil }
-func (f execFakeRuntime) Running(*driver.Machine) bool                       { return true }
-func (f execFakeRuntime) Cleanup(*driver.Machine) error                      { return nil }
+func (f execFakeRuntime) Name() string                  { return "fake" }
+func (f execFakeRuntime) Available() error              { return nil }
+func (f execFakeRuntime) LinkKind() driver.LinkKind     { return driver.Tap }
+func (f execFakeRuntime) Start(*driver.Machine) error   { return nil }
+func (f execFakeRuntime) Stop(*driver.Machine) error    { return nil }
+func (f execFakeRuntime) Running(*driver.Machine) bool  { return true }
+func (f execFakeRuntime) Cleanup(*driver.Machine) error { return nil }
 func (f execFakeRuntime) Command(_ *driver.Machine, a []string) (*exec.Cmd, error) {
 	return f.cmd(a), nil
 }
