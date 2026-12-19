@@ -615,13 +615,31 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	conn, buf, err := upgrade(w, api.ExecUpgrade)
 	if err != nil {
 		cmd.Process.Kill()
+		_ = cmd.Wait()
 		return
 	}
 	defer conn.Close()
 
-	go io.Copy(tty, buf) // client keystrokes; ends when the conn closes
-	io.Copy(conn, tty)   // command output; ends when the command exits
+	var waitMu sync.Mutex
+	waited := false
+	inDone := make(chan struct{})
+	go func() {
+		defer close(inDone)
+		io.Copy(tty, buf) // client keystrokes; ends when the conn closes
+		waitMu.Lock()
+		if !waited {
+			cmd.Process.Kill()
+		}
+		waitMu.Unlock()
+		tty.Close()
+	}()
+	io.Copy(conn, tty) // command output; ends when the command exits or tty closes
+	waitMu.Lock()
 	err = cmd.Wait()
+	waited = true
+	waitMu.Unlock()
+	conn.Close()
+	<-inDone
 	slog.Info("exec ended", "box", name, "pid", cmd.Process.Pid, "err", err)
 }
 
@@ -632,7 +650,11 @@ func upgrade(w http.ResponseWriter, token string) (net.Conn, *bufio.ReadWriter, 
 		return nil, nil, err
 	}
 	fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", token)
-	return conn, buf, buf.Flush()
+	if err := buf.Flush(); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return conn, buf, nil
 }
 
 // console streams the tail of the box's console log, then follows it, and
