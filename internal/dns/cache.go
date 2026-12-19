@@ -66,7 +66,7 @@ func (c *cache) put(key string, msg []byte) {
 func cacheTTL(msg []byte) (time.Duration, bool) {
 	var p dnsmessage.Parser
 	h, err := p.Start(msg)
-	if err != nil || h.Truncated || (h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError) {
+	if err != nil || !h.Response || h.Truncated || (h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError) {
 		return 0, false
 	}
 	if err := p.SkipAllQuestions(); err != nil {

@@ -16,6 +16,7 @@ package dns
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"log"
 	"maps"
@@ -206,6 +207,12 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 	if err != nil || h.Response {
 		return nil
 	}
+	if h.OpCode != 0 {
+		return reply(h, nil, dnsmessage.RCodeNotImplemented, nil)
+	}
+	if binary.BigEndian.Uint16(query[4:6]) != 1 {
+		return reply(h, nil, dnsmessage.RCodeFormatError, nil)
+	}
 	q, err := p.Question()
 	if err != nil {
 		return reply(h, nil, dnsmessage.RCodeFormatError, nil)
@@ -231,6 +238,17 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 	}
 	if s.Forward == nil || len(z.Upstreams) == 0 {
 		return reply(h, &q, dnsmessage.RCodeRefused, nil)
+	}
+	// Bypass the shared cache for RD=0 and CD=1 queries so referrals or
+	// unvalidated answers cannot poison normal RD=1, CD=0 clients.
+	cacheable := h.RecursionDesired && !h.CheckingDisabled
+	if !cacheable {
+		ans, err := s.Forward(ctx, z.Upstreams, query)
+		if err != nil {
+			s.logf("%s %s via %v: %v", q.Name, q.Type, z.Upstreams, err)
+			return reply(h, &q, dnsmessage.RCodeServerFailure, nil)
+		}
+		return ans
 	}
 	key := name + " " + q.Type.String() + " " + q.Class.String()
 	cached, fresh := s.cache.get(key, h.ID)

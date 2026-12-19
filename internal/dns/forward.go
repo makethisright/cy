@@ -78,8 +78,8 @@ func exchange(ctx context.Context, network, addr string, query []byte) ([]byte, 
 			return nil, err
 		}
 	}
-	if len(ans) < 12 || len(query) < 2 || ans[0] != query[0] || ans[1] != query[1] {
-		return nil, errors.New("upstream answer is short or has the wrong ID")
+	if len(ans) < 12 || len(query) < 2 || ans[0] != query[0] || ans[1] != query[1] || ans[2]&0x80 == 0 {
+		return nil, errors.New("upstream answer is short, not a response, or has the wrong ID")
 	}
 	return ans, nil
 }

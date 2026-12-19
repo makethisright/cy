@@ -305,3 +305,49 @@ func TestZoneTenant(t *testing.T) {
 		t.Errorf("names = %v, want web.cyac.internal at %v", got, c.Boxes["web.acme"].Address)
 	}
 }
+
+func TestCacheBypassAndHeaderChecks(t *testing.T) {
+	calls := 0
+	s := server(t, func(_ context.Context, _ []string, q []byte) ([]byte, error) {
+		calls++
+		var p dnsmessage.Parser
+		h, _ := p.Start(q)
+		qq, _ := p.Question()
+		if !h.RecursionDesired || h.CheckingDisabled {
+			return reply(h, &qq, dnsmessage.RCodeSuccess, nil), nil
+		}
+		addr := netip.MustParseAddr("192.0.2.1")
+		return reply(h, &qq, dnsmessage.RCodeSuccess, &addr), nil
+	})
+	build := func(h dnsmessage.Header, qs ...dnsmessage.Question) []byte {
+		b := dnsmessage.NewBuilder(nil, h)
+		b.StartQuestions()
+		for _, q := range qs {
+			b.Question(q)
+		}
+		msg, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	qq := dnsmessage.Question{Name: dnsmessage.MustNewName("example.com."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
+
+	// RD=0 and CD=1 must not poison the cache for RD=1, CD=0 clients.
+	s.Answer(context.Background(), boxA, build(dnsmessage.Header{ID: 7, RecursionDesired: false}, qq))
+	s.Answer(context.Background(), boxA, build(dnsmessage.Header{ID: 7, RecursionDesired: true, CheckingDisabled: true}, qq))
+	if rcode, addrs := parse(t, s.Answer(context.Background(), boxA, build(dnsmessage.Header{ID: 7, RecursionDesired: true}, qq))); rcode != dnsmessage.RCodeSuccess || len(addrs) != 1 || calls != 3 {
+		t.Fatalf("after RD=0/CD=1: rcode=%v addrs=%v calls=%d", rcode, addrs, calls)
+	}
+
+	// Non-query OpCode and QDCount != 1 are rejected before forwarding.
+	if rcode, _ := parse(t, s.Answer(context.Background(), boxA, build(dnsmessage.Header{ID: 7, OpCode: 1, RecursionDesired: true}, qq))); rcode != dnsmessage.RCodeNotImplemented {
+		t.Errorf("non-query opcode: got %v, want NOTIMP", rcode)
+	}
+	if rcode, _ := parse(t, s.Answer(context.Background(), boxA, build(dnsmessage.Header{ID: 7, RecursionDesired: true}, qq, qq))); rcode != dnsmessage.RCodeFormatError {
+		t.Errorf("QDCount=2: got %v, want FORMERR", rcode)
+	}
+	if _, ok := cacheTTL(query(t, "example.com.", dnsmessage.TypeA)); ok {
+		t.Error("cacheTTL accepted a query (QR=0)")
+	}
+}
