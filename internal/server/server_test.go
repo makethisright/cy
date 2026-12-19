@@ -168,12 +168,27 @@ func TestTokens(t *testing.T) {
 		return ids
 	}
 	all := []int64{port.ID, box.ID, tenant.ID}
+	os.MkdirAll(filepath.Join(s.Conf, "acme"), 0o755)
+	os.WriteFile(filepath.Join(s.Conf, "acme", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
+	os.WriteFile(filepath.Join(s.Conf, "acme", "a.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
+	var other api.Token
+	if call(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: "acme"}, &other) != 200 {
+		t.Fatal("create acme tenant token")
+	}
 	for q, want := range map[string][]int64{
-		"": all, "?box=a": all, "?box=a&port=web": all, "?box=a&port=api": {box.ID, tenant.ID}, "?box=b": {tenant.ID},
+		"":              {port.ID, box.ID, tenant.ID, other.ID},
+		"?box=a":        all,
+		"?box=a&port=web": all,
+		"?box=a&port=api": {box.ID, tenant.ID},
+		"?box=b":        {tenant.ID},
+		"?box=a.acme":   {other.ID},
 	} {
 		if got := ids(q); !slices.Equal(got, want) {
 			t.Errorf("ls%s: %v, want %v", q, got, want)
 		}
+	}
+	if code := call(t, h, "DELETE", "/v1/tokens/"+strconv.FormatInt(other.ID, 10), nil, nil); code != 200 {
+		t.Fatalf("delete acme token: %d", code)
 	}
 
 	if call(t, h, "POST", "/v1/tokens/"+itoa(box.ID)+"/expire", api.Expire{}, nil) != 200 ||
