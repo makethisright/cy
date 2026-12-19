@@ -21,10 +21,10 @@ import (
 
 // Machine is everything a driver needs to know about one box.
 type Machine struct {
-	Name string
-	Disk string // the box's root disk: its zvol's device
-	Data string // the box's data disk, or empty if it has none; volumes are in Init.Volumes
-	RunDir  string // private scratch dir; exists only while running
+	Name   string
+	Disk   string // the box's root disk: its zvol's device
+	Data   string // the box's data disk, or empty if it has none; volumes are in Init.Volumes
+	RunDir string // private scratch dir; exists only while running
 	// The init's console: runtimes append its output to ConsoleLog, which
 	// outlives the run, and feed it input from the FIFO at ConsoleIn.
 	ConsoleLog string
