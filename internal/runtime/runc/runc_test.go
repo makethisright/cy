@@ -36,14 +36,12 @@ func TestConfinedSpec(t *testing.T) {
 			t.Errorf("confined=%v: /dev/net/tun=%v", confined, tun)
 		}
 		devs := spec.Linux.Resources.Devices
-		if len(devs) == 0 || devs[0].Allow || devs[0].Access != "rwm" {
-			t.Errorf("confined=%v: first device rule = %+v, want deny-all rwm", confined, devs)
-		}
-		tunRule := slices.ContainsFunc(devs, func(d specs.LinuxDeviceCgroup) bool {
-			return d.Allow && d.Type == "c" && d.Major != nil && *d.Major == 10 && d.Minor != nil && *d.Minor == 200
-		})
-		if tunRule == confined {
-			t.Errorf("confined=%v: /dev/net/tun cgroup rule=%v", confined, tunRule)
+		if confined {
+			if len(devs) == 0 || devs[0].Allow || devs[0].Access != "rwm" {
+				t.Errorf("confined=true: first device rule = %+v, want deny-all rwm", devs)
+			}
+		} else if len(devs) != 0 {
+			t.Errorf("confined=false: unexpected device rules = %+v", devs)
 		}
 	}
 }

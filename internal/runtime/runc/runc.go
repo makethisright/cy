@@ -315,7 +315,7 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 			Resources: &specs.LinuxResources{
 				Memory:  &specs.LinuxMemory{Limit: &mem},
 				CPU:     &specs.LinuxCPU{Quota: &quota, Period: &period},
-				Devices: deviceRules(m.Confined),
+				Devices: confinedDeviceRules(m.Confined),
 			},
 			MaskedPaths:   []string{"/proc/kcore", "/proc/keys", "/proc/timer_list", "/sys/firmware"},
 			ReadonlyPaths: []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"},
@@ -338,11 +338,14 @@ var boxCaps = slices.Concat(confinedCaps, []string{
 	"CAP_MKNOD", "CAP_LEASE",
 })
 
-// deviceRules installs a deny-all cgroup device rule with only the standard
-// pseudo-devices allowed; unconfined boxes also get /dev/console and /dev/net/tun.
-func deviceRules(confined bool) []specs.LinuxDeviceCgroup {
+// confinedDeviceRules installs a deny-all cgroup device rule with only the
+// standard pseudo-devices allowed for confined services.
+func confinedDeviceRules(confined bool) []specs.LinuxDeviceCgroup {
+	if !confined {
+		return nil
+	}
 	num := func(v int64) *int64 { return &v }
-	rules := []specs.LinuxDeviceCgroup{
+	return []specs.LinuxDeviceCgroup{
 		{Allow: false, Access: "rwm"},
 		{Allow: true, Type: "c", Major: num(1), Minor: num(3), Access: "rwm"}, // /dev/null
 		{Allow: true, Type: "c", Major: num(1), Minor: num(5), Access: "rwm"}, // /dev/zero
@@ -353,13 +356,6 @@ func deviceRules(confined bool) []specs.LinuxDeviceCgroup {
 		{Allow: true, Type: "c", Major: num(5), Minor: num(2), Access: "rwm"}, // /dev/ptmx
 		{Allow: true, Type: "c", Major: num(136), Access: "rwm"},              // /dev/pts/*
 	}
-	if !confined {
-		rules = append(rules,
-			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(5), Minor: num(1), Access: "rwm"},    // /dev/console
-			specs.LinuxDeviceCgroup{Allow: true, Type: "c", Major: num(10), Minor: num(200), Access: "rwm"}, // /dev/net/tun
-		)
-	}
-	return rules
 }
 
 // baseMounts is the container's /proc, /dev, /sys and tmpfs mounts. A box
