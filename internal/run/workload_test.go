@@ -339,7 +339,7 @@ func TestReseedWhy(t *testing.T) {
 
 func TestCleanupPreservesRunDirOnError(t *testing.T) {
 	dir := t.TempDir()
-	r := &Runner{Dir: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
+	r := &Runner{State: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
 	runDir := r.bare(conf.KindBox, "a").RunDir
 	sentinel := filepath.Join(runDir, "keep")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
