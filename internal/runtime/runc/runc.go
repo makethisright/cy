@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -194,7 +195,7 @@ func (r Runtime) status(m *driver.Machine) (specs.ContainerState, error) {
 	return "", nil
 }
 
-func (r Runtime) Cleanup(m *driver.Machine) {
+func (r Runtime) Cleanup(m *driver.Machine) error {
 	err := r.run("delete", "--force", containerID(m))
 	// Delete fails for a container that was never there; only one it
 	// leaves behind matters. Its netns keeps its legs, so the next start
@@ -204,8 +205,32 @@ func (r Runtime) Cleanup(m *driver.Machine) {
 	} else if serr != nil {
 		log.Printf("%s: can't confirm %s is gone: %v", m.Name, containerID(m), serr)
 	}
-	sh.Run("umount", rootfs(m))
-	sh.Run("umount", dataDir(m))
+	var errs []error
+	for _, p := range []string{rootfs(m), dataDir(m)} {
+		if uerr := sh.Run("umount", p); uerr != nil && isMounted(p, m.RunDir) {
+			errs = append(errs, fmt.Errorf("umount %s: %w", p, uerr))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// isMounted reports whether path is a different filesystem from parent (or
+// cannot be ruled out due to a stat error other than ENOENT).
+func isMounted(path, parent string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	pfi, err := os.Lstat(parent)
+	if err != nil {
+		return true
+	}
+	st, ok1 := fi.Sys().(*syscall.Stat_t)
+	pst, ok2 := pfi.Sys().(*syscall.Stat_t)
+	if !ok1 || !ok2 {
+		return true
+	}
+	return st.Dev != pst.Dev
 }
 
 // Dial connects from the box's netns. Not under gVisor: its netstack

@@ -161,8 +161,16 @@ func (r *Runner) run(ctx context.Context, kind string, rt driver.Runtime, m *dri
 // cleanup removes what any runtime may have left of a workload's run.
 func (r *Runner) cleanup(kind, name string) {
 	m := r.bare(kind, name)
+	failed := false
 	for _, rt := range r.Runtimes {
-		rt.Cleanup(m)
+		if err := rt.Cleanup(m); err != nil {
+			log.Printf("%s: %s cleanup: %v", name, rt.Name(), err)
+			failed = true
+		}
+	}
+	if failed {
+		log.Printf("%s: leaving %s in place because cleanup failed", name, m.RunDir)
+		return
 	}
 	os.RemoveAll(m.RunDir)
 }
