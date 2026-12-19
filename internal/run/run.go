@@ -235,24 +235,25 @@ func (r *Runner) Stop(kind, name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
+	var cleanupErr error
 	if isWorkload(kind) {
-		r.cleanup(kind, name)
+		cleanupErr = r.cleanup(kind, name)
 	}
 	path := r.path(kind, name)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return cleanupErr
 	} else if err != nil {
-		return err
+		return errors.Join(cleanupErr, err)
 	}
 	var down []render.Step
 	if err := json.Unmarshal(data, &down); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return errors.Join(cleanupErr, fmt.Errorf("%s: %w", path, err))
 	}
 	for _, s := range down {
 		r.Exec(s) // Down tolerates objects that aren't there
 	}
-	return os.Remove(path)
+	return errors.Join(cleanupErr, os.Remove(path))
 }
 
 func (r *Runner) path(kind, name string) string {

@@ -113,7 +113,15 @@ stdenv.mkDerivation {
       grep -qx "CONFIG_$o=y" .config || { echo "CONFIG_$o didn't stick (missing dependency?)"; exit 1; }
     done
   '';
-  buildPhase = "make -j$NIX_BUILD_CORES vmlinux";
-  installPhase = "cp vmlinux $out";
+  buildPhase =
+    if stdenv.hostPlatform.isAarch64 then
+      "make -j$NIX_BUILD_CORES Image"
+    else
+      "make -j$NIX_BUILD_CORES vmlinux";
+  installPhase =
+    if stdenv.hostPlatform.isAarch64 then
+      "cp arch/arm64/boot/Image $out"
+    else
+      "cp vmlinux $out";
   dontFixup = true;
 }

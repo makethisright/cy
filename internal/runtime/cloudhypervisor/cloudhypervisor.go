@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -33,7 +34,10 @@ import (
 	"github.com/makethisright/cy/internal/driver"
 )
 
-const binary = "cloud-hypervisor"
+var (
+	chBinary     = "cloud-hypervisor"
+	startRetries = 50
+)
 
 // Runtime implements driver.Runtime.
 type Runtime struct {
@@ -51,9 +55,9 @@ func (Runtime) LinkKind() driver.LinkKind        { return driver.Tap }
 func socket(m *driver.Machine) string            { return filepath.Join(m.RunDir, "ch.sock") }
 func pidFile(m *driver.Machine) string           { return filepath.Join(m.RunDir, "ch.pid") }
 func vsock(m *driver.Machine) string             { return filepath.Join(m.RunDir, "v.sock") }
-func (Runtime) Cleanup(m *driver.Machine)        {}
+func (Runtime) Cleanup(m *driver.Machine) error  { return nil }
 func (r Runtime) Running(m *driver.Machine) bool { return pid(m) > 0 }
-func (Runtime) Name() string                     { return binary }
+func (Runtime) Name() string                     { return "cloud-hypervisor" }
 
 func (r Runtime) Available() error {
 	kvm, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -61,7 +65,7 @@ func (r Runtime) Available() error {
 		return err
 	}
 	kvm.Close()
-	if _, err := exec.LookPath(binary); err != nil {
+	if _, err := exec.LookPath(chBinary); err != nil {
 		return err
 	}
 	if _, err = os.Stat(r.Init); err != nil {
@@ -90,8 +94,12 @@ func (r Runtime) Start(m *driver.Machine) error {
 	if m.Addr.Gateway.IsValid() {
 		gw = m.Addr.Gateway.String()
 	}
-	cmdline := fmt.Sprintf("console=ttyS0 ip=%s::%s:%s:%s:eth0:off",
-		m.Addr.IP, gw, mask, m.Init.Hostname)
+	console := "ttyS0"
+	if runtime.GOARCH == "arm64" {
+		console = "ttyAMA0"
+	}
+	cmdline := fmt.Sprintf("console=%s ip=%s::%s:%s:%s:eth0:off",
+		console, m.Addr.IP, gw, mask, m.Init.Hostname)
 
 	log, in, err := driver.OpenConsole(m)
 	if err != nil {
@@ -122,7 +130,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 	if m.Data != "" {
 		args = append(args, "path="+m.Data+",id=data,image_type=raw")
 	}
-	cmd := exec.Command(binary, args...)
+	cmd := exec.Command(chBinary, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, log, log
 	// Its own session, so a signal to the daemon's process group (Ctrl-C
 	// on a foreground daemon) doesn't reach it; the daemon stops it.
@@ -135,19 +143,27 @@ func (r Runtime) Start(m *driver.Machine) error {
 	// pid() would report it running.
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+	abort := func() {
+		cmd.Process.Kill()
+		<-exited
+		os.Remove(pidFile(m))
+	}
 	if err := os.WriteFile(pidFile(m), []byte(strconv.Itoa(p)), 0o600); err != nil {
+		abort()
 		return err
 	}
-	for range 50 {
+	for range startRetries {
 		if _, err := os.Stat(socket(m)); err == nil {
 			return nil
 		}
 		select {
 		case err := <-exited:
+			os.Remove(pidFile(m))
 			return fmt.Errorf("cloud-hypervisor exited: %v", err)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	abort()
 	return errors.New("cloud-hypervisor didn't come up")
 }
 

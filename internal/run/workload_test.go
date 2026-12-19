@@ -21,11 +21,12 @@ import (
 
 // fakeRuntime records the machine it started; the workload exits at once.
 type fakeRuntime struct {
-	name      string
-	kind      driver.LinkKind
-	missing   bool
-	started   *driver.Machine
-	cleanedUp []string
+	name       string
+	kind       driver.LinkKind
+	missing    bool
+	cleanupErr error
+	started    *driver.Machine
+	cleanedUp  []string
 }
 
 func (f *fakeRuntime) Name() string { return f.name }
@@ -35,11 +36,14 @@ func (f *fakeRuntime) Available() error {
 	}
 	return nil
 }
-func (f *fakeRuntime) LinkKind() driver.LinkKind                              { return f.kind }
-func (f *fakeRuntime) Start(m *driver.Machine) error                          { f.started = m; return nil }
-func (f *fakeRuntime) Stop(*driver.Machine) error                             { return nil }
-func (f *fakeRuntime) Running(*driver.Machine) bool                           { return false }
-func (f *fakeRuntime) Cleanup(m *driver.Machine)                              { f.cleanedUp = append(f.cleanedUp, m.RunDir) }
+func (f *fakeRuntime) LinkKind() driver.LinkKind     { return f.kind }
+func (f *fakeRuntime) Start(m *driver.Machine) error { f.started = m; return nil }
+func (f *fakeRuntime) Stop(*driver.Machine) error    { return nil }
+func (f *fakeRuntime) Running(*driver.Machine) bool  { return false }
+func (f *fakeRuntime) Cleanup(m *driver.Machine) error {
+	f.cleanedUp = append(f.cleanedUp, m.RunDir)
+	return f.cleanupErr
+}
 func (f *fakeRuntime) Command(*driver.Machine, []string) (*exec.Cmd, error)   { return nil, nil }
 func (f *fakeRuntime) Dial(*driver.Machine, netip.AddrPort) (net.Conn, error) { return nil, nil }
 func (f *fakeRuntime) Metrics(*driver.Machine) (api.Metrics, error)           { return api.Metrics{}, nil }
@@ -330,5 +334,24 @@ func TestReseedWhy(t *testing.T) {
 	}
 	if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1", Root: "keep"}, kept); err != nil || why == "" {
 		t.Errorf("forced: got %q, %v", why, err)
+	}
+}
+
+func TestCleanupPreservesRunDirOnError(t *testing.T) {
+	dir := t.TempDir()
+	r := &Runner{Dir: dir, State: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
+	runDir := r.bare(conf.KindBox, "a").RunDir
+	sentinel := filepath.Join(runDir, "keep")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sentinel, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stop(conf.KindBox, "a"); err == nil {
+		t.Fatal("expected Stop to return cleanup error")
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Errorf("expected %s to remain after cleanup error: %v", sentinel, err)
 	}
 }

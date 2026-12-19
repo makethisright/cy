@@ -30,7 +30,7 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 	}
 	out := []api.Token{}
 	for _, t := range toks {
-		if box == "" || t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port) {
+		if box == "" || (t.Tenant == conf.TenantOf(box) && (t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port))) {
 			out = append(out, s.apiToken(t, routes))
 		}
 	}

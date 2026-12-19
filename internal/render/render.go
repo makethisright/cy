@@ -285,9 +285,9 @@ func networkLegName(n *conf.Network) string { return fmt.Sprintf("cynl%d", n.Ind
 // one IPv4 address, so a machine's source address is its identity.
 func pin(ifname string, addr netip.Addr) string {
 	return fmt.Sprintf(`		iifname %[1]q ether saddr != %[2]s drop
+		iifname %[1]q ether type != { ip, arp } drop
 		iifname %[1]q ether type ip ip saddr != %[3]s drop
 		iifname %[1]q ether type arp arp saddr ip != %[3]s drop
-		iifname %[1]q ether type ip6 drop
 `, ifname, MAC(addr), addr)
 }
 

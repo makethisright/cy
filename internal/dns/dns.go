@@ -16,6 +16,7 @@ package dns
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"log"
 	"maps"
@@ -41,10 +42,13 @@ const Dir = "/run/cyac-dns"
 // order they are tried.
 var DefaultUpstreams = []string{"1.1.1.1", "1.0.0.1"}
 
-// inFlight caps the queries (UDP) and connections (TCP) served at once;
-// more are dropped, so a box that floods the resolver gets timeouts, not
-// the host's memory.
-const inFlight = 256
+// inFlight caps concurrent UDP queries and concurrent TCP connections
+// separately, so idle TCP connections cannot starve UDP resolution.
+// tcpPerClient caps concurrent TCP connections from one source address.
+const (
+	inFlight     = 256
+	tcpPerClient = 16
+)
 
 // Zone is what one gateway's resolver knows.
 type Zone struct {
@@ -206,6 +210,12 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 	if err != nil || h.Response {
 		return nil
 	}
+	if h.OpCode != 0 {
+		return reply(h, nil, dnsmessage.RCodeNotImplemented, nil)
+	}
+	if binary.BigEndian.Uint16(query[4:6]) != 1 {
+		return reply(h, nil, dnsmessage.RCodeFormatError, nil)
+	}
 	q, err := p.Question()
 	if err != nil {
 		return reply(h, nil, dnsmessage.RCodeFormatError, nil)
@@ -231,6 +241,17 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 	}
 	if s.Forward == nil || len(z.Upstreams) == 0 {
 		return reply(h, &q, dnsmessage.RCodeRefused, nil)
+	}
+	// Bypass the shared cache for RD=0 and CD=1 queries so referrals or
+	// unvalidated answers cannot poison normal RD=1, CD=0 clients.
+	cacheable := h.RecursionDesired && !h.CheckingDisabled
+	if !cacheable {
+		ans, err := s.Forward(ctx, z.Upstreams, query)
+		if err != nil {
+			s.logf("%s %s via %v: %v", q.Name, q.Type, z.Upstreams, err)
+			return reply(h, &q, dnsmessage.RCodeServerFailure, nil)
+		}
+		return ans
 	}
 	key := name + " " + q.Type.String() + " " + q.Class.String()
 	cached, fresh := s.cache.get(key, h.ID)
@@ -276,19 +297,10 @@ func reply(h dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, 
 // Serve answers UDP queries on pc and TCP queries on l until ctx ends.
 // Either may be nil.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
-	slots := make(chan struct{}, inFlight)
-	tryRun := func(fn func()) bool {
-		select {
-		case slots <- struct{}{}:
-			go func() {
-				defer func() { <-slots }()
-				fn()
-			}()
-			return true
-		default:
-			return false
-		}
-	}
+	udpSlots := make(chan struct{}, inFlight)
+	tcpSlots := make(chan struct{}, inFlight)
+	var tcpMu sync.Mutex
+	tcpByIP := map[netip.Addr]int{}
 	if pc != nil {
 		defer pc.Close()
 		go func() {
@@ -303,10 +315,10 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 					continue
 				}
 				select {
-				case slots <- struct{}{}:
+				case udpSlots <- struct{}{}:
 					query := append([]byte(nil), buf[:n]...)
 					go func() {
-						defer func() { <-slots }()
+						defer func() { <-udpSlots }()
 						ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 						defer cancel()
 						if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
@@ -326,9 +338,38 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 				if err != nil {
 					return
 				}
-				if !tryRun(func() { s.serveTCP(ctx, c) }) {
+				src, ok := c.RemoteAddr().(*net.TCPAddr)
+				if !ok {
 					c.Close()
+					continue
 				}
+				ip := src.AddrPort().Addr().Unmap()
+				select {
+				case tcpSlots <- struct{}{}:
+				default:
+					c.Close()
+					continue
+				}
+				tcpMu.Lock()
+				if tcpByIP[ip] >= tcpPerClient {
+					tcpMu.Unlock()
+					<-tcpSlots
+					c.Close()
+					continue
+				}
+				tcpByIP[ip]++
+				tcpMu.Unlock()
+				go func() {
+					defer func() {
+						tcpMu.Lock()
+						if tcpByIP[ip]--; tcpByIP[ip] == 0 {
+							delete(tcpByIP, ip)
+						}
+						tcpMu.Unlock()
+						<-tcpSlots
+					}()
+					s.serveTCP(ctx, c)
+				}()
 			}
 		}()
 	}
@@ -348,7 +389,9 @@ func (s *Server) serveTCP(ctx context.Context, c net.Conn) {
 		if err != nil {
 			return
 		}
-		ans := s.Answer(ctx, src.AddrPort().Addr(), query)
+		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ans := s.Answer(qctx, src.AddrPort().Addr(), query)
+		cancel()
 		if ans == nil || writeTCP(c, ans) != nil {
 			return
 		}

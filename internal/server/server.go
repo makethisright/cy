@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -615,12 +616,27 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	conn, buf, err := upgrade(w, api.ExecUpgrade)
 	if err != nil {
 		cmd.Process.Kill()
+		_ = cmd.Wait()
 		return
 	}
 	defer conn.Close()
 
-	go io.Copy(tty, buf) // client keystrokes; ends when the conn closes
-	io.Copy(conn, tty)   // command output; ends when the command exits
+	var outDone atomic.Bool
+	inDone := make(chan struct{})
+	go func() {
+		defer close(inDone)
+		io.Copy(tty, buf) // client keystrokes; ends when the conn closes
+		if !outDone.Load() {
+			cmd.Process.Kill()
+		}
+	}()
+	_, copyErr := io.Copy(conn, tty) // command output; ends when the command exits
+	outDone.Store(true)
+	conn.Close()
+	<-inDone
+	if copyErr != nil && !errors.Is(copyErr, syscall.EIO) {
+		cmd.Process.Kill()
+	}
 	err = cmd.Wait()
 	slog.Info("exec ended", "box", name, "pid", cmd.Process.Pid, "err", err)
 }
@@ -632,7 +648,11 @@ func upgrade(w http.ResponseWriter, token string) (net.Conn, *bufio.ReadWriter, 
 		return nil, nil, err
 	}
 	fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", token)
-	return conn, buf, buf.Flush()
+	if err := buf.Flush(); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return conn, buf, nil
 }
 
 // console streams the tail of the box's console log, then follows it, and

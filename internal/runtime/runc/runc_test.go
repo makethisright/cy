@@ -35,6 +35,14 @@ func TestConfinedSpec(t *testing.T) {
 		if tun == confined {
 			t.Errorf("confined=%v: /dev/net/tun=%v", confined, tun)
 		}
+		devs := spec.Linux.Resources.Devices
+		if confined {
+			if len(devs) == 0 || devs[0].Allow || devs[0].Access != "rwm" {
+				t.Errorf("confined=true: first device rule = %+v, want deny-all rwm", devs)
+			}
+		} else if len(devs) != 0 {
+			t.Errorf("confined=false: unexpected device rules = %+v", devs)
+		}
 	}
 }
 

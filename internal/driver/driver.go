@@ -99,7 +99,9 @@ type Runtime interface {
 	Stop(m *Machine) error
 	Running(m *Machine) bool
 	// Cleanup removes leftovers of a stopped or crashed run. Idempotent.
-	Cleanup(m *Machine)
+	// A non-nil error tells the caller not to remove m.RunDir (for example,
+	// when a disk is still mounted inside it).
+	Cleanup(m *Machine) error
 	// Command returns a command that runs args inside the box when started
 	// with a terminal on its stdio (the daemon attaches a pty).
 	Command(m *Machine, args []string) (*exec.Cmd, error)

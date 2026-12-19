@@ -67,7 +67,7 @@
             if [ "$#" -eq 0 ]; then set -- ./...; fi
             exec go vet "$@"
           '';
-          test = mkApp pkgs "cyac-test" [ go ] ''
+          test = mkApp pkgs "cyac-test" [ go pkgs.nftables pkgs.util-linux ] ''
             if [ "$#" -eq 0 ]; then set -- ./...; fi
             exec go test "$@"
           '';
