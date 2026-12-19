@@ -339,7 +339,7 @@ func TestReseedWhy(t *testing.T) {
 
 func TestCleanupPreservesRunDirOnError(t *testing.T) {
 	dir := t.TempDir()
-	r := &Runner{State: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
+	r := &Runner{Dir: dir, State: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
 	runDir := r.bare(conf.KindBox, "a").RunDir
 	sentinel := filepath.Join(runDir, "keep")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
@@ -348,7 +348,9 @@ func TestCleanupPreservesRunDirOnError(t *testing.T) {
 	if err := os.WriteFile(sentinel, []byte("ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.cleanup(conf.KindBox, "a")
+	if err := r.Stop(conf.KindBox, "a"); err == nil {
+		t.Fatal("expected Stop to return cleanup error")
+	}
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Errorf("expected %s to remain after cleanup error: %v", sentinel, err)
 	}
