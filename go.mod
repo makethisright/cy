@@ -1,7 +1,7 @@
 module github.com/makethisright/cy
 
-// NixOS 26.05 provides go_1_27 (1.27.5).
-go 1.27.5
+// Any 1.27 release builds this (NixOS 26.05 provides go_1_27).
+go 1.27.0
 
 require (
 	github.com/creack/pty v1.1.24
