@@ -6,11 +6,8 @@
     # Go 1.27-built staticcheck (go-tools) and deadcode (gotools); nixos-26.05
     # ships Go 1.26-built versions that cannot analyze Go 1.27 packages.
     nixpkgs-tools.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # The components and theme of the proxy's pages.
-    cy-design-system = {
-      url = "github:makethisright/cy-design-system/6f415adc2c8516949be9fd8395cd4216ccecc131";
-      flake = false;
-    };
+    # The components and themes of the proxy's pages.
+    cy-design-system.url = "github:makethisright/cy-design-system/fc939f4f432a11826512aac5ce088db6455935a8";
   };
 
   outputs =

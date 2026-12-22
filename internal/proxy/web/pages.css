@@ -30,7 +30,7 @@ aside .cy-reg { align-self: center; justify-self: start; }
 .foot { display: grid; gap: var(--space-4); }
 .foot-row { display: flex; justify-content: space-between; align-items: center; }
 .wordmark { display: inline-flex; align-items: center; gap: var(--space-2); font: 700 24px/1 var(--font-sans); letter-spacing: -0.04em; }
-.logo { width: 24px; height: 24px; }
+.logo svg { display: block; width: 24px; height: 24px; }
 
 @media (max-width: 960px) {
   body { padding: var(--space-4); }

@@ -1,6 +1,7 @@
 // Renders the proxy's pages as Go templates, once per theme, into <out>/<theme>:
-//   node build.mjs <cy-design-system checkout> <fonts> <out>
-// <fonts> holds CyberAcme's font files, or smaller versions under the same names.
+//   node build.mjs <cy-design-system checkout> <themes.json> <fonts> <out>
+// <themes.json> is the design system flake's themes output. <fonts>/<theme> holds
+// the font files to embed, under the names the theme's stylesheet has for them.
 // Every page is one file with no scripts: styles and fonts are inlined.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,9 +9,8 @@ import { pathToFileURL } from "node:url";
 import React, { createElement as h, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const [designSystem, fonts, out] = process.argv.slice(2);
+const [designSystem, themesFile, fonts, out] = process.argv.slice(2);
 const cy = join(designSystem, "packages/cy");
-const cyberacme = join(designSystem, "packages/cy-theme-cyberacme");
 const read = (...path) => readFileSync(join(...path), "utf8");
 const local = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
 
@@ -18,30 +18,13 @@ globalThis.window = { React };
 await import(pathToFileURL(join(cy, "components/bundle.js")));
 const { Button, Field, PageHead, Registration, RuleStack, SequenceLog, TickStrip } = window.Cy;
 
-// CyberAcme's faces, without the extended ranges, as data URLs.
-const faces = read(cyberacme, "theme.css").match(/@font-face \{.*\}/g)
-  .map((face) => ({ face, file: face.match(/fonts\/([^"]+)/)[1] }))
-  .filter(({ file }) => existsSync(join(fonts, file)) && !file.includes("latin-ext"))
-  .map(({ face, file }) => {
-    const type = file.endsWith(".ttf") ? "ttf" : "woff2";
-    return face.replace(/url\([^)]*\)/, `url(data:font/${type};base64,${readFileSync(join(fonts, file), "base64")})`);
-  });
-
-const themes = {
-  // System fonts and plain words.
-  cy: {
-    css: read(cy, "tokens.css"),
-    faces: [],
-    name: "cy",
-    token: { title: "Log in", signal: "accent" },
-    unavailable: { title: "Box unavailable" },
-    splash: "[ cy ]",
-  },
+// What the pages say, unless a theme has its own words.
+const plain = {
+  token: { title: "Log in" },
+  unavailable: { title: "Box unavailable" },
+};
+const wording = {
   cyberacme: {
-    css: read(cy, "tokens.css") + read(cyberacme, "tokens.css"),
-    faces,
-    name: "CyAc",
-    logo: read(cyberacme, "assets/mark.svg").replace("<svg ", '<svg class="logo" '),
     token: {
       title: "Establish neural link",
       signal: "cobalt",
@@ -49,9 +32,14 @@ const themes = {
       fluff: ["ESTEP READY", "***JUMP PAD ACTIVATION INITIATION START***", "***TRANSPORT WHEN READY***", "have a nice run"],
     },
     unavailable: { title: "Neural link severed", sector: "SEC-502" },
-    splash: "[ Everything runs on CyberAcme ]",
   },
 };
+
+// The theme's faces as data URLs, for those whose file is in <fonts>.
+const faces = ({ id, stylesheet }) => (stylesheet ? read(stylesheet).match(/@font-face \{.*\}/g) ?? [] : [])
+  .map((face) => ({ face, file: join(fonts, id, face.match(/fonts\/([^"]+)/)[1]) }))
+  .filter(({ file }) => existsSync(file))
+  .map(({ face, file }) => face.replace(/url\([^)]*\)/, `url(data:font/${file.split(".").pop()};base64,${readFileSync(file, "base64")})`));
 
 const when = (field, yes, no = "") => `{{if ${field}}}${yes}{{else}}${no}{{end}}`;
 const html = (element) => renderToStaticMarkup(element);
@@ -93,7 +81,9 @@ const frame = (theme, { title, sector }, figure, content) => html(
       h("div", { className: "foot" },
         h(RuleStack, { thickness: 5, gap: 10 }), h(TickStrip, { height: 10 }),
         h("div", { className: "foot-row" },
-          h("span", { className: "wordmark", dangerouslySetInnerHTML: { __html: (theme.logo ?? "") + theme.name } }),
+          h("span", { className: "wordmark" },
+            theme.mark ? h("span", { className: "logo", dangerouslySetInnerHTML: { __html: read(theme.mark) } }) : null,
+            theme.wordmark),
           sector ? h("span", { className: "cy-mark" }, sector) : null)))));
 
 const field = (error) => html(h(Field, {
@@ -112,22 +102,26 @@ ${html(h(Button, { type: "submit", variant: "primary" }, "Connect"))}
 const log = `${html(h(SequenceLog, { lines: [{ label: "Route" }, { label: "Token" }, { label: "Box", status: "fail", value: "No answer" }] }))}
 <div class="actions"><a class="cy-btn cy-btn--primary" href="">Reconnect</a>${when(".Retry", '<span class="cy-mark">Retrying every 10s</span>')}</div>`;
 
-for (const [name, theme] of Object.entries(themes)) {
-  const css = [theme.css, ...theme.faces, read(cy, "components/bundle.css"), local("pages.css")];
+for (const theme of Object.values(JSON.parse(read(themesFile)))) {
+  const { token, unavailable } = wording[theme.id] ?? plain;
+  const tokens = theme.tokens.map((file) => read(file)).join("\n");
+  const css = [tokens, ...faces(theme), read(cy, "components/bundle.css"), local("pages.css")];
+  // The splash is one line of mono, so it only takes that face.
+  const mono = [...tokens.matchAll(/--font-mono: ([^,;]+)/g)].pop()[1];
   const pages = {
-    token: page({ ...theme.token, css, body: frame(theme, theme.token, link(theme.token.fluff), login) }),
+    token: page({ ...token, css, body: frame(theme, token, link(token.fluff), login) }),
     unavailable: page({
-      ...theme.unavailable,
+      ...unavailable,
       head: when(".Retry", '\n<meta http-equiv="refresh" content="10">'),
       css,
-      body: frame(theme, theme.unavailable, h("div"), log),
+      body: frame(theme, unavailable, h("div"), log),
     }),
     splash: page({
       title: "cyacrt",
-      css: [theme.css, ...theme.faces.filter((f) => /"DM Mono";.*font-weight: 400;/.test(f)), local("splash.css")],
-      body: `<p>${theme.splash}</p>`,
+      css: [tokens, ...faces(theme).filter((f) => f.includes(`font-family: ${mono};`) && f.includes("font-weight: 400;")), local("splash.css")],
+      body: html(h("p", null, `[ ${theme.claim ?? theme.wordmark} ]`)),
     }),
   };
-  mkdirSync(join(out, name), { recursive: true });
-  for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, name, `${file}.html`), content);
+  mkdirSync(join(out, theme.id), { recursive: true });
+  for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, theme.id, `${file}.html`), content);
 }

@@ -15,7 +15,7 @@
   procps,
   wireguard-tools,
   pages,
-  # The look of the proxy's pages: "cyberacme" or "cy".
+  # The look of the proxy's pages: any theme cy-design-system has.
   theme ? "cyberacme",
 }:
 
@@ -74,9 +74,10 @@ buildGoModule {
       --bash <($out/bin/cyac completion bash) \
       --fish <($out/bin/cyac completion fish) \
       --zsh <($out/bin/cyac completion zsh)
-  '' + lib.optionalString (theme == "cyberacme") ''
-    install -Dm644 -t $out/share/doc/cyac/fonts ${pages}/cyberacme/licenses/*
   '' + ''
+    if [ -d ${pages}/${theme}/licenses ]; then
+      install -Dm644 -t $out/share/doc/cyac/fonts ${pages}/${theme}/licenses/*
+    fi
     mkdir -p $out/libexec/cyac
     mv $out/bin/cyac-init $out/libexec/cyac/
     wrapProgram $out/bin/cyac --prefix PATH : ${lib.makeBinPath runtimeTools} \

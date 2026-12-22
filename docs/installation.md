@@ -20,7 +20,7 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 - `nix build` produces `cyac` (wrapped with all host tools except `zfs`, which must match the host kernel), `cyac-generator`, static `cyac-init` in `libexec/cyac`, and shell completions.
 - `flake.nix` also provides `cyac-inject-image` (uncompressed tarball for `cyservice`) and `guest-kernel`.
 - `nix develop` provides Go and the same toolset.
-- The proxy's HTML pages are not in git. `nix build` renders them from `internal/proxy/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in two themes: `cyberacme` (default) and the neutral `cy`. The binary embeds one: `services.cyac.proxy.theme = "cy"` on NixOS, or `cyac.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
+- The proxy's HTML pages are not in git. `nix build` renders them from `internal/proxy/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in every theme it has: `cyberacme` (default), the neutral `cy`, and any added later. A new theme gets the neutral wording unless `internal/proxy/web/build.mjs` has its own for it. The binary embeds one theme: `services.cyac.proxy.theme = "cy"` on NixOS, or `cyac.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
 
 ### NixOS Module
 

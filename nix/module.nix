@@ -187,15 +187,14 @@ in
       };
 
       theme = lib.mkOption {
-        type = lib.types.enum [
-          "cyberacme"
-          "cy"
-        ];
+        type = lib.types.enum (lib.attrNames self.inputs.cy-design-system.themes);
         default = "cyberacme";
+        example = "cy";
         description = ''
-          Look and wording of the proxy's own pages (login, box unavailable,
-          root domain): "cyberacme", or the neutral "cy". It is built into
-          the default package, so it does nothing if you set package.
+          Look of the proxy's own pages (login, box unavailable, root
+          domain): any theme of cy-design-system, of which "cy" is the
+          neutral one. It is built into the default package, so it does
+          nothing if you set package.
         '';
       };
 
