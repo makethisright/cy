@@ -14,6 +14,9 @@
   cloud-hypervisor,
   procps,
   wireguard-tools,
+  pages,
+  # The look of the proxy's pages: "cyberacme" or "cy".
+  theme ? "cyberacme",
 }:
 
 let
@@ -61,6 +64,9 @@ buildGoModule {
     makeWrapper
     installShellFiles
   ];
+  preBuild = ''
+    install -Dm644 -t internal/proxy/pages ${pages}/${theme}/*.html
+  '';
   # Completion scripts ask `cyac __complete` for box, port, tenant, token
   # and credential names when they run, so they need no rebuild.
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
@@ -68,6 +74,8 @@ buildGoModule {
       --bash <($out/bin/cyac completion bash) \
       --fish <($out/bin/cyac completion fish) \
       --zsh <($out/bin/cyac completion zsh)
+  '' + lib.optionalString (theme == "cyberacme") ''
+    install -Dm644 -t $out/share/doc/cyac/fonts ${pages}/cyberacme/licenses/*
   '' + ''
     mkdir -p $out/libexec/cyac
     mv $out/bin/cyac-init $out/libexec/cyac/

@@ -3,28 +3,30 @@ package proxy
 import (
 	"bytes"
 	"embed"
-	"encoding/base64"
 	"html/template"
 	"log/slog"
 	"net/http"
 	"strings"
 )
 
-//go:embed pages
+// The pages are built from web by nix/pages.nix. In a checkout, `nix run
+// .#pages` puts them here.
+//
+//go:embed pages/token.html pages/unavailable.html
 var pageFS embed.FS
 
-//go:embed pages/Inter-Bold.woff2
-var interFont []byte
+// splash is what the bare root domain shows.
+//
+//go:embed pages/splash.html
+var splash []byte
 
 var (
-	fontURL         = template.URL("data:font/woff2;base64," + base64.StdEncoding.EncodeToString(interFont))
-	tokenPage       = template.Must(template.ParseFS(pageFS, "pages/base.html", "pages/token.html"))
-	unavailablePage = template.Must(template.ParseFS(pageFS, "pages/base.html", "pages/unavailable.html"))
+	tokenPage       = template.Must(template.ParseFS(pageFS, "pages/token.html"))
+	unavailablePage = template.Must(template.ParseFS(pageFS, "pages/unavailable.html"))
 )
 
 // page is what the pages show.
 type page struct {
-	Font     template.URL
 	Code     int // the status code and its text, which the decoration shows
 	Status   string
 	Host     string // the host the page is about
@@ -34,13 +36,13 @@ type page struct {
 	Retry    bool   // unavailable: reload on a timer (only after a GET)
 }
 
-// pageCSP lets a page use its inline styles and font and post its form to
+// pageCSP lets a page use its inline styles and fonts and post its form to
 // its own host, and nothing else; no one may frame it.
 const pageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; " +
 	"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 func writePage(w http.ResponseWriter, code int, t *template.Template, p page) {
-	p.Font, p.Code, p.Status = fontURL, code, http.StatusText(code)
+	p.Code, p.Status = code, http.StatusText(code)
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, p); err != nil {
 		slog.Error("proxy page", "err", err)

@@ -20,6 +20,7 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 - `nix build` produces `cyac` (wrapped with all host tools except `zfs`, which must match the host kernel), `cyac-generator`, static `cyac-init` in `libexec/cyac`, and shell completions.
 - `flake.nix` also provides `cyac-inject-image` (uncompressed tarball for `cyservice`) and `guest-kernel`.
 - `nix develop` provides Go and the same toolset.
+- The proxy's HTML pages are not in git. `nix build` renders them from `internal/proxy/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in two themes: `cyberacme` (default) and the neutral `cy`. The binary embeds one: `services.cyac.proxy.theme = "cy"` on NixOS, or `cyac.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
 
 ### NixOS Module
 
@@ -55,6 +56,7 @@ The module configures the host for `cyac`:
             acceptTerms = true;
             defaults.email = "you@example.com";
           };
+          # Neutral login and error pages: services.cyac.proxy.theme = "cy";
           # Offline hosts: services.cyac.proxy.localCA.enable = true;
           # Optional (must be set together): certFile (Nix path) and
           # keyFile (runtime path string outside the Nix store).
