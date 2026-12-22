@@ -1,21 +1,23 @@
 # The proxy's pages (internal/proxy/web), rendered with cy-design-system's
-# components into Go templates for go:embed. One directory per theme: cy
-# (neutral) and cyberacme. package.nix picks one.
+# components into Go templates for go:embed: one directory for each theme the
+# design system has. package.nix picks one.
 {
+  lib,
   stdenvNoCC,
   importNpmLock,
   nodejs,
   python3,
+  writeText,
   cy-design-system,
 }:
 
 let
+  inherit (cy-design-system) themes;
   # React, in the versions the design system locks.
   nodeModules = importNpmLock.buildNodeModules {
-    npmRoot = cy-design-system;
+    npmRoot = cy-design-system.outPath;
     inherit nodejs;
   };
-  fonts = "${cy-design-system}/packages/cy-theme-cyberacme/fonts";
 in
 stdenvNoCC.mkDerivation {
   name = "cyac-pages";
@@ -29,20 +31,24 @@ stdenvNoCC.mkDerivation {
     ]))
   ];
 
-  # The pages show ASCII only. ModeNine's terms don't cover changing the
-  # font, so it stays whole.
+  # The pages show ASCII only, so woff2 fonts are cut down to that. Others may
+  # not be changed. The licences have to travel with the binary.
   buildPhase = ''
     ln -s ${nodeModules}/node_modules .
-    mkdir fonts
-    cp ${fonts}/ModeNine.ttf fonts/
-    for font in ${fonts}/*-latin.woff2; do
-      pyftsubset "$font" --unicodes=U+0020-007E --flavor=woff2 --output-file="fonts/$(basename "$font")"
+  ''
+  + lib.concatMapStrings (theme: ''
+    mkdir -p fonts/${theme.id} $out/${theme.id}/licenses
+    for font in ${theme.fonts}/*; do
+      case $font in
+        *-latin-ext.woff2) ;;
+        *.woff2) pyftsubset "$font" --unicodes=U+0020-007E --flavor=woff2 --output-file="fonts/${theme.id}/$(basename "$font")" ;;
+        *.txt) cp "$font" $out/${theme.id}/licenses/ ;;
+        *) cp "$font" fonts/${theme.id}/ ;;
+      esac
     done
-    node build.mjs ${cy-design-system} fonts $out
+  '') (lib.filter (theme: theme.fonts != null) (lib.attrValues themes))
+  + ''
+    node build.mjs ${cy-design-system} ${writeText "themes.json" (builtins.toJSON themes)} fonts $out
   '';
-
-  # The fonts' licences have to travel with the binary.
-  installPhase = ''
-    install -Dm644 -t $out/cyberacme/licenses ${fonts}/OFL.txt ${fonts}/ModeNine-readme.txt
-  '';
+  dontInstall = true;
 }
