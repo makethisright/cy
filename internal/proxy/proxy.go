@@ -62,11 +62,6 @@ const (
 	loginPath = ownPrefix + "login"
 )
 
-// splash is what the bare root domain shows.
-//
-//go:embed splash.html
-var splash []byte
-
 // Endpoint names used in Route.Edges and token.Scope.Edges.
 const (
 	LocalEdge  = token.DefaultEdge

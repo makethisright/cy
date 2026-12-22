@@ -109,7 +109,10 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+        inherit (cfg.proxy) theme;
+      };
+      defaultText = lib.literalMD "the flake's `cyac`, built with `proxy.theme`";
       description = "The cyac package. Its wrapper already carries runc, cloud-hypervisor, iproute2, nftables and friends.";
     };
 
@@ -180,6 +183,19 @@ in
           (*.<domain>) at this host. The proxy always serves :80 and :443 and gets Let's Encrypt
           certificates on demand, using security.acme.defaults.email when
           set; it requires security.acme.acceptTerms, unless localCA is on.
+        '';
+      };
+
+      theme = lib.mkOption {
+        type = lib.types.enum [
+          "cyberacme"
+          "cy"
+        ];
+        default = "cyberacme";
+        description = ''
+          Look and wording of the proxy's own pages (login, box unavailable,
+          root domain): "cyberacme", or the neutral "cy". It is built into
+          the default package, so it does nothing if you set package.
         '';
       };
 

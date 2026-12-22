@@ -1,0 +1,42 @@
+/* CyberAcme's token page signals in cobalt instead of acid. */
+html[data-signal="cobalt"] {
+  --accent: var(--cobalt); --accent-edge: var(--cobalt); --on-accent: var(--on-cobalt); --on-accent-muted: #c9caff;
+  --accent-text: var(--cobalt-text); --focus: var(--cobalt-text);
+}
+
+body { box-sizing: border-box; margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--bg); color: var(--ink); }
+/* The page sits in 80% of the screen, black space around it. */
+.frame { box-sizing: border-box; width: 80vw; min-height: 80vh; min-height: 80dvh; display: grid; grid-template-columns: 2fr 1fr; border: var(--stroke-hair) solid var(--hairline); }
+
+main { display: grid; grid-template: auto 1fr / minmax(0, 1fr); gap: var(--space-12); padding: var(--space-12); min-width: 0; }
+.host { margin: 0; text-transform: none; letter-spacing: 0.02em; }
+.content { align-self: center; max-width: var(--measure); }
+.content .cy-pagehead h1 { font-size: clamp(32px, 4.4vw, 56px); line-height: 1; }
+form { display: grid; justify-items: start; gap: var(--space-4); margin-top: var(--space-8); }
+form .cy-field { width: 100%; }
+.cy-seq { margin-top: var(--space-8); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-top: var(--space-8); }
+a.cy-btn { text-decoration: none; }
+
+aside { display: grid; grid-template: 1fr auto auto / minmax(0, 1fr); gap: var(--space-6); margin: var(--space-6); padding: var(--space-8); min-width: 0; overflow: hidden; }
+aside .cy-reg { align-self: center; justify-self: start; }
+.code { display: block; margin-bottom: var(--space-3); font: 400 clamp(56px, 6.4vw, 112px)/0.8 var(--font-display); }
+.link { display: flex; align-items: center; gap: var(--space-3); color: var(--ink-muted); }
+.link svg { width: 32px; height: 52px; flex: none; fill: currentColor; fill-rule: evenodd; shape-rendering: crispEdges; }
+.link b { flex: 1; height: 2px; margin-top: -4px; background: currentColor; }
+.linkbox p { margin: var(--space-3) 0 0; text-align: center; font: 500 8px/11px var(--font-mono); letter-spacing: 0.04em; color: var(--ink-muted); }
+.linkbox i { display: inline-block; width: 0.6em; height: 1em; margin-left: 0.2em; vertical-align: -0.1em; background: currentColor; animation: caret 1s steps(1) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
+.foot { display: grid; gap: var(--space-4); }
+.foot-row { display: flex; justify-content: space-between; align-items: center; }
+.wordmark { display: inline-flex; align-items: center; gap: var(--space-2); font: 700 24px/1 var(--font-sans); letter-spacing: -0.04em; }
+.logo { width: 24px; height: 24px; }
+
+@media (max-width: 960px) {
+  body { padding: var(--space-4); }
+  .frame { width: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr); }
+  aside { order: -1; margin: var(--space-3) var(--space-3) 0; padding: var(--space-4); grid-template-rows: auto; }
+  aside > :not(.foot), .foot > svg { display: none; }
+  main { padding: var(--space-8) var(--space-4); gap: var(--space-8); }
+}
+@media (prefers-reduced-motion: reduce) { .linkbox i { animation: none; } }
