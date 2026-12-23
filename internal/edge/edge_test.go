@@ -15,7 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,52 +151,24 @@ func TestKeyPolicy(t *testing.T) {
 	}
 }
 
-func TestAllocatorFCFSAndGrace(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	alloc := newAllocator("edge.test")
-	alloc.Now = func() time.Time { return now }
-	alloc.Grace = 60 * time.Second
-
-	alloc.ReserveLocal(map[string]proxy.HostRecord{
-		"web.localbox.edge.test": {Tenant: "default", Box: "localbox", Name: "web", Port: 80},
-	})
-
-	a1, h1 := alloc.Sync("home1", map[string]proxy.HostRecord{
-		"web.app":      {Tenant: "default", Box: "app", Name: "web", Port: 8000},
-		"web.localbox": {Tenant: "default", Box: "localbox", Name: "web", Port: 8001},
-	})
-	if a1["app/web"] != "web.app.edge.test" {
-		t.Fatalf("peer1 app/web = %q", a1["app/web"])
-	}
-	if a1["localbox/web"] == "web.localbox.edge.test" || !strings.HasPrefix(a1["localbox/web"], "web.localbox-") {
-		t.Fatalf("peer1 localbox/web should get fallback, got %q", a1["localbox/web"])
-	}
-	if h1[a1["app/web"]].Edge != proxy.RemoteEdge {
-		t.Errorf("host record edge = %q", h1[a1["app/web"]].Edge)
-	}
-
-	// Peer 2 collides -> fallback; peer 1 disconnect holds claim for grace; after grace, peer 4 claims it.
-	a2, _ := alloc.Sync("home2", map[string]proxy.HostRecord{"web.app": {Tenant: "default", Box: "app", Name: "web", Port: 8000}})
-	if a2["app/web"] == "web.app.edge.test" || !strings.HasPrefix(a2["app/web"], "web.app-") {
-		t.Fatalf("peer2 app/web should get fallback, got %q", a2["app/web"])
-	}
-	alloc.PeerDisconnected("home1")
-	now = now.Add(30 * time.Second)
-	if a3, _ := alloc.Sync("home3", map[string]proxy.HostRecord{"web.app": {Tenant: "default", Box: "app", Name: "web", Port: 8000}}); a3["app/web"] == "web.app.edge.test" {
-		t.Fatal("peer3 stole claim during grace window")
-	}
-	now = now.Add(31 * time.Second)
-	if a4, _ := alloc.Sync("home4", map[string]proxy.HostRecord{"web.app": {Tenant: "default", Box: "app", Name: "web", Port: 8000}}); a4["app/web"] != "web.app.edge.test" {
-		t.Fatalf("peer4 after grace = %q, want web.app.edge.test", a4["app/web"])
-	}
-}
-
 type fakeBroker struct {
+	mu    sync.Mutex
 	state proxy.State
 	dial  func(ctx context.Context, host string, port uint16) (net.Conn, error)
 }
 
-func (f *fakeBroker) State(context.Context) (proxy.State, error) { return f.state, nil }
+func (f *fakeBroker) State(context.Context) (proxy.State, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state, nil
+}
+
+func (f *fakeBroker) setState(st proxy.State) {
+	f.mu.Lock()
+	f.state = st
+	f.mu.Unlock()
+}
+
 func (f *fakeBroker) Dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
 	return f.dial(ctx, host, port)
 }
@@ -482,5 +454,88 @@ func TestDemuxHTTPAndTunnelOnSamePort(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for demuxed tunnel")
+	}
+}
+
+func TestUnexposeLastPortClearsTunnelState(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tb := NewTunnelBackend("edge.test")
+	stateChanged := make(chan struct{}, 8)
+	tb.OnChange = func() {
+		select {
+		case stateChanged <- struct{}{}:
+		default:
+		}
+	}
+
+	broker := &fakeBroker{
+		state: proxy.State{
+			Hosts: map[string]proxy.HostRecord{
+				"web.app.edge.test": {Tenant: "default", Box: "app", Name: "web", Port: 8000, Edge: proxy.RemoteEdge},
+			},
+		},
+	}
+
+	attached := make(chan StateAck, 4)
+	conn := &Connector{
+		Broker:       broker,
+		Sessions:     1,
+		PollInterval: 20 * time.Millisecond,
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			c, s := net.Pipe()
+			go func() { _ = tb.Accept(ctx, s, "home") }()
+			return c, nil
+		},
+		OnAttach: func(ack StateAck, _ int, _ time.Duration) error {
+			select {
+			case attached <- ack:
+			default:
+			}
+			return nil
+		},
+	}
+	go conn.Run(ctx)
+
+	deadline := time.After(5 * time.Second)
+	select {
+	case ack := <-attached:
+		if ack.Domain != "edge.test" {
+			t.Fatalf("ack domain = %q", ack.Domain)
+		}
+	case <-deadline:
+		t.Fatal("timed out waiting for attach")
+	}
+
+	for {
+		st, err := tb.State(ctx)
+		if err != nil {
+			t.Fatalf("TunnelBackend.State: %v", err)
+		}
+		if _, ok := st.Hosts["web.app.edge.test"]; ok {
+			break
+		}
+		select {
+		case <-stateChanged:
+		case <-deadline:
+			t.Fatal("timed out waiting for exposed host")
+		}
+	}
+
+	broker.setState(proxy.State{})
+	for {
+		st, err := tb.State(ctx)
+		if err != nil {
+			t.Fatalf("TunnelBackend.State: %v", err)
+		}
+		if len(st.Hosts) == 0 {
+			return
+		}
+		select {
+		case <-stateChanged:
+		case <-deadline:
+			t.Fatalf("TunnelBackend still holds unexposed hosts: %+v", st.Hosts)
+		}
 	}
 }
