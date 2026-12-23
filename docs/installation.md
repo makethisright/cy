@@ -13,7 +13,7 @@
 
 ### Guest Kernel Requirements
 
-The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`, `CONFIG_IP_PNP`, `CONFIG_BLK_DEV_INITRD`, `CONFIG_VIRTIO_VSOCKETS`, and on `x86_64`, `CONFIG_PVH` and ACPI. The flake's `guest-kernel` package includes these plus TUN, policy routing, and nftables for Tailscale inside boxes.
+The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`, `CONFIG_IP_PNP`, `CONFIG_BLK_DEV_INITRD`, `CONFIG_VIRTIO_VSOCKETS`, and on `x86_64`, `CONFIG_PVH` and ACPI. The flake's `guest-kernel` package includes these plus TUN, policy routing, and nftables for Tailscale inside boxes, veth, bridge, dummy, and WireGuard devices and netem for network testing, and overlayfs and bridge netfilter for Docker.
 
 ## Nix and NixOS
 

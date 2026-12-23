@@ -86,6 +86,24 @@ let
     "NETFILTER_XT_MATCH_CONNTRACK"
     "IP_NF_IPTABLES"
     "IP6_NF_IPTABLES"
+    # Testing cyac's own networking inside a box: links between network
+    # namespaces, bridge and WireGuard devices, nftables reject and log,
+    # netem for delay and loss, and /proc/config.gz.
+    "VETH"
+    "BRIDGE"
+    "NF_TABLES_BRIDGE"
+    "WIREGUARD"
+    "DUMMY"
+    "NFT_REJECT"
+    "NFT_LOG"
+    "NET_SCHED"
+    "NET_SCH_NETEM"
+    "IKCONFIG"
+    "IKCONFIG_PROC"
+    # Docker inside a box, together with VETH and BRIDGE above.
+    "OVERLAY_FS"
+    "BRIDGE_NETFILTER"
+    "NETFILTER_XT_MATCH_ADDRTYPE"
   ]
   ++ lib.optionals stdenv.hostPlatform.isx86_64 [
     "PVH"
