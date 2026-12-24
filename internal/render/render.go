@@ -93,15 +93,13 @@ func in(ns string, args ...string) []string {
 // they are built from indexes and addresses, never from object names;
 // netns and nft table names have no such limit.
 func ServiceNetns(s string) string { return "cysvc-" + s }
-func BoxNetns(b string) string     { return "cybox-" + b }
 
 // BoxTable is the bridge table with the rules for box b's port.
 func BoxTable(b string) string { return "cyb-" + b }
 
 func bridge(n *conf.Network) string { return fmt.Sprintf("cyn%d", n.Index) }
 
-// Port is the host end of a box's link: a tap for a VM, or the host end
-// of a veth for runc.
+// Port is the box's tap on its network's bridge.
 func Port(b *conf.Box) string {
 	a := b.Address.As4()
 	return fmt.Sprintf("cyb%d-%d", a[2], a[3])
@@ -273,29 +271,13 @@ func pinTable(rules, toOthers string) string {
 // NetnsPath is where `ip netns` keeps netns ns, which holds it open.
 func NetnsPath(ns string) string { return "/run/netns/" + ns }
 
-// Box is the plan for cybox@<b>'s link. A VM gets a tap on the bridge
-// (its MAC goes into the VMM config); a runc box gets a netns with eth0
-// configured. tap says which.
-func Box(c *conf.Config, b *conf.Box, tap bool) Plan {
+// Box is the plan for cybox@<b>'s link: a tap on the bridge. Its MAC goes
+// into the VMM config.
+func Box(c *conf.Config, b *conf.Box) Plan {
 	var p Plan
 	n := c.Networks[b.Network]
 	port := Port(b)
-	if tap {
-		p.ip("", "tuntap", "add", "dev", port, "mode", "tap")
-	} else {
-		ns := BoxNetns(b.Name)
-		p.ip("", "netns", "add", ns)
-		p.ip("", "link", "add", port, "type", "veth", "peer", "name", "eth0", "netns", ns)
-		p.ip(ns, "link", "set", "lo", "up")
-		p.ip(ns, "link", "set", "eth0", "address", MAC(b.Address))
-		p.ip(ns, "addr", "add", netip.PrefixFrom(b.Address, 24).String(), "dev", "eth0")
-		p.ip(ns, "link", "set", "eth0", "addrgenmode", "none")
-		p.ip(ns, "link", "set", "eth0", "up")
-		if !n.Sealed() {
-			p.ip(ns, "route", "add", "default", "via", n.Router().String())
-		}
-		p.down("ip", "netns", "del", ns)
-	}
+	p.ip("", "tuntap", "add", "dev", port, "mode", "tap")
 	p.attach(port, bridge(n))
 	if n.Sealed() {
 		p.nft("bridge", BoxTable(b.Name), pinTable(pin(port, b.Address), ""))

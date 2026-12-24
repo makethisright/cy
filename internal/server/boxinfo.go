@@ -1,35 +1,21 @@
 package server
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/creack/pty"
-	"golang.org/x/term"
-
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/render"
 )
-
-// writeFile replaces file $1 in a box with $4 bytes it reads from its
-// terminal, makes it mode $2, and makes its directory mode $3. Used only for
-// runtimes without a guest agent (runc).
-const writeFile = `PATH=$PATH:/run/current-system/sw/bin; stty raw -echo && umask 077 && mkdir -p "${1%/*}" && chmod "$3" "${1%/*}" && echo ready && head -c "$4" >"$1.new" && chmod "$2" "$1.new" && mv -f "$1.new" "$1"`
 
 const (
 	boxFileRefresh = time.Minute
@@ -211,70 +197,17 @@ func isInternalHost(h string) bool {
 }
 
 func (s *Server) writeBoxFile(name string, f boxFile) error {
-	if rt, m := s.Run.Running(name); rt != nil {
-		if fs, ok := rt.(driver.FileSyncer); ok {
-			return fs.WriteFile(m, f.path, f.mode, f.dir, []byte(f.data))
-		}
+	rt, m := s.Run.Running(name)
+	if rt == nil {
+		return fmt.Errorf("%s is not running", name)
 	}
-	cmd, err := s.command(name, writeFileArgs(f), true, "")
-	if err != nil {
-		return err
-	}
-	return runOnPty(cmd, &f.data)
+	return rt.WriteFile(m, f.path, f.mode, f.dir, []byte(f.data))
 }
 
 func (s *Server) removeBoxFile(name, path string) error {
-	if rt, m := s.Run.Running(name); rt != nil {
-		if fs, ok := rt.(driver.FileSyncer); ok {
-			return fs.RemoveFile(m, path)
-		}
+	rt, m := s.Run.Running(name)
+	if rt == nil {
+		return fmt.Errorf("%s is not running", name)
 	}
-	cmd, err := s.command(name, []string{"rm", "-f", path}, true, "")
-	if err != nil {
-		return err
-	}
-	return runOnPty(cmd, nil)
-}
-
-func writeFileArgs(f boxFile) []string {
-	return []string{"sh", "-c", writeFile, "sh", f.path, fmt.Sprintf("%04o", f.mode.Perm()), fmt.Sprintf("%04o", f.dir.Perm()), strconv.Itoa(len(f.data))}
-}
-
-// runOnPty runs cmd on a pty; when data != nil it switches the pty to raw
-// mode and writes *data once the script prints "ready".
-func runOnPty(cmd *exec.Cmd, data *string) error {
-	tty, err := pty.Start(cmd)
-	if err != nil {
-		return err
-	}
-	defer tty.Close()
-	if data != nil {
-		if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
-			cmd.Process.Kill()
-			cmd.Wait()
-			return err
-		}
-	}
-	stuck := time.AfterFunc(10*time.Second, func() { cmd.Process.Kill() })
-	defer stuck.Stop()
-	var out bytes.Buffer
-	r := io.TeeReader(io.LimitReader(tty, 4<<10), &out)
-	if data != nil && ready(r) {
-		io.WriteString(tty, *data)
-	}
-	io.Copy(io.Discard, r) // EIO once it exits
-	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out.Bytes()))
-	}
-	return nil
-}
-
-func ready(r io.Reader) bool {
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) == "ready" {
-			return true
-		}
-	}
-	return false
+	return rt.RemoveFile(m, path)
 }

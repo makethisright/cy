@@ -5,10 +5,7 @@
 - Linux with systemd, root privileges, and a ZFS pool (`$CYAC_ZFS`, for example `rpool/cyac`).
 - Tools on `PATH`: `ip` (`iproute2`), `nft`, `mount`, `zfs`, `mkfs.ext4`, `e2fsck`, `resize2fs`, GNU `tar`, `sysctl` (`procps`), and `wg` (for `cyac-wg`).
 - CA certificates (for example `/etc/ssl/certs/ca-certificates.crt`), for pulling images and for `cyac-inject` with an `https` upstream.
-- Runtime dependencies:
-  - **Cloud Hypervisor**: `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, and `cyac-init`.
-  - **runc**: `runc` on a cgroup v2 host.
-  - **runsc**: `runsc`.
+- For boxes: `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, and `cyac-init`.
 - `cyac` loads `cyac-init` from `$CYAC_INIT`, or from the directory containing `cyac`. `cyac-generator` loads `cyac` from its own directory.
 - If another host firewall drops forwarded traffic, allow forwarding for the `direct` services' host interfaces (`cygw*`).
 
@@ -44,9 +41,8 @@ The module configures the host for `cyac`:
         {
           services.cyac = {
             enable = true;
-            buildGuestKernel = true;   # omit without KVM
+            buildGuestKernel = true;
             # guestKernel = ./vmlinux; # or bring your own
-            # defaultRuntime = "runc"; # no KVM; trusted boxes only
             dataset = "rpool/cyac";
             proxy = {
               domain = "boxes.example.com";
@@ -89,16 +85,16 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 
 - Pure stages (`conf`, `units`, `render`) and `nft -c` validation via `go test`.
 - Seeding a box and bringing up its network on a NixOS host with KVM (prior to the ZFS zvol migration).
-- Under `runc` (sandbox without KVM, prior to conf files): systemd boot, `command` and `pause` modes, image `USER`, proxy auth/header/cookie stripping, **404**/**502** responses, clean halt, and disk persistence.
+- With the removed `runc` runtime, prior to conf files: image `USER`, proxy auth/header/cookie stripping, and **404**/**502** responses.
 - `cyac-init` initramfs under QEMU (TCG) with the flake kernel (busybox in all three modes and a NixOS disk).
 - Exec agent protocol over a pipe.
 
 ### Not Tested Yet
 
 - ZFS zvol disks on a real ZFS host.
-- Routes with VM or `runc` boxes. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
+- Routes with VMs. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
 - Exec over vsock and agent-driven stop under Cloud Hypervisor.
-- Online disk growth under `runc` or in a VM.
+- Online disk growth in a VM.
 - `exeuntu` `/etc/fstab` compatibility with a bare ext4 `/dev/vda`.
 - Real ACME issuance and non-root `cyac` group socket access.
 

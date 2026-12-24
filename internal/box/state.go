@@ -81,7 +81,7 @@ type Defaults struct {
 //	<dir>/disks/<name>/image.json  what seeding learned from the image (Record)
 //	<dir>/disks/<name>/prev.json   the same for the prev disk
 //	<dir>/disks/<name>/reseed      a reseed `cyac reseed` asked for
-//	<dir>/run/<name>/              runtime files while running (bundle, sockets)
+//	<dir>/run/<name>/              runtime files while running (initrd, sockets)
 //	<dir>/logs/<name>.console.log  console, across runs
 //	<dir>/tmp/                     scratch: unpacked images, disks mounted on the host
 type Store struct {

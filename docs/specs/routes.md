@@ -275,7 +275,7 @@ This breaks the configuration format:
 | `Attach=service:<name>` | `Route=<name>.cyac.internal service:<name>` |
 | `cyservice` with `Image=`, `Exec=`, `Secret=` | a unit with `ExecStart=`, `LoadCredential=` |
 
-This migration removes `cyservice` disks, reseeding, and the `Confined` container mode. The `runsc` runtime then serves only boxes that opt in, and can be removed separately.
+This migration removes `cyservice` disks, reseeding, the `Confined` container mode, and the `runsc` runtime, which mainly ran services. The `runc` runtime goes too, so every box is a VM.
 
 `cyac routes` keeps its meaning: the ports that boxes expose. v1 adds no command for `Route=`. A service's state is the state of its units, in `systemctl status`, and it no longer reports to the daemon.
 

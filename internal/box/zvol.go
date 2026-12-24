@@ -96,8 +96,7 @@ func (s Store) Destroy(name, disk string) error {
 }
 
 // Grow raises name's root disk to size bytes. It never shrinks one, which
-// would cut off the end of its filesystem. The filesystem grows
-// separately: a VM grows its own, and runc grows a container's on start.
+// would cut off the end of its filesystem. The VM grows the filesystem.
 func (s Store) Grow(name string, size int64) error {
 	_, err := grow(s.volume(name, Root), size, s.op)
 	return err

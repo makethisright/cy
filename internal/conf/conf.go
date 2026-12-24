@@ -118,7 +118,6 @@ type Workload struct {
 	CPUs     int
 	MemoryMB int
 	DiskMB   int
-	Runtime  string // "" means the default (see package run)
 }
 
 // Service is where routes lead: a netns that systemd units run in, with a
@@ -159,7 +158,7 @@ func DefaultMemoryMinMB(memMB int) int {
 	return min(memMB, max(256, memMB/4))
 }
 
-// Box is a VM (or runc container) with a disk, in one network.
+// Box is a VM with a disk, in one network.
 type Box struct {
 	Name     string // full name (see FullName)
 	Workload Workload
@@ -404,7 +403,6 @@ func parseWorkload(f *fields) Workload {
 		CPUs:     f.intIn("CPU", 1, 256),
 		MemoryMB: f.sizeMB("Memory"),
 		DiskMB:   f.sizeMB("DiskSize"),
-		Runtime:  f.one("Runtime"),
 		Root:     f.one("Root"),
 	}
 	if exec := f.one("Exec"); exec != "" {

@@ -68,7 +68,7 @@ func allPlans(c *conf.Config, each func(title string, p Plan)) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-		each("cybox "+name+" (VM)", Box(c, c.Boxes[name], true))
+		each("cybox "+name, Box(c, c.Boxes[name]))
 	}
 }
 
@@ -80,8 +80,6 @@ func TestPlans(t *testing.T) {
 	allPlans(c, func(title string, p Plan) {
 		dump(&b, title, p)
 		if name, ok := strings.CutPrefix(title, "cybox "); ok {
-			name = strings.TrimSuffix(name, " (VM)")
-			dump(&b, "cybox "+name+" (runc)", Box(c, c.Boxes[name], false))
 			fmt.Fprintf(&b, "==> cybox %s networkd <==\n%s\n", name, Networkd(c, c.Boxes[name]))
 		}
 	})

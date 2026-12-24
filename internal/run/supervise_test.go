@@ -30,20 +30,20 @@ func TestSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.op(api.OpReseeding)
-	sup.running("runc")
+	sup.set(api.Running, "")
 
 	asked := map[string]api.State{}
 	if err := r.Supervised(func(kind, name string, st api.State) { asked[kind+"/"+name] = st }); err != nil {
 		t.Fatal(err)
 	}
-	if st := asked["cybox/a"]; st.Phase != api.Running || st.Runtime != "runc" || st.Since.IsZero() {
+	if st := asked["cybox/a"]; st.Phase != api.Running || st.Op != "" || st.Since.IsZero() {
 		t.Errorf("asked: %+v", asked)
 	}
 
 	sup.fail(errors.New("boom"))
 	sup.set(api.Stopping, api.OpCleanup)
 	sup.close()
-	if last := got[len(got)-1]; last.Phase != api.Stopping || last.Op != api.OpCleanup || last.Error != "boom" || last.Runtime != "runc" {
+	if last := got[len(got)-1]; last.Phase != api.Stopping || last.Op != api.OpCleanup || last.Error != "boom" {
 		t.Errorf("last report %+v", last)
 	}
 	if _, err := os.Stat(r.socket(conf.KindBox, "a")); !errors.Is(err, os.ErrNotExist) {

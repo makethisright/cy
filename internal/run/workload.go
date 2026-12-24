@@ -28,18 +28,11 @@ const (
 	defaultDiskMB   = 50 << 10
 )
 
-// vmRuntime is what a box runs under unless its file (Runtime=) or
-// CYAC_RUNTIME names another. runc and runsc are for trusted workloads, so
-// a box only gets one by asking: a host that loses KVM must not quietly
-// move a box out of its VM, or mount on the host a disk the guest wrote.
-const vmRuntime = "cloud-hypervisor"
-
 // box runs b: its disk (seeded on first start), its port on the network,
-// then the runtime, in the foreground.
+// then the VM, in the foreground.
 func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supervisor) error {
-	rt, err := r.pickRuntime(b)
-	if err != nil {
-		return err
+	if err := r.Runtime.Available(); err != nil {
+		return fmt.Errorf("can't run VMs here: %w", err)
 	}
 	st := r.store()
 	st.Op = sup.op
@@ -66,27 +59,18 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		m.Addr.Gateway, m.Init.DNS = n.Router(), n.Router().String()
 	}
 	m.Init.Network = render.Networkd(c, b)
-	tap := rt.LinkKind() == driver.Tap
-	m.Link.HostIface = render.Port(b)
-	if tap {
-		m.MAC = render.MAC(b.Address) // the bridge only passes this one
-	} else {
-		m.Link.Netns = render.NetnsPath(render.BoxNetns(b.Name))
-	}
-	return r.run(ctx, rt, m, render.Box(c, b, tap), sup)
+	m.Tap = render.Port(b)
+	m.MAC = render.MAC(b.Address) // the bridge only passes this one
+	return r.run(ctx, m, render.Box(c, b), sup)
 }
 
-// run brings up plan, starts m under rt, and waits until it exits or ctx ends.
-func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, plan render.Plan, sup *supervisor) error {
+// run brings up plan, starts m, and waits until it exits or ctx ends.
+func (r *Runner) run(ctx context.Context, m *driver.Machine, plan render.Plan, sup *supervisor) error {
 	sup.op(api.OpBooting)
 	if err := r.up(conf.KindBox, m.Name, plan); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(m.RunDir, 0o700); err != nil {
-		return err
-	}
-	// The daemon reads which runtime a box runs under from here.
-	if err := os.WriteFile(filepath.Join(m.RunDir, "runtime"), []byte(rt.Name()), 0o600); err != nil {
 		return err
 	}
 	if err := syscall.Mkfifo(m.ConsoleIn, 0o600); err != nil {
@@ -96,11 +80,11 @@ func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, 
 	if fi, err := os.Stat(m.ConsoleLog); err == nil {
 		from = fi.Size()
 	}
-	log.Printf("starting %s under %s", m.Name, rt.Name())
-	if err := rt.Start(m); err != nil {
-		return fmt.Errorf("start %s (%s): %w\n%s", m.Name, rt.Name(), err, consoleSince(m.ConsoleLog, from))
+	log.Printf("starting %s", m.Name)
+	if err := r.Runtime.Start(m); err != nil {
+		return fmt.Errorf("start %s: %w\n%s", m.Name, err, consoleSince(m.ConsoleLog, from))
 	}
-	sup.running(rt.Name())
+	sup.set(api.Running, "")
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -108,9 +92,9 @@ func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, 
 		case <-ctx.Done():
 			log.Printf("stopping %s", m.Name)
 			sup.set(api.Stopping, api.OpShutdown)
-			return rt.Stop(m)
+			return r.Runtime.Stop(m)
 		case <-tick.C:
-			if !rt.Running(m) {
+			if !r.Runtime.Running(m) {
 				log.Printf("%s exited", m.Name)
 				return nil
 			}
@@ -118,22 +102,23 @@ func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, 
 	}
 }
 
-// cleanup removes what any runtime may have left of box name's run.
+// cleanup removes box name's run dir. A run leaves only files there, so
+// it never descends: versions that ran boxes in containers mounted their
+// disks in it, and RemoveAll would empty a disk that is still mounted.
 func (r *Runner) cleanup(name string) error {
-	m := r.bare(name)
-	var errs []error
-	for _, rt := range r.Runtimes {
-		if err := rt.Cleanup(m); err != nil {
-			log.Printf("%s: %s cleanup: %v", name, rt.Name(), err)
-			errs = append(errs, fmt.Errorf("%s cleanup: %w", rt.Name(), err))
+	dir := r.store().RunDir(name)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
-	if len(errs) > 0 {
-		log.Printf("%s: leaving %s in place because cleanup failed", name, m.RunDir)
-		return errors.Join(errs...)
-	}
-	os.RemoveAll(m.RunDir)
-	return nil
+	return os.Remove(dir)
 }
 
 // store is where the boxes' disks, run dirs and logs live.
@@ -154,25 +139,6 @@ func (r *Runner) bare(name string) *driver.Machine {
 		Name: name, Disk: st.DiskPath(name), RunDir: st.RunDir(name),
 		ConsoleLog: st.ConsoleLog(name), ConsoleIn: st.ConsoleIn(name),
 	}
-}
-
-// pickRuntime returns the runtime b runs under, if it is available.
-func (r *Runner) pickRuntime(b *conf.Box) (driver.Runtime, error) {
-	want := cmp.Or(b.Workload.Runtime, os.Getenv("CYAC_RUNTIME"), vmRuntime)
-	err := fmt.Errorf("no runtime %q", want)
-	for _, rt := range r.Runtimes {
-		if rt.Name() == want {
-			if err = rt.Available(); err == nil {
-				return rt, nil
-			}
-			err = fmt.Errorf("%s is unavailable: %w", want, err)
-			break
-		}
-	}
-	if want == vmRuntime {
-		err = fmt.Errorf("%w; set Runtime=runc to run %s as a trusted container instead", err, b.Name)
-	}
-	return nil, err
 }
 
 // image returns what box name's image says to run, seeding its disk

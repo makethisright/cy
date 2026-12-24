@@ -44,7 +44,7 @@ func load(t *testing.T, files map[string]string) (*Config, map[string]string) {
 
 const (
 	dev = "[Network]\nRoute=NanoGPT.cyac.internal. service:nanogpt\nRoute=github.com service:mullvad\nRoute=default service:direct\n"
-	bx  = "[Box]\nImage=example/box\nExec=/bin/app --listen ':8080' \"a b\"\nEnv=A=1\nEnv=B=2\nRuntime=runc\n" +
+	bx  = "[Box]\nImage=example/box\nExec=/bin/app --listen ':8080' \"a b\"\nEnv=A=1\nEnv=B=2\n" +
 		"CPU=2\nMemory=4G\nMemoryMin=1G\nNetwork=dev\nDiskSize=10G\nAutostart=yes\n"
 	injector = "[Service]\nUnit=nanogpt.service\nRoute=default service:mullvad\n"
 	tunnel   = "[Service]\nUnit=mullvad@a.service\nExit=wg0\nDNS=10.64.0.1\nRoute=default service:direct\n"
@@ -77,7 +77,7 @@ func TestLoad(t *testing.T) {
 				Image: "example/box",
 				Exec:  []string{"/bin/app", "--listen", ":8080", "a b"},
 				Env:   []string{"A=1", "B=2"},
-				CPUs:  2, MemoryMB: 4096, DiskMB: 10240, Runtime: "runc",
+				CPUs:  2, MemoryMB: 4096, DiskMB: 10240,
 			},
 			MemoryMinMB: 1024,
 			Network:     "dev",

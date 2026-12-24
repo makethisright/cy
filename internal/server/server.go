@@ -298,7 +298,7 @@ func (s *Server) state(kind, name string) api.State {
 		return st
 	}
 	if rt, _ := s.Run.Running(name); rt != nil {
-		return api.State{Phase: api.Running, Runtime: rt.Name()}
+		return api.State{Phase: api.Running}
 	}
 	return api.State{Phase: api.Stopped}
 }
@@ -655,8 +655,7 @@ func upgrade(w http.ResponseWriter, token string) (net.Conn, *bufio.ReadWriter, 
 
 // console streams the tail of the box's console log, then follows it, and
 // writes what the client types into the console's input FIFO. When
-// nothing reads that FIFO (a stopped box, or an init like systemd under
-// runc that detaches from its stdio) it is output only.
+// nothing reads that FIFO (a stopped box) it is output only.
 func (s *Server) console(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, err := s.box(name); err != nil {
@@ -688,7 +687,7 @@ func (s *Server) console(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	if in == io.Discard {
-		fmt.Fprintf(conn, "[output only: %s is stopped, or its init doesn't read the console]\r\n", name)
+		fmt.Fprintf(conn, "[output only: %s is stopped]\r\n", name)
 	}
 	slog.Info("console attached", "box", name)
 	defer slog.Info("console detached", "box", name)

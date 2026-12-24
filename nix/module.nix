@@ -1,7 +1,7 @@
 # Host setup for cyac on NixOS. Import via the flake:
 #
 #   imports = [ cyacrt.nixosModules.default ];
-#   services.cyac = { enable = true; dataset = "rpool/cyac"; };
+#   services.cyac = { enable = true; buildGuestKernel = true; dataset = "rpool/cyac"; };
 self:
 {
   config,
@@ -96,10 +96,7 @@ let
     path = [ config.boot.zfs.package ];
     wants = [ "zfs.target" ];
     after = [ "zfs.target" ];
-    environment = {
-      CYAC_ZFS = cfg.dataset;
-    }
-    // lib.optionalAttrs (cfg.defaultRuntime != null) { CYAC_RUNTIME = cfg.defaultRuntime; };
+    environment.CYAC_ZFS = cfg.dataset;
   };
 in
 {
@@ -112,7 +109,7 @@ in
         inherit (cfg.proxy) theme;
       };
       defaultText = lib.literalMD "the flake's `cyac`, built with `proxy.theme`";
-      description = "The cyac package. Its wrapper already carries runc, cloud-hypervisor, iproute2, nftables and friends.";
+      description = "The cyac package. Its wrapper already carries cloud-hypervisor, iproute2, nftables and friends.";
     };
 
     confDir = lib.mkOption {
@@ -131,28 +128,10 @@ in
       '';
     };
 
-    defaultRuntime = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.enum [
-          "cloud-hypervisor"
-          "runc"
-          "runsc"
-        ]
-      );
-      default = null;
-      example = "runc";
-      description = ''
-        Runtime for boxes whose file sets no Runtime= (CYAC_RUNTIME). Null
-        means cloud-hypervisor. Set "runc" on a machine without KVM whose
-        boxes are all trusted: runc is no sandbox.
-      '';
-    };
-
     buildGuestKernel = lib.mkEnableOption ''
       building a guest kernel from the host kernel's source
       (`boot.kernelPackages.kernel`) as the default guestKernel. Without a
-      guest kernel, Cloud Hypervisor is unavailable, and only boxes with
-      Runtime=runc (or defaultRuntime = "runc") start'';
+      guest kernel, no box starts'';
 
     guestKernel = lib.mkOption {
       type = lib.types.nullOr lib.types.path;

@@ -1,19 +1,14 @@
-// Package driver defines cyac's runtime seam: a Runtime boots a workload's
-// disk. Runtimes live in internal/runtime/*; package run drives them,
-// after the workload's render plan has built its link.
+// Package driver defines the interface between package run and what boots a
+// box's disk: Cloud Hypervisor, in internal/runtime/cloudhypervisor, or a fake
+// in tests. Package run calls it after the box's render plan has built its tap.
 package driver
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
-	"runtime"
-	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
@@ -25,18 +20,16 @@ type Machine struct {
 	Disk   string // the box's root disk: its zvol's device
 	Data   string // the box's data disk, or empty if it has none; volumes are in Init.Volumes
 	RunDir string // private scratch dir; exists only while running
-	// The init's console: runtimes append its output to ConsoleLog, which
-	// outlives the run, and feed it input from the FIFO at ConsoleIn.
+	// The init's console: the runtime appends its output to ConsoleLog, which
+	// outlives the run, and feeds it input from the FIFO at ConsoleIn.
 	ConsoleLog string
 	ConsoleIn  string
 	Init       agent.Config // what runs as PID 1
 	CPUs       int
 	MemMiB     int
-	Addr       Addr // a VM's address, for its kernel command line
-	Link       Link // built by the render plan before Runtime.Start
-	// MAC is eth0's address, which the bridge pins (VMs only: a
-	// container's netns already has it).
-	MAC string
+	Addr       Addr   // for the kernel command line
+	Tap        string // host interface, built by the render plan before Runtime.Start
+	MAC        string // eth0's address, which the bridge pins
 }
 
 // Addr is a VM's address, which the guest kernel brings eth0 up with
@@ -47,53 +40,14 @@ type Addr struct {
 	Gateway netip.Addr
 }
 
-// LinkKind is the kind of attachment a runtime consumes.
-type LinkKind int
-
-const (
-	Tap   LinkKind = iota // a host tap device handed to a VMM
-	Netns                 // a network namespace with eth0 configured
-)
-
-// Link is what a box's render plan built for it.
-type Link struct {
-	HostIface string // tap device, or the host end of a veth
-	Netns     string // netns path; empty for Tap
-}
-
-// OpenConsole opens m's console for a runtime to hand to the init: the log
-// for appending output, and the input FIFO read-write, so it never sees EOF
-// while nobody is attached and never blocks on open.
-func OpenConsole(m *Machine) (log, in *os.File, err error) {
-	log, err = os.OpenFile(m.ConsoleLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, nil, err
-	}
-	in, err = os.OpenFile(m.ConsoleIn, os.O_RDWR, 0)
-	if err != nil {
-		log.Close()
-		return nil, nil, err
-	}
-	return log, in, nil
-}
-
 // Runtime boots and stops a box's disk.
 type Runtime interface {
-	// Name identifies the runtime ("cloud-hypervisor", "runc"); it is recorded
-	// while a box runs and accepted by CYAC_RUNTIME.
-	Name() string
 	// Available reports why this host can't use the runtime, or nil.
 	Available() error
-	// LinkKind says which attachment Start expects in m.Link.
-	LinkKind() LinkKind
 	Start(m *Machine) error
 	// Stop asks the box's init for a clean shutdown, then forces it.
 	Stop(m *Machine) error
 	Running(m *Machine) bool
-	// Cleanup removes leftovers of a stopped or crashed run. Idempotent.
-	// A non-nil error tells the caller not to remove m.RunDir (for example,
-	// when a disk is still mounted inside it).
-	Cleanup(m *Machine) error
 	// Command returns a command that runs args inside the box when started
 	// with a terminal on its stdio (the daemon attaches a pty).
 	Command(m *Machine, args []string) (*exec.Cmd, error)
@@ -102,17 +56,14 @@ type Runtime interface {
 	// network.
 	Dial(m *Machine, addr netip.AddrPort) (net.Conn, error)
 	// Metrics asks the box what it measures in itself: load, memory and
-	// disks. The box's answer is untrusted. A runtime that has no way to
-	// ask returns ErrNoMetrics.
+	// disks. The box's answer is untrusted.
 	Metrics(m *Machine) (api.Metrics, error)
-}
-
-// FileSyncer is implemented by runtimes whose guest agent can write and
-// remove files directly over its control channel, without spawning a shell
-// on a pty.
-type FileSyncer interface {
+	// WriteFile and RemoveFile change files inside the box.
 	WriteFile(m *Machine, path string, mode, dirMode os.FileMode, data []byte) error
 	RemoveFile(m *Machine, path string) error
+	// BalloonInfo and ResizeBalloon inspect and resize the memory balloon.
+	BalloonInfo(m *Machine) (BalloonInfo, error)
+	ResizeBalloon(m *Machine, bytes uint64) error
 }
 
 // BalloonInfo is the VMM's view of a running VM's memory and balloon,
@@ -122,57 +73,6 @@ type BalloonInfo struct {
 	BalloonSize uint64 // current target balloon size
 }
 
-// ErrNoBalloon is returned by a Ballooner when the running VM was started
-// without a balloon device.
+// ErrNoBalloon is returned when the running VM was started without a
+// balloon device.
 var ErrNoBalloon = errors.New("no balloon device")
-
-// Ballooner is implemented by runtimes whose guest memory balloon can be
-// inspected and resized while running.
-type Ballooner interface {
-	BalloonInfo(m *Machine) (BalloonInfo, error)
-	ResizeBalloon(m *Machine, bytes uint64) error
-}
-
-// ErrNoMetrics is what Runtime.Metrics returns where nothing in the box
-// can answer: there is no agent to ask, so its silence says nothing.
-var ErrNoMetrics = errors.New("no metrics: only VMs have an agent to ask")
-
-// DialIn connects to addr from inside the netns at path. The socket is
-// made there and stays there; this process's other threads never see
-// the netns.
-func DialIn(path string, addr netip.AddrPort) (net.Conn, error) {
-	type result struct {
-		c   net.Conn
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		// A thread that can't get back to the host netns is never
-		// unlocked, so it dies with this goroutine instead of running
-		// anything else.
-		runtime.LockOSThread()
-		host, err := os.Open("/proc/thread-self/ns/net")
-		if err != nil {
-			ch <- result{nil, err}
-			return
-		}
-		defer host.Close()
-		ns, err := os.Open(path)
-		if err != nil {
-			ch <- result{nil, err}
-			return
-		}
-		defer ns.Close()
-		if err := unix.Setns(int(ns.Fd()), unix.CLONE_NEWNET); err != nil {
-			ch <- result{nil, fmt.Errorf("setns %s: %w", path, err)}
-			return
-		}
-		c, err := net.DialTimeout("tcp", addr.String(), 5*time.Second)
-		if unix.Setns(int(host.Fd()), unix.CLONE_NEWNET) == nil {
-			runtime.UnlockOSThread()
-		}
-		ch <- result{c, err}
-	}()
-	r := <-ch
-	return r.c, r.err
-}

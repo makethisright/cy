@@ -9,8 +9,6 @@
   util-linux,
   e2fsprogs,
   gnutar,
-  runc,
-  gvisor,
   cloud-hypervisor,
   procps,
   wireguard-tools,
@@ -22,15 +20,12 @@
 let
   # Everything cyac execs, but zfs: that has to match the host's kernel
   # module, so it comes from the host (the NixOS module puts it on PATH).
-  # cloud-hypervisor is only used on hosts with KVM.
   runtimeTools = [
     iproute2
     nftables
     util-linux
     e2fsprogs
     gnutar
-    runc
-    (import ./gvisor.nix { inherit lib gvisor; }) # runsc
     cloud-hypervisor
     procps # sysctl, for `cyac run`
     wireguard-tools # wg, for cyac-wg
@@ -51,7 +46,7 @@ buildGoModule {
     ];
   };
   ldflags = [ "-X main.version=${version}" ];
-  vendorHash = "sha256-pLxe2AsLduEBhr/dYgl++Di+UEMfrOrNEEIqLwujifQ=";
+  vendorHash = "sha256-+T8921Y2Lq4+W52GINXNdjJjapYlvKQnN2cqDmDhjFk=";
   subPackages = [
     "cmd/cyac"
     "cmd/cyac-generator"
@@ -59,7 +54,7 @@ buildGoModule {
     "cmd/cyac-inject"
     "cmd/cyac-wg"
   ];
-  # cyac-init runs in VMs and images, so it must be static.
+  # cyac-init runs before, and beside, any image, so it must be static.
   env.CGO_ENABLED = 0;
 
   nativeBuildInputs = [
@@ -95,7 +90,7 @@ buildGoModule {
   passthru = { inherit runtimeTools; };
 
   meta = {
-    description = "Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy";
+    description = "Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy";
     mainProgram = "cyac";
     platforms = lib.platforms.linux;
   };

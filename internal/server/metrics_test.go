@@ -10,7 +10,7 @@ import (
 )
 
 // A box is unresponsive once silentAfter passes from the start of its run
-// or its last answer; one with no agent never is.
+// or its last answer.
 func TestUnresponsive(t *testing.T) {
 	now := time.Now()
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
@@ -23,7 +23,6 @@ func TestUnresponsive(t *testing.T) {
 		{"never answered", watch{since: ago(time.Minute)}, true},
 		{"answered lately", watch{since: ago(time.Hour), last: &api.Metrics{At: ago(10 * time.Second)}}, false},
 		{"silent since", watch{since: ago(time.Hour), last: &api.Metrics{At: ago(time.Minute)}}, true},
-		{"no agent", watch{since: ago(time.Hour), noAgent: true}, false},
 	} {
 		if got := tc.w.unresponsive(now); got != tc.want {
 			t.Errorf("%s: unresponsive = %v, want %v", tc.name, got, tc.want)
@@ -31,15 +30,17 @@ func TestUnresponsive(t *testing.T) {
 	}
 }
 
-// fakeVM runs every box; its agent answers until it hangs.
+// fakeVM runs box a, without a balloon; its agent answers until it hangs.
 type fakeVM struct {
 	driver.Runtime
 	hung  bool
 	avail uint64
 }
 
-func (*fakeVM) Name() string                 { return "vm" }
-func (*fakeVM) Running(*driver.Machine) bool { return true }
+func (*fakeVM) Running(m *driver.Machine) bool { return m.Name == "a" }
+func (*fakeVM) BalloonInfo(*driver.Machine) (driver.BalloonInfo, error) {
+	return driver.BalloonInfo{}, driver.ErrNoBalloon
+}
 func (f *fakeVM) Metrics(*driver.Machine) (api.Metrics, error) {
 	if f.hung {
 		return api.Metrics{}, errors.New("no answer")

@@ -1,12 +1,7 @@
-// Command cyac-init is PID 1 wherever cyac supplies one:
-//
-//   - In a VM it is the initramfs's /init. It mounts the box's
-//     disk, writes its resolv.conf and networkd config, switches root to
-//     it, and starts the exec agent ("cyac-init agent", see agent.go).
-//     Then it runs the box's init, its command, or nothing (see
-//     agent.Config.Mode).
-//   - Under runc it is PID 1 of boxes in command or pause mode, so their
-//     orphans are reaped and a stop signal stops them.
+// Command cyac-init is the /init of a box's initramfs. It mounts the
+// box's disk, writes its resolv.conf and networkd config, switches root to
+// it, and starts the exec agent ("cyac-init agent", see agent.go). Then it
+// runs the box's init, its command, or nothing (see agent.Config.Mode).
 //
 // It must be a static binary: it runs before, and beside, any image.
 package main
@@ -43,36 +38,22 @@ func main() {
 	if os.Getpid() != 1 {
 		fatal(fmt.Errorf("must run as PID 1"))
 	}
-	_, err := os.Stat("/cyac.json")
-	vm := err == nil
-	var cfg agent.Config
-	if vm {
-		if cfg, err = switchRoot(); err != nil {
-			powerOff(true, "boot: "+err.Error())
-		}
-	} else {
-		var data []byte
-		if data, err = os.ReadFile(configPath); err == nil {
-			err = json.Unmarshal(data, &cfg)
-		}
-	}
-	if err == nil && cfg.Mode != "pause" && len(cfg.Args) == 0 {
-		err = fmt.Errorf("no command in %s", configPath)
-	}
+	cfg, err := switchRoot()
 	if err != nil {
-		powerOff(vm, err.Error())
+		powerOff("boot: " + err.Error())
 	}
-	if vm {
-		// Without the agent the box still boots; only host control is missing.
-		if err := startAgent(); err != nil {
-			logf("agent: %v", err)
-		}
+	if cfg.Mode != "pause" && len(cfg.Args) == 0 {
+		powerOff("no command in " + configPath)
+	}
+	// Without the agent the box still boots; only host control is missing.
+	if err := startAgent(); err != nil {
+		logf("agent: %v", err)
 	}
 	if cfg.Mode == "" {
 		err := syscall.Exec(cfg.Args[0], cfg.Args, os.Environ())
-		powerOff(vm, fmt.Sprintf("exec %s: %v", cfg.Args[0], err))
+		powerOff(fmt.Sprintf("exec %s: %v", cfg.Args[0], err))
 	}
-	supervise(cfg, vm)
+	supervise(cfg)
 }
 
 // switchRoot mounts the box's disk at /newroot, mounts its volumes, sets up its API
@@ -179,21 +160,18 @@ func startAgent() error {
 
 // supervise is PID 1 in command and pause mode: it runs the command,
 // reaps orphans, restarts the agent if it dies, and ends the box when the
-// command exits or a stop signal arrives (SIGRTMIN+4 from POST /poweroff,
-// or runc's SIGRTMIN+3, the signal that halts systemd).
-func supervise(cfg agent.Config, vm bool) {
+// command exits or a stop signal arrives (SIGRTMIN+4 from POST /poweroff).
+func supervise(cfg agent.Config) {
 	sigs := make(chan os.Signal, 16)
-	signal.Notify(sigs, syscall.SIGCHLD, syscall.SIGINT, syscall.SIGTERM, syscall.Signal(37), agent.PowerOffSignal)
-	if vm {
-		os.MkdirAll("/dev/shm", 0o1777)
-		syscall.Mount("shm", "/dev/shm", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777")
-	}
+	signal.Notify(sigs, syscall.SIGCHLD, syscall.SIGINT, syscall.SIGTERM, agent.PowerOffSignal)
+	os.MkdirAll("/dev/shm", 0o1777)
+	syscall.Mount("shm", "/dev/shm", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777")
 	var cmd *os.Process
 	var output <-chan struct{}
 	if cfg.Mode == "command" {
 		var err error
 		if cmd, output, err = startCommand(cfg); err != nil {
-			powerOff(vm, err.Error())
+			powerOff(err.Error())
 		}
 		logf("started %s (pid %d)", strings.Join(cfg.Args, " "), cmd.Pid)
 	} else {
@@ -207,7 +185,7 @@ func supervise(cfg agent.Config, vm bool) {
 		case sig := <-sigs:
 			if sig != syscall.SIGCHLD {
 				if cmd == nil {
-					powerOff(vm, "stopped")
+					powerOff("stopped")
 				}
 				logf("stopping: %v", sig)
 				cmd.Signal(syscall.SIGTERM)
@@ -226,8 +204,8 @@ func supervise(cfg agent.Config, vm bool) {
 					case <-output:
 					case <-time.After(time.Second):
 					}
-					powerOff(vm, fmt.Sprintf("%s exited (%s)", cfg.Args[0], describe(ws)))
-				case vm && pid == agentPid:
+					powerOff(fmt.Sprintf("%s exited (%s)", cfg.Args[0], describe(ws)))
+				case pid == agentPid:
 					logf("agent exited (%s), restarting it", describe(ws))
 					time.Sleep(time.Second)
 					startAgent()
@@ -362,13 +340,10 @@ func lookup(file, key string) []string {
 
 func atoi(s string) uint32 { n, _ := strconv.ParseUint(s, 10, 32); return uint32(n) }
 
-// powerOff ends the box. In a VM it stops everything, syncs, and powers
-// off, which ends the VMM.
-func powerOff(vm bool, reason string) {
+// powerOff ends the box: it stops everything, syncs, and powers off,
+// which ends the VMM.
+func powerOff(reason string) {
 	fmt.Fprintf(os.Stderr, "cyac-init: powering off: %s\n", reason)
-	if !vm {
-		os.Exit(0)
-	}
 	syscall.Kill(-1, syscall.SIGTERM)
 	time.Sleep(2 * time.Second)
 	syscall.Kill(-1, syscall.SIGKILL)

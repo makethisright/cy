@@ -51,9 +51,7 @@ func testServer(t *testing.T) *Server {
 func startFakeBox(t *testing.T, rt driver.Runtime) *Server {
 	t.Helper()
 	s := testServer(t)
-	s.Run.Runtimes = []driver.Runtime{rt}
-	os.MkdirAll(filepath.Join(s.Run.State, "run", "a"), 0o755)
-	os.WriteFile(filepath.Join(s.Run.State, "run", "a", "runtime"), []byte(rt.Name()), 0o644)
+	s.Run.Runtime = rt
 	return s
 }
 
