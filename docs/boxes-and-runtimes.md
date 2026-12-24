@@ -100,7 +100,7 @@ Boxes can no longer run in containers. They start as VMs from the same disks:
 4. On NixOS, remove `services.cyac.defaultRuntime`, and set `buildGuestKernel = true` or `guestKernel`. Elsewhere, install a [guest kernel](installation.md#guest-kernel-requirements) as `/var/lib/cyac/vmlinux`. `CYAC_RUNTIME` has no effect any more.
 5. Upgrade, then run `systemctl daemon-reload`, restart `cyac daemon` (NixOS does this for you), and run `systemctl start cyac.target`. Start boxes without `Autostart=yes` with `cyac start`.
 
-If a container box still ran during the upgrade, its disk is mounted under `/var/lib/cyac/run/<name>`, and the box does not start as a VM. Do not delete that directory: this deletes the files on the disk. Do not unmount the disk by hand either: a container that still runs keeps writing to it, and a VM on the same disk then corrupts it. Instead, run `systemctl stop cybox@<name>`, which stops the container cleanly if its supervisor still runs, and then reboot the host.
+If a container box still ran during the upgrade, its disk is mounted under `/var/lib/cyac/run/<name>`, and the box does not start as a VM. Do not delete that directory: this deletes the files on the disk. Do not unmount the disk by hand either: a container that still runs keeps writing to it, and a VM on the same disk then corrupts it. Instead, run `systemctl stop cybox@<name>`, which stops the container cleanly if its supervisor still runs, remove `Runtime=` from the box file, and then reboot the host.
 
 ## cyac-init, Shell, Console, and Power Management
 
