@@ -11,6 +11,7 @@ SourcePath=/var/lib/cyac/conf/default/mullvad.cyservice
 PartOf=cyac.target
 PartOf=cyrouter@default.service
 After=cyrouter@default.service
+Requisite=cyrouter@default.service
 BindsTo=wg-setup@mullvad.service wg-keepalive.service
 After=wg-setup@mullvad.service wg-keepalive.service
 
@@ -30,6 +31,7 @@ SourcePath=/var/lib/cyac/conf/default/nanogpt.cyservice
 PartOf=cyac.target
 PartOf=cyrouter@default.service
 After=cyrouter@default.service
+Requisite=cyrouter@default.service
 BindsTo=nanogpt.service
 After=nanogpt.service
 
@@ -65,6 +67,7 @@ Wants=cymap@acme.service
 After=cymap@acme.service
 PartOf=cyrouter@acme.service
 After=cyrouter@acme.service
+Requisite=cyrouter@acme.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -102,6 +105,7 @@ Wants=cymap@default.service
 After=cymap@default.service
 PartOf=cyrouter@default.service
 After=cyrouter@default.service
+Requisite=cyrouter@default.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -137,6 +141,7 @@ OpenFile=/run/cyac-map/default/sock:mapping
 Description=cyac virtual IPs of tenant acme
 PartOf=cyrouter@acme.service
 After=cyrouter@acme.service
+Requisite=cyrouter@acme.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -173,6 +178,7 @@ RuntimeDirectoryMode=0700
 Description=cyac virtual IPs of tenant default
 PartOf=cyrouter@default.service
 After=cyrouter@default.service
+Requisite=cyrouter@default.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -321,6 +327,7 @@ ExecStop=/bin/cyac run stop cyrouter acme
 Description=cyac router of tenant default
 PartOf=cyac.target
 Wants=cymap@default.service cydns@default.service
+Wants=cyattach@mullvad.service cyattach@nanogpt.service
 
 [Service]
 Type=oneshot

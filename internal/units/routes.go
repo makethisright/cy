@@ -14,7 +14,7 @@ import (
 // and the drop-ins for the services' own units (see docs/specs/routes.md).
 func addRoutes(files map[string]string, c *conf.Config, p Paths) {
 	for _, tenant := range c.RouterTenants() {
-		files[Name(conf.KindRouter, tenant)] = router(tenant, p)
+		files[Name(conf.KindRouter, tenant)] = router(c, tenant, p)
 		files[Name("cymap", tenant)] = mapper(tenant, p)
 		files[Name("cydns", tenant)] = resolver(tenant, p)
 	}
@@ -38,11 +38,21 @@ func names(kind string, names []string) []string {
 	return out
 }
 
-func router(tenant string, p Paths) string {
+// router starts the services that routes lead to: the routes to them went
+// with the old router if it was stopped, while the services kept running.
+func router(c *conf.Config, tenant string, p Paths) string {
 	u := tenantHeader(tenant, p, "cyac router of tenant "+tenant)
 	u.set("PartOf", target)
 	u.set("Wants", Name("cymap", tenant)+" "+Name("cydns", tenant))
+	u.set("Wants", strings.Join(names(conf.KindAttach, c.Attached(c.RoutesIn(tenant))), " "))
 	return oneshot(u, p, conf.KindRouter, tenant)
+}
+
+// inRouter ties u to tenant's router: it stops and restarts with it, and
+// doesn't start if the router failed to.
+func inRouter(u *unit, tenant string) {
+	u.after("PartOf", Name(conf.KindRouter, tenant))
+	u.set("Requisite", Name(conf.KindRouter, tenant))
 }
 
 func tenantHeader(tenant string, p Paths, desc string) *unit {
@@ -78,7 +88,7 @@ func resolver(tenant string, p Paths) string {
 // daemon makes u a confined process in the netns of tenant's router, with
 // one capability. It restarts with the router, whose netns is new then.
 func daemon(u *unit, tenant, exec, capability, families string) {
-	u.after("PartOf", Name(conf.KindRouter, tenant))
+	inRouter(u, tenant)
 	u.set("StartLimitIntervalSec", "0")
 	u.section("Service")
 	u.set("Type", "notify")
@@ -103,7 +113,7 @@ func netns(s *conf.Service, p Paths) string {
 // service's traffic is dropped, and starts them.
 func attach(s *conf.Service, p Paths) string {
 	u := header(conf.KindService, s.Name, p, "cyac routes to service "+s.Name)
-	u.after("PartOf", Name(conf.KindRouter, conf.TenantOf(s.Name)))
+	inRouter(u, conf.TenantOf(s.Name))
 	u.after("BindsTo", s.Units...)
 	return oneshot(u, p, conf.KindAttach, s.Name)
 }

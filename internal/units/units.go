@@ -2,8 +2,9 @@
 // whole of what cyac-generator does, kept pure so it can be tested by
 // comparing output: no kernel, no socket, no network.
 //
-// Units use Wants= (never Requires=/BindsTo=) and omit StopWhenUnneeded=
-// so restarting a gateway or network never stops running boxes or services.
+// Boxes and services use Wants= for what carries their traffic, and nothing
+// has StopWhenUnneeded=, so restarting a gateway, router or network never
+// stops them.
 package units
 
 import (

@@ -17,6 +17,7 @@ func routesRunner(t *testing.T) (*Runner, *fake) {
 	r, f := runner(t, map[string]string{
 		"default/dev.cynetwork":     "[Network]\nRoute=api.cyac.internal service:api\n",
 		"default/api.cyservice":     "[Service]\nUnit=api.service\nRoute=default service:direct\n",
+		"default/old.cynetwork":     "[Network]\nRoute=default service:direct\n",
 		"default/broken.cyservice":  "[Service]\n",
 		"default/another.cyservice": "[Service]\nUnit=another.service\n",
 	})
@@ -81,42 +82,41 @@ func TestNetnsWritesDNS(t *testing.T) {
 	}
 }
 
-// While a router runs, its rules contain its services' addresses, so
-// another service must not get those of one that is gone.
+// While a router runs, its rules contain the addresses of its networks and
+// services, so nothing else may get those of one that is gone.
 func TestRouterKeepsLeases(t *testing.T) {
 	r, _ := routesRunner(t)
 	ctx := context.Background()
 	if err := r.Start(ctx, "cyrouter", "default"); err != nil {
 		t.Fatal(err)
 	}
-	const owner = "cyservice/another"
-	if !slices.Contains(owners(t, r), owner) {
-		t.Fatalf("leases of %q, want one of %s", owners(t, r), owner)
+	for _, file := range []string{"another.cyservice", "old.cynetwork"} {
+		if err := os.Remove(filepath.Join(r.Conf, "default", file)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Remove(filepath.Join(r.Conf, "default/another.cyservice")); err != nil {
-		t.Fatal(err)
+	check := func(want bool) {
+		t.Helper()
+		if err := r.Start(ctx, "cynetwork", "dev"); err != nil {
+			t.Fatal(err)
+		}
+		for _, owner := range []string{"cyservice/another", "cynetwork/old"} {
+			if got := slices.Contains(owners(t, r), owner); got != want {
+				t.Errorf("%s has a lease: %v, want %v", owner, got, want)
+			}
+		}
 	}
-	if err := r.Start(ctx, "cynetwork", "dev"); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(owners(t, r), owner) {
-		t.Errorf("lease freed while the router is up")
-	}
+	check(true)
 	if err := r.Stop("cyrouter", "default"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Start(ctx, "cynetwork", "dev"); err != nil {
-		t.Fatal(err)
-	}
-	if slices.Contains(owners(t, r), owner) {
-		t.Errorf("lease kept with the router down")
-	}
+	check(false)
 }
 
-// owners lists the holders of service leases.
+// owners lists the holders of leases.
 func owners(t *testing.T, r *Runner) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(r.Leases, "service", "*"))
+	files, err := filepath.Glob(filepath.Join(r.Leases, "*", "*"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -122,7 +122,7 @@ A service must not depend on local state, so that a restart is always safe.
 
 | Unit | Does |
 | :--- | :--- |
-| `cyrouter@<tenant>` | Creates the tenant's router, with every policy rule and an `unreachable` route in every exit's table. |
+| `cyrouter@<tenant>` | Creates the tenant's router, with every policy rule and an `unreachable` route in every exit's table. `Wants=cyattach@` for every service that a route leads to, so a router that was stopped gets its routes back. |
 | `cydns@<tenant>` | Runs the tenant's resolver in the router. Active once it answers queries. |
 | `cymap@<tenant>` | Runs the helper that installs mappings (see [Resolver](#resolver)). |
 | `cyns@<service>` | Creates the namespace, its link to the router, its `resolv.conf` and its firewall. `Wants=` and `After=` the router. |
@@ -133,7 +133,7 @@ A service must not depend on local state, so that a restart is always safe.
 
 **Start.** `cynetwork@` has `Wants=cyattach@<service>` for each of its routes, and that pulls in the service's units. A service's units have `Wants=` and `After=` on `cyattach@` of each next hop, so a tunnel can resolve its `Endpoint=` through its own routes. Boxes don't wait for services: until a service is attached, its traffic is dropped.
 
-**Stop.** When a unit of the service stops, systemd stops `cyattach@` first. The namespace stays, so the unit can start again without the router changing. A unit that creates an interface must therefore replace one that is left from a failed stop. Starting the unit again starts `cyattach@` again. Clients of the service don't restart.
+**Stop.** When any unit of the service stops, systemd stops `cyattach@` first. The namespace stays, so the unit can start again without the router changing. A unit that creates an interface must therefore replace one that is left from a failed stop. Starting the unit again starts `cyattach@` again. Clients of the service don't restart.
 
 A service that needs setup privileges uses two `Unit=` lines: a oneshot that creates the interface, and a confined daemon ordered after it. They must be separate units because every command of a unit can read all of its `LoadCredential=` secrets.
 

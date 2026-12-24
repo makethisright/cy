@@ -230,16 +230,16 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 	}
 	chain translate {
 		type nat hook prerouting priority dstnat;
-		dnat ip to ip daddr map @%[2]s
+		dnat ip to ip daddr map @%s
 	}
 	chain unmapped {
 		type filter hook prerouting priority 0; policy accept;
-%[9]s	}
+%s	}
 	chain input {
 		type filter hook input priority 0; policy drop;
 		iifname "lo" accept
 		ct state established,related accept
-%[5]s	}
+%s	}
 	chain forward {
 		type filter hook forward priority 0; policy drop;
 		ct state established,related accept
@@ -253,7 +253,8 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		type nat hook postrouting priority srcnat;
 %s	}
 }
-`, MappingTable, MappingMap, chains.String(), clients.String(), input, forward.String(), output.String(), uplinks.String(), unmapped.String())
+`, MappingTable, MappingMap, chains.String(), clients.String(), MappingMap,
+		unmapped.String(), input, forward.String(), output.String(), uplinks.String())
 }
 
 // shorten cuts a name to what fits in an nftables comment.

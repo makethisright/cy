@@ -233,6 +233,11 @@ func (c *Config) addDirect(broken []Problem) {
 	}
 }
 
+// RoutesIn is every distinct route of tenant, sorted.
+func (c *Config) RoutesIn(tenant string) []Route {
+	return slices.DeleteFunc(c.routes(), func(r Route) bool { return TenantOf(r.Service) != tenant })
+}
+
 // routes is every distinct route, sorted.
 func (c *Config) routes() []Route {
 	seen := map[Route]bool{}

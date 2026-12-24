@@ -185,20 +185,22 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 }
 
 // running reports whether the owner of a lease still uses it. A tenant's
-// router has rules for the links and virtual IPs of all its services, so
+// router has rules for the addresses of all its networks and services, so
 // those stay in use until it stops.
 func (r *Runner) running(kind, name string) bool {
 	exists := func(kind, name string) bool {
 		_, err := os.Stat(r.path(kind, name))
 		return err == nil
 	}
-	if kind == conf.KindService || kind == lease.VIP {
+	switch kind {
+	case conf.KindNetwork:
+		return exists(kind, name) || exists(conf.KindRouter, conf.TenantOf(name))
+	case conf.KindService, lease.VIP:
 		service, _, _ := strings.Cut(name, "/")
-		if exists(conf.KindNetns, service) || exists(conf.KindRouter, conf.TenantOf(service)) {
-			return true
-		}
+		return exists(conf.KindService, service) || exists(conf.KindNetns, service) ||
+			exists(conf.KindRouter, conf.TenantOf(service))
 	}
-	return kind != lease.VIP && exists(kind, name)
+	return exists(kind, name)
 }
 
 // tunnel reads wireguard gateway g's wg-quick file from where its unit's
