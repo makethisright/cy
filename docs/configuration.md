@@ -54,7 +54,7 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 | Kind | Section | Keys |
 | :--- | :--- | :--- |
 | `cybox` | `[Box]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Runtime=` (`cloud-hypervisor`, `runc`, or `runsc`, default **cloud-hypervisor**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
-| `cynetwork` | `[Network]` | `Route=<name>\|default service:<service>` (repeatable) |
+| `cynetwork` | `[Network]` | `Route=<name>\|default service:<service>` (repeatable), `Egress=` (`audit` or `enforce`, default **audit**; see [Egress Audit](networking-and-services.md#egress-audit)) |
 | `cyservice` | `[Service]` | `Unit=<unit>.service` (repeatable, required unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `cynetwork`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
@@ -71,7 +71,7 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 | `cybox@<box>` | each box | Runs the box. |
 | `cynetwork@<network>` | each network | Creates the bridge. |
 | `cyrouter@<tenant>` | each tenant with a route or a service with `Unit=` | Creates the router. |
-| `cydns@<tenant>`, `cymap@<tenant>` | the same tenants | Run the resolver and its helper. |
+| `cydns@<tenant>`, `cymap@<tenant>`, `cyegress@<tenant>` | the same tenants | Run the resolver and its helpers. |
 | `cyns@<service>` | each service with `Unit=` | Creates the service's network namespace. |
 | `cyattach@<service>` | each service with `Unit=` | Adds the routes to the service while its units run. |
 | `<unit>.d/50-cyac.conf` | each `Unit=` | Puts the unit in the service's namespace. |

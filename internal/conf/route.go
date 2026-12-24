@@ -16,6 +16,14 @@ const Domain = "cyac.internal"
 // or without a file.
 const DirectService = "direct"
 
+// What Egress= does with connections to addresses that a box didn't look
+// up (see docs/specs/egress-audit.md): both record them, and Enforce also
+// drops them.
+const (
+	Audit   = "audit"
+	Enforce = "enforce"
+)
+
 // Route sends a DNS name, or everything else if Name is empty, to a
 // service.
 type Route struct {
@@ -71,9 +79,17 @@ func parseRoutes(f *fields, ref func(string) string) []Route {
 }
 
 func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) error {
-	n := &Network{Name: name, Routes: parseRoutes(f, ref)}
+	n := &Network{Name: name, Routes: parseRoutes(f, ref), Egress: f.one("Egress")}
 	if err := f.done(); err != nil {
 		return err
+	}
+	switch {
+	case n.Egress != "" && n.Egress != Audit && n.Egress != Enforce:
+		return bad("Egress", n.Egress, "want audit or enforce")
+	case n.Egress != "" && n.Sealed():
+		return fmt.Errorf("[Network] Egress= needs a Route=")
+	case n.Egress == "" && !n.Sealed():
+		n.Egress = Audit
 	}
 	c.Networks[name] = n
 	return nil

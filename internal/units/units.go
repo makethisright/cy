@@ -112,7 +112,7 @@ func network(c *conf.Config, n *conf.Network, p Paths) string {
 	return oneshot(u, p, conf.KindNetwork, n.Name)
 }
 
-// sandbox is for the processes cyac runs in a router's netns.
+// sandbox is for a router's resolver and its helpers.
 const sandbox = `NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

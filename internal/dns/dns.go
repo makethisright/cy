@@ -68,6 +68,9 @@ type Client struct {
 	// Default is the exit for every other name. Without one, they are
 	// refused.
 	Default string `json:"default,omitempty"`
+	// Egress is the network's Egress=. It is empty for a service, whose
+	// lookups aren't reported.
+	Egress string `json:"egress,omitempty"`
 }
 
 // Mapped is a name routed to an exit. Its answer is always VIP, which the
@@ -130,6 +133,9 @@ type Server struct {
 	// Map makes a virtual IP lead to a real address (see package
 	// mapping).
 	Map func(vip, addr netip.Addr) error
+	// Resolved lets a box connect to what it looked up (see package
+	// egress).
+	Resolved func(Lookup) error
 
 	mapping sync.Mutex // held during Map, so the last answer wins
 	mapped  map[netip.Addr]netip.Addr
@@ -176,10 +182,8 @@ func (s *Server) load() Zone {
 		return s.zone
 	}
 	s.loaded, s.zone = time.Now(), Zone{}
-	if data, err := os.ReadFile(s.File); err == nil {
-		if json.Unmarshal(data, &s.zone) != nil {
-			s.zone = Zone{}
-		}
+	if z, err := ReadZone(s.File); err == nil {
+		s.zone = z
 	}
 	return s.zone
 }
@@ -210,7 +214,12 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 		return reply(h, &q, dnsmessage.RCodeRefused, nil)
 	}
 	client := &z.Clients[i]
+	return s.report(client, from.Unmap(), h, &q, s.resolve(ctx, z, client, h, q, query))
+}
 
+// resolve returns the reply to query, which has header h and question q,
+// from client.
+func (s *Server) resolve(ctx context.Context, z Zone, client *Client, h dnsmessage.Header, q dnsmessage.Question, query []byte) []byte {
 	name := strings.ToLower(q.Name.String())
 	if addr, ok := client.Names[name]; ok {
 		if q.Type == dnsmessage.TypeA && q.Class == dnsmessage.ClassINET {
@@ -226,12 +235,14 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 		switch q.Type {
 		case dnsmessage.TypeA:
 			return s.answerMapped(ctx, z, m, h, &q)
-		case dnsmessage.TypeAAAA, typeSVCB, typeHTTPS, dnsmessage.TypeALL:
+		case dnsmessage.TypeAAAA, dnsmessage.TypeSVCB, dnsmessage.TypeHTTPS, dnsmessage.TypeALL:
 			// These could contain real addresses.
 			return reply(h, &q, dnsmessage.RCodeSuccess, nil)
 		}
 		exit = m.Exit
 	} else if name == zone || strings.HasSuffix(name, "."+zone) {
+		return reply(h, &q, dnsmessage.RCodeNameError, nil)
+	} else if name == firefoxCanary && client.Egress != "" {
 		return reply(h, &q, dnsmessage.RCodeNameError, nil)
 	}
 	return s.forward(ctx, z, exit, h, &q, query)

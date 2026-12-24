@@ -16,6 +16,7 @@ func addRoutes(files map[string]string, c *conf.Config, p Paths) {
 	for _, tenant := range c.RouterTenants() {
 		files[Name(conf.KindRouter, tenant)] = router(c, tenant, p)
 		files[Name("cymap", tenant)] = mapper(tenant, p)
+		files[Name("cyegress", tenant)] = egress(tenant, p)
 		files[Name("cydns", tenant)] = resolver(tenant, p)
 	}
 	for name, s := range c.Services {
@@ -43,7 +44,7 @@ func names(kind string, names []string) []string {
 func router(c *conf.Config, tenant string, p Paths) string {
 	u := tenantHeader(tenant, p, "cyac router of tenant "+tenant)
 	u.set("PartOf", target)
-	u.set("Wants", Name("cymap", tenant)+" "+Name("cydns", tenant))
+	u.set("Wants", strings.Join([]string{Name("cymap", tenant), Name("cyegress", tenant), Name("cydns", tenant)}, " "))
 	u.set("Wants", strings.Join(names(conf.KindAttach, c.Attached(c.RoutesIn(tenant))), " "))
 	return oneshot(u, p, conf.KindRouter, tenant)
 }
@@ -63,30 +64,49 @@ func tenantHeader(tenant string, p Paths, desc string) *unit {
 	return u
 }
 
-// socketDir is under /run. Only cymap@'s user and root can open it.
-func socketDir(tenant string) string { return "cyac-map/" + tenant }
+// socketDir is the directory under /run of one of tenant's helpers. Only
+// the helper's user and root can open it.
+func socketDir(helper, tenant string) string { return "cyac-" + helper + "/" + tenant }
 
-func socket(tenant string) string { return "/run/" + socketDir(tenant) + "/sock" }
+func socket(helper, tenant string) string { return "/run/" + socketDir(helper, tenant) + "/sock" }
+
+// helper makes u the process `cyac <name>`, which changes the network for
+// the resolver.
+func helper(u *unit, name, tenant string, p Paths) {
+	daemon(u, tenant, fmt.Sprintf("%s %s %s %s", p.Cyac, name, tenant, socket(name, tenant)), "CAP_NET_ADMIN", "AF_UNIX AF_NETLINK")
+	u.set("RuntimeDirectory", socketDir(name, tenant))
+	u.set("RuntimeDirectoryMode", "0700")
+}
 
 func mapper(tenant string, p Paths) string {
 	u := tenantHeader(tenant, p, "cyac virtual IPs of tenant "+tenant)
-	daemon(u, tenant, fmt.Sprintf("%s map %s %s", p.Cyac, tenant, socket(tenant)), "CAP_NET_ADMIN", "AF_UNIX AF_NETLINK")
-	u.set("RuntimeDirectory", socketDir(tenant))
-	u.set("RuntimeDirectoryMode", "0700")
+	helper(u, "map", tenant, p)
+	u.set("NetworkNamespacePath", render.NetnsPath(render.RouterNetns(tenant)))
+	return u.b.String()
+}
+
+// egress runs in the host's netns, where the boxes' ports are.
+func egress(tenant string, p Paths) string {
+	u := tenantHeader(tenant, p, "cyac egress audit of tenant "+tenant)
+	helper(u, "egress", tenant, p)
+	u.set("LogsDirectory", "cyac-egress/"+tenant)
+	u.set("LogsDirectoryMode", "0700")
 	return u.b.String()
 }
 
 func resolver(tenant string, p Paths) string {
 	u := tenantHeader(tenant, p, "cyac DNS for tenant "+tenant)
-	u.after("Wants", Name("cymap", tenant))
+	u.after("Wants", Name("cymap", tenant), Name("cyegress", tenant))
 	daemon(u, tenant, p.Cyac+" dns "+tenant, "CAP_NET_BIND_SERVICE", "AF_INET AF_INET6 AF_UNIX")
-	// systemd connects to the helper, which the resolver may not.
-	u.set("OpenFile", socket(tenant)+":mapping")
+	u.set("NetworkNamespacePath", render.NetnsPath(render.RouterNetns(tenant)))
+	// systemd connects to the helpers, which the resolver may not.
+	u.set("OpenFile", socket("map", tenant)+":mapping")
+	u.set("OpenFile", socket("egress", tenant)+":egress")
 	return u.b.String()
 }
 
-// daemon makes u a confined process in the netns of tenant's router, with
-// one capability. It restarts with the router, whose netns is new then.
+// daemon makes u a confined process with one capability, which restarts
+// with tenant's router.
 func daemon(u *unit, tenant, exec, capability, families string) {
 	inRouter(u, tenant)
 	u.set("StartLimitIntervalSec", "0")
@@ -95,7 +115,6 @@ func daemon(u *unit, tenant, exec, capability, families string) {
 	u.set("ExecStart", exec)
 	u.set("Restart", "on-failure")
 	u.set("RestartSec", "1")
-	u.set("NetworkNamespacePath", render.NetnsPath(render.RouterNetns(tenant)))
 	u.set("DynamicUser", "yes")
 	u.set("AmbientCapabilities", capability)
 	u.set("CapabilityBoundingSet", capability)

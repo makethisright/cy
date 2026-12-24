@@ -196,6 +196,8 @@ The router's firewall drops everything that no route allows, including traffic b
 - Attaching a service to another network does not restart it, because it uses one router link instead of bridge legs.
 - Replies from a virtual IP pass through the router instead of a bridge, whose port pin would drop them.
 
+The router rejects ports 53 and 853 from boxes to any other resolver, except names with a route. A client with a resolver of its own then fails at once.
+
 The router must not translate source addresses between a network and a service. The bridge pins a box's source address, so a service can use it as the box's identity.
 
 ### Virtual IPs
@@ -225,6 +227,7 @@ The resolver identifies its client by source address and applies that client's r
 | Other types for a name routed to a service that accepts connections | No records. |
 | Other types for a name routed to an exit | Forward it through that exit. |
 | `<box>.cyac.internal`, on the client's network | The box's address, as today. |
+| `use-application-dns.net`, from a box | The name doesn't exist, so Firefox uses the system's resolver. |
 | Any other name under `cyac.internal` | The name doesn't exist. It is never forwarded. |
 | Any other name, client has `default` | Forward it through the `default` exit. |
 | Any other name, no `default` | Refuse. |
@@ -258,7 +261,7 @@ These rules prevent traffic from leaving through the wrong exit:
 - **Isolation changes.** Services ran under gVisor. As units, they share the host kernel behind seccomp, capabilities and a dynamic user. This suits small programs we build ourselves. Untrusted code belongs in a box.
 - **Units are trusted configuration.** Whoever can write a unit is root on the host. An image or an imported box must not be able to create or select one.
 - **A name is not a tenant boundary.** Allowing a name on a shared CDN may allow other sites on that CDN through domain fronting.
-- **A name route is not enforced on a network with a `default`.** A client that gets the real address another way, such as from its own resolver, uses the `default` exit. To enforce a route, omit `default`, or make `default` the stricter exit.
+- **A name route is not enforced on a network with a `default`.** A client that gets the real address another way, such as from its own resolver, uses the `default` exit. To enforce a route, omit `default`, or make `default` the stricter exit. `Egress=enforce` blocks addresses that a box didn't look up (see [Egress Audit](egress-audit.md)).
 
 ## Migration
 
@@ -297,7 +300,7 @@ To stay portable, a service must take its configuration from arguments and files
 2. A direct client and `nanogpt` use `mullvad` at the same time, with one WireGuard interface and one peer.
 3. `github.com` through `mullvad` works on ports 22 and 443. Another name on the same address goes direct.
 4. DNS queries for tunneled names reach the upstream resolver only from the tunnel's address, including on a host that runs `nscd`.
-5. After `mullvad` stops, no packet or DNS query of its clients leaves another way. This includes a connection that was open.
+5. After `mullvad` stops, no packet or DNS query of its clients leaves another way, if they use the router's resolver. This includes a connection that was open.
 6. Test 5 passes when `wg0` is deleted and the unit stays active.
 7. After `mullvad` starts again, its clients recover without a restart.
 8. A routed name that resolves to a private address is unreachable.
