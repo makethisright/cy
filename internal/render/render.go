@@ -258,10 +258,12 @@ func detached(ports ...string) string {
 }
 
 // pinTable puts rules on both bridge hooks: forward for frames to other
-// ports, input for frames to the host itself.
+// ports, input for frames to the host itself. Their priority must not be 0:
+// if br_netfilter loads later, IP packets skip bridge chains of its own
+// priority.
 func pinTable(rules string) string {
-	return "\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n" + rules +
-		"\t}\n\tchain input {\n\t\ttype filter hook input priority 0; policy accept;\n" + rules + "\t}\n"
+	return "\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n" + rules +
+		"\t}\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n" + rules + "\t}\n"
 }
 
 // NetnsPath is where `ip netns` keeps netns ns, which holds it open.

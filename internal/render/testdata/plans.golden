@@ -531,14 +531,14 @@ up:
     delete table bridge cyb-a
     table bridge cyb-a {
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
@@ -584,14 +584,14 @@ up:
     delete table bridge cyb-a
     table bridge cyb-a {
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
@@ -644,14 +644,14 @@ up:
     delete table bridge cyb-b
     table bridge cyb-b {
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
     		iifname "cyb2-3" ether type arp arp saddr ip != 10.42.2.3 drop
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
@@ -696,14 +696,14 @@ up:
     delete table bridge cyb-b
     table bridge cyb-b {
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
     		iifname "cyb2-3" ether type arp arp saddr ip != 10.42.2.3 drop
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
