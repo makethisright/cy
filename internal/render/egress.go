@@ -26,10 +26,10 @@ const (
 // Only a packet's first fragment is recorded, as the others have no ports.
 // The router reassembles packets, so it forwards nothing without the first.
 func egress(n *conf.Network) string {
-	laterFragment, verdict := "accept", ""
+	laterFragment, last := "accept", ""
 	if n.Egress == conf.Enforce {
 		laterFragment = "drop"
-		verdict = "\t\tmeta l4proto { tcp, udp } th dport { 53, 853 } accept\n\t\tdrop\n"
+		last = "\t\tmeta l4proto { tcp, udp } th dport { 53, 853 } accept\n\t\tdrop\n"
 	}
 	return fmt.Sprintf(`	set %[1]s {
 		type ipv4_addr
@@ -46,9 +46,9 @@ func egress(n *conf.Network) string {
 	chain egress {
 		ip daddr { %[5]s, %[6]s, 224.0.0.0/4, 255.255.255.255 } accept
 		ip daddr @%[1]s update @%[1]s { ip daddr } accept
-		ip frag-off & 0x1fff != 0 %[8]s
+		ip frag-off & 0x1fff != 0 %[7]s
 		meta l4proto { tcp, udp } add @%[3]s { ip daddr . meta l4proto . th dport }
 		meta l4proto != { tcp, udp } add @%[3]s { ip daddr . meta l4proto . 0 }
-%[7]s	}
-`, Resolved, int(ResolvedFor.Seconds()), Unresolved, int(UnresolvedFor.Seconds()), n.Prefix(), conf.VIPRange, verdict, laterFragment)
+%[8]s	}
+`, Resolved, int(ResolvedFor.Seconds()), Unresolved, int(UnresolvedFor.Seconds()), n.Prefix(), conf.VIPRange, laterFragment, last)
 }
