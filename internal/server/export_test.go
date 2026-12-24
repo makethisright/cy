@@ -94,7 +94,7 @@ func TestExportImport(t *testing.T) {
 	if code, body := importAs(withCreds, "name=c&machine_id=new"); code != 200 {
 		t.Fatalf("import: %d %s", code, body)
 	}
-	if b := s.Run.Image("cybox", "c"); b == nil || b.Name != "c" || b.MachineID == "" || b.MachineID == "0123456789abcdef0123456789abcdef" {
+	if b := s.Run.Image("c"); b == nil || b.Name != "c" || b.MachineID == "" || b.MachineID == "0123456789abcdef0123456789abcdef" {
 		t.Errorf("image record %+v", b)
 	}
 	if _, err := s.box("c"); err != nil {
@@ -127,7 +127,7 @@ func TestExportImport(t *testing.T) {
 	if code, _ := importAs(export(""), "name=d"); code != 200 {
 		t.Fatal("import without credentials failed")
 	}
-	if b := s.Run.Image("cybox", "d"); b == nil || b.MachineID != "0123456789abcdef0123456789abcdef" {
+	if b := s.Run.Image("d"); b == nil || b.MachineID != "0123456789abcdef0123456789abcdef" {
 		t.Errorf("kept machine ID: %+v", b)
 	}
 	if _, ok, _ := s.Credentials.For("default", "d", "ssh"); ok {

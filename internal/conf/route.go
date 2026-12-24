@@ -35,16 +35,8 @@ func VIPAddr(index int) netip.Addr {
 	return netip.AddrFrom4([4]byte{a[0], a[1] + byte(index>>16), byte(index >> 8), byte(index)})
 }
 
-// LoadRoutes is Load for the format in docs/specs/routes.md. Nothing in
-// cyac runs it yet: Load rejects Route= and Unit=.
-func LoadRoutes(dir string) (*Config, []Problem, error) {
-	return loadInto(&Config{routed: true}, dir)
-}
-
-// Routed reports whether c came from LoadRoutes.
-func (c *Config) Routed() bool { return c.routed }
-
 var (
+	ifname   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 	hostname = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\-]+(@[A-Za-z0-9:_.\\-]+)?\.service$`)
 )
@@ -78,7 +70,7 @@ func parseRoutes(f *fields, ref func(string) string) []Route {
 	return routes
 }
 
-func (c *Config) parseRoutedNetwork(name string, ref func(string) string, f *fields) error {
+func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) error {
 	n := &Network{Name: name, Routes: parseRoutes(f, ref)}
 	if err := f.done(); err != nil {
 		return err
@@ -87,7 +79,7 @@ func (c *Config) parseRoutedNetwork(name string, ref func(string) string, f *fie
 	return nil
 }
 
-func (c *Config) parseRoutedService(name string, ref func(string) string, f *fields) error {
+func (c *Config) parseService(name string, ref func(string) string, f *fields) error {
 	kind := f.one("Kind")
 	s := &Service{
 		Name:   name,
@@ -135,9 +127,9 @@ func (c *Config) parseRoutedService(name string, ref func(string) string, f *fie
 	return nil
 }
 
-// checkRoutes drops every object whose routes can't work, and every box on
+// check drops every object whose routes can't work, and every box on
 // a dropped network. broken is what didn't parse.
-func (c *Config) checkRoutes(broken []Problem) []Problem {
+func (c *Config) check(broken []Problem) []Problem {
 	c.addDirect(broken)
 
 	units := map[string][]string{}

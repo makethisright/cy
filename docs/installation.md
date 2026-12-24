@@ -3,13 +3,13 @@
 ## Host Requirements
 
 - Linux with systemd, root privileges, and a ZFS pool (`$CYAC_ZFS`, for example `rpool/cyac`).
-- Tools on `PATH`: `ip` (`iproute2`), `nft`, `mount`, `zfs`, `mkfs.ext4`, `e2fsck`, `resize2fs`, GNU `tar`, `sysctl` (`procps`), and `wg` (for WireGuard gateways).
+- Tools on `PATH`: `ip` (`iproute2`), `nft`, `mount`, `zfs`, `mkfs.ext4`, `e2fsck`, `resize2fs`, GNU `tar`, `sysctl` (`procps`), and `wg` (for `cyac-wg`).
 - Runtime dependencies:
   - **Cloud Hypervisor**: `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, and `cyac-init`.
   - **runc**: `runc` on a cgroup v2 host.
-  - **runsc**: `runsc` (default for services).
+  - **runsc**: `runsc`.
 - `cyac` loads `cyac-init` from `$CYAC_INIT`, or from the directory containing `cyac`. `cyac-generator` loads `cyac` from its own directory.
-- If another host firewall drops forwarded traffic, allow forwarding for direct gateway host interfaces (`cygw*`).
+- If another host firewall drops forwarded traffic, allow forwarding for the `direct` services' host interfaces (`cygw*`).
 
 ### Guest Kernel Requirements
 
@@ -17,8 +17,8 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 
 ## Nix and NixOS
 
-- `nix build` produces `cyac` (wrapped with all host tools except `zfs`, which must match the host kernel), `cyac-generator`, static `cyac-init` in `libexec/cyac`, and shell completions.
-- `flake.nix` also provides `cyac-inject-image` (uncompressed tarball for `cyservice`) and `guest-kernel`.
+- `nix build` produces `cyac` (wrapped with all host tools except `zfs`, which must match the host kernel), `cyac-generator`, `cyac-inject`, `cyac-wg`, static `cyac-init` in `libexec/cyac`, and shell completions.
+- `flake.nix` also provides `guest-kernel`.
 - `nix develop` provides Go and the same toolset.
 - The proxy's HTML pages are not in git. `nix build` renders them from `internal/proxy/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in every theme it has: `cyberacme` (default), the neutral `cy`, and any added later. A new theme gets the neutral wording unless `internal/proxy/web/build.mjs` has its own for it. The binary embeds one theme: `services.cyac.proxy.theme = "cy"` on NixOS, or `cyac.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
 
@@ -27,9 +27,9 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 The module configures the host for `cyac`:
 
 - Sets `CYAC_CONF` (`services.cyac.confDir`, default `"/var/lib/cyac/conf"`) for the CLI, the daemon and, through systemd's `ManagerEnvironment=`, `cyac-generator`; sets `CYAC_ZFS`, ZFS, `tun`/`bridge` modules, and IP forwarding.
-- Creates `confDir/default`, links `/var/lib/cyac/images/cyac-inject.tar`, and creates the `cyac` group.
+- Creates `confDir/default` and the `cyac` group.
 - Installs `cyac-generator`, `cyac.service`, `cyac-proxy.service` (user `cyac-proxy`, `CAP_NET_BIND_SERVICE` only, state in `/var/lib/cyac-proxy`), and the guest kernel.
-- Adds systemd drop-ins for `cybox@` and `cyservice@` to add host `zfs` to `PATH` and order after `zfs.target`.
+- Adds a systemd drop-in for `cybox@` to add host `zfs` to `PATH` and order after `zfs.target`.
 - Exposes `services.cyac.package` to override the package.
 
 ```nix
@@ -67,7 +67,7 @@ The module configures the host for `cyac`:
 }
 ```
 
-Warning: `networking.nftables.flushRuleset = true` clears cyac's gateway, network, and box nftables tables on every firewall reload until those units restart.
+Warning: `networking.nftables.flushRuleset = true` clears the host's nftables tables for `direct` services, networks, and boxes on every firewall reload until those units restart.
 
 ## Releases and Versioning
 
@@ -95,7 +95,7 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 ### Not Tested Yet
 
 - ZFS zvol disks on a real ZFS host.
-- Services, WireGuard gateways, and `runsc` services on a real host.
+- Routes with VM or `runc` boxes. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
 - Exec over vsock and agent-driven stop under Cloud Hypervisor.
 - Online disk growth under `runc` or in a VM.
 - `exeuntu` `/etc/fstab` compatibility with a bare ext4 `/dev/vda`.
@@ -109,5 +109,5 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 - SSH front door.
 - Cloud Hypervisor `--landlock` confinement.
 - Auto-starting stopped boxes on proxy request.
-- Multi-network boxes and egress allowlists.
+- Multi-network boxes.
 - Per-box secrets in services (services currently receive only the box source IP).

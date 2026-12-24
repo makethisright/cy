@@ -240,13 +240,11 @@ func (s *Server) importable(name string) error {
 	if !conf.HasTenant(s.Conf, conf.TenantOf(name)) {
 		return fmt.Errorf("no tenant %q", conf.TenantOf(name))
 	}
-	// Boxes and services share names (see conf.Config.check).
-	for _, kind := range []string{conf.KindBox, conf.KindService} {
-		if _, err := os.Lstat(conf.Path(s.Conf, kind, name)); err == nil {
-			return fmt.Errorf("%s already exists", conf.Path(s.Conf, kind, name))
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+	path := conf.Path(s.Conf, conf.KindBox, name)
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%s already exists", path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	if routes, err := proxy.LoadRoutes(s.Routes); err != nil {
 		return err

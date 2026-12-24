@@ -88,9 +88,8 @@ let
       "ca.key:${localCA.keyFile}"
     ]
     ++ lib.optional edgeServe.enable "edge.key:${edgeServe.keyFile}";
-  # For the generated cybox@ and cyservice@ units: added to them, not
-  # replacing them.
-  workloadDropin = {
+  # For the generated cybox@ units: added to them, not replacing them.
+  boxDropin = {
     overrideStrategy = "asDropin";
     # The host's zfs, which matches its kernel module, for the disks, which
     # are there once the pools are imported.
@@ -119,17 +118,16 @@ in
     confDir = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/cyac/conf";
-      description = "Where the box, service, network and gateway files live, one subdirectory per tenant (CYAC_CONF).";
+      description = "Where the box, network and service files live, one subdirectory per tenant (CYAC_CONF).";
     };
 
     dataset = lib.mkOption {
       type = lib.types.str;
       example = "rpool/cyac";
       description = ''
-        ZFS dataset that boxes and services live under, each in a dataset
-        of its own with its disks as sparse zvols (<dataset>/boxes/<name>,
-        <dataset>/services/<name>; CYAC_ZFS). Its pool must exist; cyac
-        creates the datasets below it as needed.
+        ZFS dataset that boxes live under, each in a dataset of its own
+        with its disks as sparse zvols (<dataset>/boxes/<name>; CYAC_ZFS).
+        Its pool must exist; cyac creates the datasets below it as needed.
       '';
     };
 
@@ -146,7 +144,7 @@ in
       description = ''
         Runtime for boxes whose file sets no Runtime= (CYAC_RUNTIME). Null
         means cloud-hypervisor. Set "runc" on a machine without KVM whose
-        boxes are all trusted: runc is no sandbox. Services ignore this.
+        boxes are all trusted: runc is no sandbox.
       '';
     };
 
@@ -455,20 +453,11 @@ in
 
       systemd.tmpfiles.rules = [
         "d /var/lib/cyac 0700 root root -"
-        # Networking objects: one file per box, service, network or gateway.
+        # Networking objects: one file per box, network or service.
         "d ${cfg.confDir} 0700 root root -"
         "d ${cfg.confDir}/default 0700 root root -"
       ]
-      ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cyac/vmlinux - - - - ${cfg.guestKernel}"
-      # The header-injecting proxy's image, at a path a cyservice's Image= can
-      # name that survives upgrades and garbage collection.
-      ++ [
-        "d /var/lib/cyac/images 0700 root root -"
-        "L+ /var/lib/cyac/images/cyac-inject.tar - - - - ${
-          self.packages.${pkgs.stdenv.hostPlatform.system}.cyac-inject-image
-        }"
-      ];
-
+      ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cyac/vmlinux - - - - ${cfg.guestKernel}";
       # The daemon owns /var/lib/cyac and serves the CLI's API on /run/cyac/cyac.sock
       # (root and the cyac group, no other auth for now), and the proxy its
       # routes and connections to boxes on /run/cyac/proxy.sock (root and
@@ -509,22 +498,20 @@ in
         };
       };
 
-      # cyac-generator turns the files in confDir into units (cygateway@,
-      # cydns@, cynetwork@, cyservice@, cybox@ and cyac.target) at boot and
+      # cyac-generator turns the files in confDir into units (cybox@,
+      # cynetwork@, cyrouter@, cyac.target and so on) at boot and
       # on every `systemctl daemon-reload`. Generators get the manager's
       # environment, so it reads CYAC_CONF there, and passes it on to the
-      # units it writes. These drop-ins give the workload units the ZFS
-      # dataset.
+      # units it writes. The drop-in gives the box units the ZFS dataset.
       systemd.generators.cyac = "${cfg.package}/bin/cyac-generator";
       systemd.managerEnvironment.CYAC_CONF = cfg.confDir;
-      systemd.services."cybox@" = workloadDropin;
-      systemd.services."cyservice@" = workloadDropin;
+      systemd.services."cybox@" = boxDropin;
 
       warnings =
         lib.optional (config.networking.nftables.enable && config.networking.nftables.flushRuleset)
           ''
-            services.cyac: networking.nftables.flushRuleset wipes the nft tables cyac's gateway, network
-            and box units load, on every firewall reload, until those units restart. Consider flushRuleset = false.
+            services.cyac: networking.nftables.flushRuleset wipes the nft tables cyac's network, box
+            and router units load on the host, on every firewall reload, until those units restart. Consider flushRuleset = false.
           '';
     })
 

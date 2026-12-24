@@ -1,15 +1,13 @@
-// Package dns is a gateway's resolver. It runs inside the gateway's
-// netns as an unprivileged user and listens on port 53 of every leg, so
-// a box asks its router (.1) and a service asks the gateway end of its
-// link; nothing on the host is involved. It answers for <name>.cyac.internal
-// from the names each client may see (a box its own network's boxes and
-// services, a service those of every network that attaches it), and
-// forwards every other question to the gateway's resolver. Forwarded queries leave by
-// the gateway's own route (its uplink or its tunnel), like any other
-// traffic from the netns.
+// Package dns is a tenant's resolver. It runs inside the netns of the
+// tenant's router as an unprivileged user and listens on port 53 of every
+// leg, so a box asks its router (.1) and a service the router's end of its
+// link; nothing on the host is involved. Each client gets the names it has
+// routes for, and a network's boxes also each other as
+// <name>.cyac.internal. Every other question goes to the client's default
+// exit, or is refused if it has none.
 //
 // The resolver can't read the conf (it is root's, and holds more than
-// names), so `cyac run start` writes each gateway's zone to a file the
+// names), so `cyac run start` writes each router's zone to a file the
 // resolver rereads: a name follows the conf as of the last start of any
 // object.
 package dns
@@ -19,7 +17,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"log"
-	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -35,12 +32,8 @@ import (
 	"github.com/makethisright/cy/internal/render"
 )
 
-// Dir is where zone files live: on /run, world-readable, one per gateway.
+// Dir is where zone files live: on /run, world-readable, one per router.
 const Dir = "/run/cyac-dns"
-
-// DefaultUpstreams are the resolvers for a gateway without DNS=, in the
-// order they are tried.
-var DefaultUpstreams = render.DefaultDNS
 
 // inFlight caps concurrent UDP queries and concurrent TCP connections
 // separately, so idle TCP connections cannot starve UDP resolution.
@@ -52,16 +45,14 @@ const (
 	tcpPerClient = 16
 )
 
-// Zone is what one gateway's resolver knows.
+// Zone is what one router's resolver knows.
 type Zone struct {
-	Upstreams []string        `json:"upstreams"` // a gateway's; a router has Exits
-	Clients   []Client        `json:"clients"`
-	Exits     map[string]Exit `json:"exits,omitempty"`
+	Clients []Client        `json:"clients"`
+	Exits   map[string]Exit `json:"exits,omitempty"`
 }
 
 // Exit is a way out for queries: the resolvers to ask, in order, and the
-// address to ask them from, which picks the route. An invalid Source
-// leaves that to the kernel.
+// address to ask them from, which picks the route.
 type Exit struct {
 	Upstreams []string   `json:"upstreams"`
 	Source    netip.Addr `json:"source"`
@@ -74,8 +65,8 @@ type Client struct {
 	From   netip.Prefix          `json:"from"`
 	Names  map[string]netip.Addr `json:"names"`
 	Mapped map[string]Mapped     `json:"mapped,omitempty"`
-	// Default is the exit for every other name. Without one, a router
-	// refuses them.
+	// Default is the exit for every other name. Without one, they are
+	// refused.
 	Default string `json:"default,omitempty"`
 }
 
@@ -86,77 +77,20 @@ type Mapped struct {
 	Exit string     `json:"exit"`
 }
 
-// ZoneFor builds g's zone from the conf: every network behind g sees its
-// own boxes and services, and every service behind g sees the names of
-// all the networks that attach it. A service that shares several of
-// those networks with another resolves to its address in the first of
-// them (in name order).
-func ZoneFor(c *conf.Config, g *conf.Gateway) Zone {
-	z := Zone{Upstreams: DefaultUpstreams}
-	if g.DNS != "" {
-		z.Upstreams = []string{g.DNS}
-	}
-	names := func(n *conf.Network, into map[string]netip.Addr) {
-		// A network's members are all of its tenant, so they go by their
-		// names within it: a tenant never sees another's names.
-		add := func(full string, addr netip.Addr) {
-			name := conf.NameOf(full) + "." + zone
-			if _, ok := into[name]; !ok {
-				into[name] = addr
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-			if b := c.Boxes[name]; b.Network == n.Name {
-				add(name, b.Address)
-			}
-		}
-		for _, name := range n.Services {
-			add(name, c.Services[name].AddressIn(n))
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		if n := c.Networks[name]; n.Gateway == g.Name {
-			cl := Client{From: n.Prefix(), Names: map[string]netip.Addr{}}
-			names(n, cl.Names)
-			z.Clients = append(z.Clients, cl)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
-		if s := c.Services[name]; s.Gateway == g.Name {
-			_, end := s.Link()
-			cl := Client{From: netip.PrefixFrom(end.Addr(), 32), Names: map[string]netip.Addr{}}
-			for _, n := range c.AttachedBy(name) {
-				names(c.Networks[n], cl.Names)
-			}
-			z.Clients = append(z.Clients, cl)
-		}
-	}
-	return z
-}
+// Path is the zone file in dir of tenant's router.
+func Path(dir, tenant string) string { return filepath.Join(dir, tenant+".json") }
 
-// Path is the zone file in dir of a gateway, or of a tenant's router.
-func Path(dir, name string) string { return filepath.Join(dir, name+".json") }
-
-// Write puts every gateway's or router's zone file in dir.
+// Write puts every router's zone file in dir.
 func Write(c *conf.Config, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	zones := map[string]Zone{}
-	for name, g := range c.Gateways {
-		zones[name] = ZoneFor(c, g)
-	}
-	if c.Routed() {
-		for _, tenant := range c.RouterTenants() {
-			zones[tenant] = RouterZone(c, tenant)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(zones)) {
-		data, err := json.Marshal(zones[name])
+	for _, tenant := range c.RouterTenants() {
+		data, err := json.Marshal(RouterZone(c, tenant))
 		if err != nil {
 			return err
 		}
-		if err := publish(Path(dir, name), data); err != nil {
+		if err := publish(Path(dir, tenant), data); err != nil {
 			return err
 		}
 	}
@@ -188,13 +122,13 @@ func publish(path string, data []byte) error {
 // and returns the raw reply.
 type Forward func(ctx context.Context, exit Exit, query []byte) ([]byte, error)
 
-// Server answers for one gateway or router. It rereads the zone file at
+// Server answers for one router. It rereads the zone file at
 // most once a second.
 type Server struct {
 	File    string
 	Forward Forward
 	// Map makes a virtual IP lead to a real address (see package
-	// mapping). Only a router's zone needs it.
+	// mapping).
 	Map func(vip, addr netip.Addr) error
 
 	mapping sync.Mutex // held during Map, so the last answer wins
@@ -208,7 +142,7 @@ type Server struct {
 	caches map[string]*cache // by exit, so clients can't evict answers of exits they don't use
 }
 
-// cacheOf is the cache for exit, or for a gateway's upstreams if "".
+// cacheOf is the cache for exit.
 func (s *Server) cacheOf(exit string) *cache {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -304,12 +238,9 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 }
 
 // forward returns the answer to query, which has header h and question q,
-// from exit's upstreams, or without an exit the zone's, or from the cache.
+// from exit's upstreams or the cache. Without an exit, it refuses.
 func (s *Server) forward(ctx context.Context, z Zone, exit string, h dnsmessage.Header, q *dnsmessage.Question, query []byte) []byte {
 	e := z.Exits[exit]
-	if exit == "" {
-		e = Exit{Upstreams: z.Upstreams}
-	}
 	if s.Forward == nil || len(e.Upstreams) == 0 {
 		return reply(h, q, dnsmessage.RCodeRefused, nil)
 	}

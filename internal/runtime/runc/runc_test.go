@@ -7,44 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	specs "github.com/opencontainers/runtime-spec/specs-go"
-
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/driver"
 )
-
-func TestConfinedSpec(t *testing.T) {
-	for _, confined := range []bool{false, true} {
-		spec := Runtime{}.containerSpec(&driver.Machine{Name: "x", RunDir: t.TempDir(), CPUs: 1, MemMiB: 64, Confined: confined})
-		caps := spec.Process.Capabilities
-		for _, set := range [][]string{caps.Bounding, caps.Effective, caps.Permitted} {
-			for _, c := range []string{"CAP_SYS_ADMIN", "CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_MKNOD"} {
-				if slices.Contains(set, c) == confined {
-					t.Errorf("confined=%v: %s present=%v", confined, c, !confined)
-				}
-			}
-		}
-		if spec.Process.NoNewPrivileges != confined {
-			t.Errorf("confined=%v: NoNewPrivileges=%v", confined, spec.Process.NoNewPrivileges)
-		}
-		cgroup := slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool { return m.Destination == "/sys/fs/cgroup" })
-		if cgroup == confined {
-			t.Errorf("confined=%v: cgroup mount=%v", confined, cgroup)
-		}
-		tun := slices.ContainsFunc(spec.Linux.Devices, func(d specs.LinuxDevice) bool { return d.Path == "/dev/net/tun" })
-		if tun == confined {
-			t.Errorf("confined=%v: /dev/net/tun=%v", confined, tun)
-		}
-		devs := spec.Linux.Resources.Devices
-		if confined {
-			if len(devs) == 0 || devs[0].Allow || devs[0].Access != "rwm" {
-				t.Errorf("confined=true: first device rule = %+v, want deny-all rwm", devs)
-			}
-		} else if len(devs) != 0 {
-			t.Errorf("confined=false: unexpected device rules = %+v", devs)
-		}
-	}
-}
 
 func TestGVisorCommands(t *testing.T) {
 	m := &driver.Machine{Name: "svc"}

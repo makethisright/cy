@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -192,33 +191,6 @@ func TestBoxNoImage(t *testing.T) {
 	}
 }
 
-func TestService(t *testing.T) {
-	rc := &fakeRuntime{name: "runc", kind: driver.Netns}
-	r, _ := workloadRunner(t, map[string]string{
-		"default/out.cygateway":   "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
-		"default/dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
-		"default/proxy.cyservice": "[Service]\nImage=img\nRuntime=runc\nGateway=out\nSecret=KEY:/k\n",
-	}, &fakeRuntime{name: "vm"}, rc)
-	fakeZFS(t, true)
-	seeded(t, filepath.Join(r.State, "services"), "proxy", `{"init":["/proxy"],"mode":"command"}`)
-
-	if err := r.Start(context.Background(), "cyservice", "proxy"); err == nil {
-		t.Error("started without $CREDENTIALS_DIRECTORY")
-	}
-	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/cyservice@proxy.service")
-	if err := r.Start(context.Background(), "cyservice", "proxy"); err != nil {
-		t.Fatal(err)
-	}
-	m := rc.started
-	want := driver.Link{Netns: "/run/netns/cysvc-proxy"}
-	if !reflect.DeepEqual(m.Link, want) || m.Secrets != "/run/credentials/cyservice@proxy.service" || m.Init.DNS != "10.42.255.0" { // its gateway end
-		t.Errorf("link %+v, secrets %q, dns %q", m.Link, m.Secrets, m.Init.DNS)
-	}
-	if m.Disk != "/dev/zvol/tank/cyac/services/proxy/root" {
-		t.Errorf("service disk %s is outside the services dataset", m.Disk)
-	}
-}
-
 // A box whose zvol exists without its saved image defaults is left alone,
 // never destroyed and reseeded.
 func TestBoxKeepsUnknownDisk(t *testing.T) {
@@ -261,24 +233,6 @@ func TestBoxRuntime(t *testing.T) {
 	t.Setenv("CYAC_RUNTIME", "nope")
 	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), `no runtime "nope"`) {
 		t.Errorf("ignored CYAC_RUNTIME: %v", err)
-	}
-}
-
-// A service runs under gVisor unless its file names runc, never falls
-// back to runc on its own, and never runs in a VM.
-func TestServiceRuntime(t *testing.T) {
-	for _, tc := range []struct{ runtime, want string }{
-		{"", "set Runtime=runc"},
-		{"Runtime=cloud-hypervisor\n", "runsc or runc"},
-	} {
-		r, _ := workloadRunner(t, map[string]string{
-			"default/out.cygateway":   "[Gateway]\nKind=direct\n",
-			"default/dev.cynetwork":   "[Network]\nAttach=service:proxy\n",
-			"default/proxy.cyservice": "[Service]\nImage=img\n" + tc.runtime + "Gateway=out\n",
-		}, &fakeRuntime{name: "cloud-hypervisor"}, &fakeRuntime{name: "runc", kind: driver.Netns})
-		if err := r.Start(context.Background(), "cyservice", "proxy"); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%q: got %v, want %q", tc.runtime, err, tc.want)
-		}
 	}
 }
 
@@ -340,7 +294,7 @@ func TestReseedWhy(t *testing.T) {
 func TestCleanupPreservesRunDirOnError(t *testing.T) {
 	dir := t.TempDir()
 	r := &Runner{Dir: dir, State: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
-	runDir := r.bare(conf.KindBox, "a").RunDir
+	runDir := r.bare("a").RunDir
 	sentinel := filepath.Join(runDir, "keep")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)

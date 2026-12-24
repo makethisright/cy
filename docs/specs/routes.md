@@ -1,8 +1,8 @@
 # Routes and Services
 
-Status: **in progress**. Configuration, address leases, the router's rules, the resolver, `cyac-wg` and the units exist as code, but `cyac` still rejects this configuration format.
+Status: **implemented**. [Networking, DNS, and Services](../networking-and-services.md) explains how to use it.
 
-This spec replaces `cygateway` and the container-based `cyservice` with one model:
+This spec replaced `cygateway` and the container-based `cyservice` with one model:
 
 - A network or a service has routes.
 - A route sends a DNS name, or all other traffic, to a service.
@@ -147,7 +147,7 @@ A service that needs setup privileges uses two `Unit=` lines: a oneshot that cre
 
 ### `cyac-inject`
 
-The injector becomes a static host binary. It needs no code change to run this way:
+The injector is a static host binary:
 
 ```ini
 # nanogpt.service
@@ -160,7 +160,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 ```
 
-The shipped unit also has the sandbox settings that `cydns@` has today.
+The unit should also have the sandbox settings that `cydns@` has. [Networking, DNS, and Services](../networking-and-services.md#cyac-inject) has a full example.
 
 The box uses `http://nanogpt.cyac.internal` as its base URL. The key comes from `LoadCredential=` and never enters the credential store that boxes read from.
 
@@ -191,7 +191,7 @@ An endpoint on a private address doesn't work through `direct`, which drops priv
 
 Each tenant has one router: a namespace with one leg per network, one `/31` per service, and one uplink to the host per `direct` service. Services have no leg on a box network. Tenants have no router, resolver or service in common.
 
-The router's firewall drops everything that no route allows, including traffic between two networks of the tenant. When the router restarts, it reattaches its legs, as gateways do today. Each leg's MAC address is derived from its IP address, so boxes don't keep sending to the old one from their ARP cache.
+The router's firewall drops everything that no route allows, including traffic between two networks of the tenant. When the router restarts, it reattaches its legs, as gateways did. Each leg's MAC address is derived from its IP address, so boxes don't keep sending to the old one from their ARP cache.
 
 - Attaching a service to another network does not restart it, because it uses one router link instead of bridge legs.
 - Replies from a virtual IP pass through the router instead of a bridge, whose port pin would drop them.
@@ -255,7 +255,7 @@ These rules prevent traffic from leaving through the wrong exit:
 
 ## Security
 
-- **Isolation changes.** Services run under gVisor today. As units, they share the host kernel behind seccomp, capabilities and a dynamic user. This suits small programs we build ourselves. Untrusted code belongs in a box.
+- **Isolation changes.** Services ran under gVisor. As units, they share the host kernel behind seccomp, capabilities and a dynamic user. This suits small programs we build ourselves. Untrusted code belongs in a box.
 - **Units are trusted configuration.** Whoever can write a unit is root on the host. An image or an imported box must not be able to create or select one.
 - **A name is not a tenant boundary.** Allowing a name on a shared CDN may allow other sites on that CDN through domain fronting.
 - **A name route is not enforced on a network with a `default`.** A client that gets the real address another way, such as from its own resolver, uses the `default` exit. To enforce a route, omit `default`, or make `default` the stricter exit.

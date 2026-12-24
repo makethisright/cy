@@ -7,18 +7,14 @@ import (
 	"strings"
 )
 
-// TunnelCredential is what a wireguard gateway's wg-quick file is called
-// in its unit's $CREDENTIALS_DIRECTORY (LoadCredential=).
-const TunnelCredential = "wireguard"
-
-// Tunnel is a wireguard gateway's tunnel, read from its wg-quick file.
+// Tunnel is a WireGuard tunnel, read from a wg-quick file.
 type Tunnel struct {
 	// SetConf is the file without wg-quick's own keys, which is what
 	// wg setconf reads. It holds the private key.
 	SetConf string
 	Address []netip.Prefix // IPv4 only: networks are IPv4-only
 	MTU     int            // 0 leaves the kernel's default
-	DNS     []string       // wg-quick's, for resolvconf; run checks it against the .cygateway
+	DNS     []string       // wg-quick's, for resolvconf, which cyac-wg doesn't use
 }
 
 // Interface is the plan for the tunnel as ifname in the current netns,
@@ -41,7 +37,7 @@ func (t *Tunnel) Interface(ifname string) Plan {
 // ParseWGQuick reads a wg-quick(8) file. Address=, DNS= and MTU= are
 // wg-quick's, so they come out of SetConf, as wg-quick strip does. The
 // hooks (PreUp= and the like), Table= and SaveConfig= are refused: hooks
-// are shell run as root, and the gateway owns its routes. Everything
+// are shell run as root, and cyattach@ sets the routes. Everything
 // else, [Peer] sections included, goes to wg setconf as it is, which
 // checks it.
 func ParseWGQuick(data string) (*Tunnel, error) {
@@ -98,7 +94,7 @@ func ParseWGQuick(data string) (*Tunnel, error) {
 			}
 			t.MTU = mtu
 		case "table", "preup", "postup", "predown", "postdown", "saveconfig":
-			return nil, fmt.Errorf("line %d: %s= is not supported in a cyac gateway", i+1, k)
+			return nil, fmt.Errorf("line %d: %s= is not supported by cyac-wg", i+1, k)
 		default:
 			conf.WriteString(k + " = " + v + "\n")
 		}

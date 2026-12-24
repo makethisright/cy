@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,14 +43,11 @@ func runner(t *testing.T, conf map[string]string) (*Runner, *fake) {
 	return &Runner{Conf: dir, Dir: filepath.Join(t.TempDir(), "run"), Leases: filepath.Join(t.TempDir(), "leases"), Exec: f.exec}, f
 }
 
-const (
-	out = "[Gateway]\nKind=direct\n"
-	dev = "[Network]\nAttach=gateway:out\n"
-)
+const direct = "[Network]\nRoute=default service:direct\n"
 
 // Stop runs what Start recorded, even after the file is gone.
 func TestStartStop(t *testing.T) {
-	r, f := runner(t, map[string]string{"default/dev.cynetwork": dev, "default/out.cygateway": out})
+	r, f := runner(t, map[string]string{"default/dev.cynetwork": direct})
 	if err := r.Start(context.Background(), "cynetwork", "dev"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,39 +73,38 @@ func TestStartStop(t *testing.T) {
 
 // A failed Up is undone, and the record goes with it.
 func TestStartFails(t *testing.T) {
-	r, f := runner(t, map[string]string{"default/out.cygateway": out})
-	f.fail = "ip -n cygw-out route add"
-	err := r.Start(context.Background(), "cygateway", "out")
-	if err == nil || !strings.Contains(err.Error(), "route add default") {
+	r, f := runner(t, map[string]string{"default/dev.cynetwork": direct})
+	f.fail = "ip -n cyrt-default route add"
+	err := r.Start(context.Background(), "cyrouter", "default")
+	if err == nil || !strings.Contains(err.Error(), "route add unreachable default") {
 		t.Fatalf("err = %v", err)
 	}
-	if last := f.ran[len(f.ran)-1]; last != "ip netns del cygw-out" {
+	if last := f.ran[len(f.ran)-1]; last != "ip netns del cyrt-default" {
 		t.Errorf("last step %q, want the netns removed", last)
 	}
-	if _, err := os.Stat(r.path("cygateway", "out")); !os.IsNotExist(err) {
+	if _, err := os.Stat(r.path("cyrouter", "default")); !os.IsNotExist(err) {
 		t.Errorf("record left behind: %v", err)
 	}
 }
 
 // A start after a crash first clears what the crashed run left.
 func TestStartClearsOld(t *testing.T) {
-	r, f := runner(t, map[string]string{"default/out.cygateway": out})
-	if err := r.Start(context.Background(), "cygateway", "out"); err != nil {
+	r, f := runner(t, map[string]string{"default/dev.cynetwork": direct})
+	if err := r.Start(context.Background(), "cyrouter", "default"); err != nil {
 		t.Fatal(err)
 	}
 	f.ran = nil
-	if err := r.Start(context.Background(), "cygateway", "out"); err != nil {
+	if err := r.Start(context.Background(), "cyrouter", "default"); err != nil {
 		t.Fatal(err)
 	}
-	if f.ran[0] != "nft delete table inet cygw-out" || !strings.HasPrefix(f.ran[3], "ip netns add") {
+	if add, del := slices.Index(f.ran, "ip netns add cyrt-default"), slices.Index(f.ran, "ip netns del cyrt-default"); del < 0 || add < del {
 		t.Errorf("ran %q", f.ran)
 	}
 }
 
 func TestStartRefuses(t *testing.T) {
 	r, f := runner(t, map[string]string{
-		"default/out.cygateway": out,
-		"default/bad.cynetwork": "[Network]\nAttach=gateway:gone\n",
+		"default/bad.cynetwork": "[Network]\nRoute=default service:gone\n",
 	})
 	for _, tc := range []struct{ kind, name, want string }{
 		{"cynetwork", "bad", "gone"},
@@ -119,7 +116,7 @@ func TestStartRefuses(t *testing.T) {
 			t.Errorf("Start(%s, %s) = %v, want %q", tc.kind, tc.name, err, tc.want)
 		}
 	}
-	if err := r.Stop("cygateway", "../x"); err == nil {
+	if err := r.Stop("cynetwork", "../x"); err == nil {
 		t.Error("Stop took a path as a name")
 	}
 	if len(f.ran) != 0 {

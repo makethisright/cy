@@ -11,8 +11,6 @@ import (
 	"github.com/makethisright/cy/internal/conf"
 )
 
-// The plans for docs/specs/routes.md.
-
 // RouterNetns is tenant's router.
 func RouterNetns(tenant string) string { return "cyrt-" + tenant }
 
@@ -34,7 +32,7 @@ const (
 	MappingMap   = "mapping"
 )
 
-// DefaultDNS is the resolvers of a gateway or exit without DNS=, in the
+// DefaultDNS is the resolvers of an exit without DNS=, in the
 // order they are tried.
 var DefaultDNS = []string{"1.1.1.1", "1.0.0.1"}
 
@@ -48,7 +46,7 @@ type link struct {
 
 func linkOf(s *conf.Service) link {
 	if s.Direct {
-		host, router := (&conf.Gateway{Index: s.Index}).UplinkNet()
+		host, router := s.UplinkNet()
 		return link{fmt.Sprintf("u%d", s.Index), router, host, strconv.Itoa(2000 + s.Index)}
 	}
 	router, svc := s.Link()

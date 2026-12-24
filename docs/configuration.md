@@ -7,20 +7,15 @@
 | Kind | Section | Description |
 | :--- | :--- | :--- |
 | `cybox` | `[Box]` | A VM or container with a persistent disk on one network. |
-| `cynetwork` | `[Network]` | An IPv4 `/24` bridge in `10.42.0.0/16` with up to one gateway and any number of services. |
-| `cygateway` | `[Gateway]` | A network namespace that routes traffic out via the host (`direct`) or WireGuard (`wireguard`). |
-| `cyservice` | `[Service]` | A confined container reachable on attached networks that exits through its own gateway. |
+| `cynetwork` | `[Network]` | An IPv4 `/24` bridge in `10.42.0.0/16`, and the routes that say what its boxes reach. |
+| `cyservice` | `[Service]` | Where a route leads: systemd units in a network namespace, or the exit through the host. |
 
 ### Example
 
 ```ini
-# /var/lib/cyac/conf/default/out.cygateway
-[Gateway]
-Kind=direct
-
 # /var/lib/cyac/conf/default/dev.cynetwork
 [Network]
-Attach=gateway:out
+Route=default service:direct
 
 # /var/lib/cyac/conf/default/web.cybox
 [Box]
@@ -37,8 +32,8 @@ Autostart=yes
 Each subdirectory of `/var/lib/cyac/conf` is a tenant. `cyac` ignores files placed directly in `/var/lib/cyac/conf`. Without extra tenants, objects belong to `/var/lib/cyac/conf/default`.
 
 - Tenant names and object names must match `^[a-z][a-z0-9-]{0,30}$`.
-- Names must be unique per kind within a tenant. A `cybox` and a `cyservice` must not share a name in the same tenant.
-- `Network=`, `Gateway=`, and `Attach=` reference objects in the same tenant.
+- Names must be unique per kind within a tenant.
+- `Network=` and `Route=` reference objects in the same tenant.
 - Host identifiers use `<name>.<tenant>`, or `<name>` in `default`.
 - Systemd units (`cybox@web.acme`), namespaces, nftables tables, disks, leases, CLI arguments, and hostnames (`pi.web.acme.<root domain>`) use this identifier.
 - Inside a box, the hostname is `<name>`.
@@ -58,49 +53,56 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 
 | Kind | Section | Keys |
 | :--- | :--- | :--- |
-| `cybox`, `cyservice` | `[Box]`, `[Service]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Runtime=` (box: `cloud-hypervisor`, `runc`, or `runsc`, default **cloud-hypervisor**; service: `runsc` or `runc`, default **runsc**) |
-| `cybox` | `[Box]` | `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
-| `cyservice` | `[Service]` | `Gateway=` (required), `Secret=NAME:/abs/path` (repeatable; mounted read-only at `/run/secrets/<NAME>`) |
-| `cynetwork` | `[Network]` | `Attach=gateway:<name>` (at most **1**), `Attach=service:<name>` (repeatable) |
-| `cygateway` | `[Gateway]` | `Kind=` (`direct` or `wireguard`, required), `DNS=` (IP address; defaults to **1.1.1.1** and **1.0.0.1**), `Uplink=<host interface>` (`direct`), `Config=<wg-quick abs path>` (required for `wireguard`) |
+| `cybox` | `[Box]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Runtime=` (`cloud-hypervisor`, `runc`, or `runsc`, default **cloud-hypervisor**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
+| `cynetwork` | `[Network]` | `Route=<name>\|default service:<service>` (repeatable) |
+| `cyservice` | `[Service]` | `Unit=<unit>.service` (repeatable, required unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `cynetwork`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
 - `Memory=`, `MemoryMin=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
-- `CYAC_RUNTIME` overrides the default runtime for boxes only.
+- `CYAC_RUNTIME` overrides the default runtime.
+- [Networking, DNS, and Services](networking-and-services.md) explains routes and services.
 
 ## Systemd Units and Plans
 
-`cyac-generator` runs at boot and on `systemctl daemon-reload`. It generates `cygateway@`, `cynetwork@`, `cydns@` (service only), `cyservice@`, `cybox@`, and `cyac.target`.
+`cyac-generator` runs at boot and on `systemctl daemon-reload`. It generates:
+
+| Unit | For | Does |
+| :--- | :--- | :--- |
+| `cybox@<box>` | each box | Runs the box. |
+| `cynetwork@<network>` | each network | Creates the bridge. |
+| `cyrouter@<tenant>` | each tenant with routes | Creates the router. |
+| `cydns@<tenant>`, `cymap@<tenant>` | each tenant with routes | Run the resolver and its helper. |
+| `cyns@<service>` | each service with `Unit=` | Creates the service's network namespace. |
+| `cyattach@<service>` | each service with `Unit=` | Adds the routes to the service while its units run. |
+| `<unit>.d/50-cyac.conf` | each `Unit=` | Puts the unit in the service's namespace. |
 
 - `multi-user.target` pulls in `cyac.target`, which starts every box with `Autostart=yes`.
-- All four object unit types set `PartOf=cyac.target`.
-- `cybox@` sets `Wants=` and `After=` on its network and on every service attached to that network.
-- `cyservice@` sets `Wants=` and `After=` on its gateway and on every network that attaches it.
-- `cynetwork@` sets `Wants=` and `After=` on its gateway.
-- `cygateway@` sets `Wants=cydns@<gateway>.service`; `cydns@` sets `PartOf=` and `After=` on its gateway.
-- Restarting a network or gateway leaves its boxes and services running. When the unit starts again, it reattaches their ports and links.
-- Networks and gateways stay active (`Type=oneshot`, `RemainAfterExit=yes`) until stopped explicitly or via `cyac.target`.
+- A box starts its network, a network its tenant's router and the services its routes lead to, and a service those of its own routes. Boxes don't wait for services.
+- Stopping `cyac.target` stops all of these.
+- Restarting a network or router leaves boxes and services running. When it starts again, it reattaches their ports and links.
+- After changing a `Route=`, run `systemctl daemon-reload` and `systemctl restart cyrouter@<tenant>`. After adding the first route to a network or removing the last, also restart its boxes.
+- Networks and routers stay active (`Type=oneshot`, `RemainAfterExit=yes`) until stopped explicitly or via `cyac.target`.
 - Invalid files or broken references still generate a unit that runs `cyac-generator -check <kind> <name>` and fails with the error in `systemctl status`.
 
-Object units invoke `cyac run start|stop <kind> <name>`. `cydns@` invokes `cyac dns <gateway>`. On start, `cyac` renders up and down commands (`ip`, `nft`, `sysctl`, and `wg setconf` for WireGuard). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes and services run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`.
+All but `cydns@` and `cymap@` invoke `cyac run start|stop <kind> <name>`. On start, `cyac` renders up and down commands (`ip`, `nft`, and `sysctl`). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`.
 
 ## Leases
 
 Config files contain no IP addresses. On start, `cyac` assigns each object sticky numeric leases under `/var/lib/cyac/leases/<pool>/<number>`.
 
-- Pool caps: **254** networks, **128** gateways, **128** services, and **252** members (`.3`–`.254`, shared by boxes and services) per network.
+- Pool caps: **254** networks, **128** `direct` services, **128** other services, and **252** boxes (`.3`–`.254`) per network.
 - Objects retain their leased numbers across restarts and reboots.
-- A running object holds its leases even if its config file changes or is removed.
+- A running object holds its leases even if its config file changes or is removed. A tenant's networks and services hold theirs until its router stops.
 - Once an object is absent from the conf directory and stopped, its leases return to the pool.
 - New objects receive an unused number first, or the least recently freed number.
 
 ## Workload States
 
-`cyac run start` supervises each box and service and reports state transitions to the daemon. It also serves current state on a socket in `/run/cyac-run` for daemon restarts. `cyac run stop` reports `stopping: cleaning up` and `stopped`. Only root processes (`uid == 0`) may report states.
+`cyac run start` supervises each box and reports state transitions to the daemon. It also serves current state on a socket in `/run/cyac-run` for daemon restarts. `cyac run stop` reports `stopping: cleaning up` and `stopped`. Only root processes (`uid == 0`) may report states.
 
 - **Primary states**: `stopped`, `starting`, `running`, `stopping`.
 - **Detail states**: `seeding`, `reseeding`, `resizing`, `filling volumes`, `booting`, `shutting down`, `cleaning up`.
-- A failed workload keeps its error until its next start or a daemon restart.
+- A failed box keeps its error until its next start or a daemon restart.
 
 ## Resizing and Removing Boxes
 

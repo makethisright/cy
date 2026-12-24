@@ -61,7 +61,7 @@ func (s *Server) credentialSlots(r *http.Request) (any, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
 	}
-	img := s.Run.Image(conf.KindBox, name)
+	img := s.Run.Image(name)
 	if img == nil {
 		return nil, fmt.Errorf("box %s isn't seeded yet: its image's credentials are read on its first start", name)
 	}

@@ -37,14 +37,6 @@ type Machine struct {
 	// MAC is eth0's address, which the bridge pins (VMs only: a
 	// container's netns already has it).
 	MAC string
-	// Secrets is a host directory a container sees read-only at
-	// /run/secrets, or empty (runc only).
-	Secrets string
-	// Confined runs the workload without the privileges systemd as PID 1
-	// needs: services, which face every box on their networks. For runc
-	// that means docker's default capabilities, no new privileges and no
-	// writable cgroup subtree.
-	Confined bool
 }
 
 // Addr is a VM's address, which the guest kernel brings eth0 up with

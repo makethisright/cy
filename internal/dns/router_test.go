@@ -12,8 +12,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
+	"github.com/makethisright/cy/internal/render"
 )
 
 // routerServer serves the default tenant's router, next to a tenant whose
@@ -30,8 +29,7 @@ type routerServer struct {
 
 func newRouterServer(t *testing.T) *routerServer {
 	t.Helper()
-	dir := t.TempDir()
-	for name, content := range map[string]string{
+	c := loadConf(t, map[string]string{
 		"default/dev.cynetwork": "[Network]\nRoute=nanogpt.cyac.internal service:nanogpt\nRoute=api.example.com service:nanogpt\n" +
 			"Route=github.com service:mullvad\nRoute=default service:direct\n",
 		"default/ci.cynetwork":      "[Network]\nRoute=github.com service:direct\n",
@@ -41,20 +39,7 @@ func newRouterServer(t *testing.T) *routerServer {
 		"default/a.cybox":           "[Box]\nNetwork=dev\n",
 		"default/b.cybox":           "[Box]\nNetwork=ci\n",
 		"acme/web.cynetwork":        "[Network]\nRoute=secret.com service:direct\n",
-	} {
-		p := filepath.Join(dir, name)
-		os.MkdirAll(filepath.Dir(p), 0o755)
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c, probs, err := conf.LoadRoutes(dir)
-	if err != nil || len(probs) > 0 {
-		t.Fatal(err, probs)
-	}
-	if err := lease.Assign(t.TempDir(), c, func(string, string) bool { return false }); err != nil {
-		t.Fatal(err)
-	}
+	})
 	r := &routerServer{zone: RouterZone(c, "default"), answers: map[string]string{}}
 	data, err := json.Marshal(r.zone)
 	if err != nil {
@@ -112,7 +97,7 @@ func TestRouterZone(t *testing.T) {
 	if e := r.zone.Exits["mullvad"]; len(r.zone.Exits) != 2 || e.Source.String() != "10.42.255.0" || !slices.Equal(e.Upstreams, []string{"10.64.0.1"}) {
 		t.Errorf("exits = %+v", r.zone.Exits)
 	}
-	if e := r.zone.Exits["direct"]; !slices.Equal(e.Upstreams, DefaultUpstreams) {
+	if e := r.zone.Exits["direct"]; !slices.Equal(e.Upstreams, render.DefaultDNS) {
 		t.Errorf("direct = %+v", e)
 	}
 	names := r.zone.Clients[1].Names

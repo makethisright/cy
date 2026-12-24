@@ -40,11 +40,10 @@ func loadConf(t *testing.T, files map[string]string) *conf.Config {
 func server(t *testing.T, fwd Forward) *Server {
 	t.Helper()
 	c := loadConf(t, map[string]string{
-		"default/out.cygateway":    "[Gateway]\nKind=direct\nDNS=9.9.9.9\n",
-		"default/dev.cynetwork":    "[Network]\nAttach=service:proxy\nAttach=gateway:out\n",
-		"default/lab.cynetwork":    "[Network]\nAttach=gateway:out\n",
+		"default/direct.cyservice": "[Service]\nDNS=9.9.9.9\n",
+		"default/dev.cynetwork":    "[Network]\nRoute=default service:direct\n",
+		"default/lab.cynetwork":    "[Network]\nRoute=default service:direct\n",
 		"default/sealed.cynetwork": "[Network]\n",
-		"default/proxy.cyservice":  "[Service]\nImage=i\nGateway=out\n",
 		"default/a.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
 		"default/b.cybox":          "[Box]\nImage=i\nNetwork=lab\n",
 		"default/c.cybox":          "[Box]\nImage=i\nNetwork=sealed\n",
@@ -53,14 +52,13 @@ func server(t *testing.T, fwd Forward) *Server {
 	if err := Write(c, zones); err != nil {
 		t.Fatal(err)
 	}
-	return &Server{File: Path(zones, "out"), Forward: fwd}
+	return &Server{File: Path(zones, "default"), Forward: fwd}
 }
 
 var (
-	boxA  = netip.MustParseAddr("10.42.0.4")
+	boxA  = netip.MustParseAddr("10.42.0.3")
 	boxB  = netip.MustParseAddr("10.42.1.3")
 	boxC  = netip.MustParseAddr("10.42.2.3")
-	proxy = netip.MustParseAddr("10.42.255.1")
 	other = netip.MustParseAddr("10.42.9.10")
 )
 
@@ -120,16 +118,13 @@ func TestZone(t *testing.T) {
 		rcode dnsmessage.RCode
 		addr  string
 	}{
-		{boxA, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.4"},
-		{boxA, "A.Cyac.Internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.4"},
-		{boxA, "proxy.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.3"},
+		{boxA, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.3"},
+		{boxA, "A.Cyac.Internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.3"},
 		{boxA, "a.cyac.internal.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, ""},
 		{boxA, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{boxA, "x.a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{boxB, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.1.3"},
 		{boxB, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
-		{proxy, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.4"},
-		{proxy, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{other, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
 		{boxC, "c.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
 		{boxC, "example.com.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
@@ -147,7 +142,7 @@ func TestZone(t *testing.T) {
 		t.Errorf("zone question went upstream")
 	}
 	q := query(t, "example.com.", dnsmessage.TypeA)
-	if ans := s.Answer(context.Background(), proxy, q); string(ans) != string(q) || len(forwarded) != 1 || forwarded[0] != "9.9.9.9" {
+	if ans := s.Answer(context.Background(), boxA, q); string(ans) != string(q) || len(forwarded) != 1 || forwarded[0] != "9.9.9.9" {
 		t.Errorf("outside name not forwarded to DNS=: %v", forwarded)
 	}
 }
@@ -278,7 +273,7 @@ func TestCache(t *testing.T) {
 	if _, addrs := parse(t, ask(7)); len(addrs) != 1 || calls != 1 {
 		t.Fatalf("fresh: addrs %v, %d calls", addrs, calls)
 	}
-	entries := s.cacheOf("").entries
+	entries := s.cacheOf("direct").entries
 	for k, e := range entries {
 		e.fresh = time.Now().Add(-time.Second)
 		entries[k] = e
@@ -294,14 +289,12 @@ func TestCache(t *testing.T) {
 
 func TestZoneTenant(t *testing.T) {
 	c := loadConf(t, map[string]string{
-		"default/out.cygateway": "[Gateway]\nKind=direct\n",
-		"default/dev.cynetwork": "[Network]\nAttach=gateway:out\n",
+		"default/dev.cynetwork": "[Network]\nRoute=default service:direct\n",
 		"default/web.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
-		"acme/out.cygateway":    "[Gateway]\nKind=direct\n",
-		"acme/dev.cynetwork":    "[Network]\nAttach=gateway:out\n",
+		"acme/dev.cynetwork":    "[Network]\nRoute=default service:direct\n",
 		"acme/web.cybox":        "[Box]\nImage=i\nNetwork=dev\n",
 	})
-	z := ZoneFor(c, c.Gateways["out.acme"])
+	z := RouterZone(c, "acme")
 	if len(z.Clients) != 1 || z.Clients[0].From != c.Networks["dev.acme"].Prefix() {
 		t.Fatalf("clients = %+v", z.Clients)
 	}

@@ -43,42 +43,42 @@ func load(t *testing.T, files map[string]string) (*Config, map[string]string) {
 }
 
 const (
-	out = "[Gateway]\nKind=direct\n"
-	dev = "[Network]\nAttach=service:proxy\nAttach=gateway:out\n"
-	prx = "[Service]\nImage=example/proxy\nExec=/bin/proxy --listen ':8080' \"a b\"\nEnv=A=1\nEnv=B=2\n" +
-		"DiskSize=1G\nRuntime=runc\nGateway=out\nSecret=KEY:/run/keys/key\n"
-	bx = "[Box]\nImage=example/box\nCPU=2\nMemory=4G\nMemoryMin=1G\nNetwork=dev\nDiskSize=10G\nAutostart=yes\n"
+	dev = "[Network]\nRoute=NanoGPT.cyac.internal. service:nanogpt\nRoute=github.com service:mullvad\nRoute=default service:direct\n"
+	bx  = "[Box]\nImage=example/box\nExec=/bin/app --listen ':8080' \"a b\"\nEnv=A=1\nEnv=B=2\nRuntime=runc\n" +
+		"CPU=2\nMemory=4G\nMemoryMin=1G\nNetwork=dev\nDiskSize=10G\nAutostart=yes\n"
+	injector = "[Service]\nUnit=nanogpt.service\nRoute=default service:mullvad\n"
+	tunnel   = "[Service]\nUnit=mullvad@a.service\nExit=wg0\nDNS=10.64.0.1\nRoute=default service:direct\n"
 )
 
 func TestLoad(t *testing.T) {
 	c, errs := load(t, map[string]string{
-		"out.cygateway":   out,
-		"dev.cynetwork":   dev,
-		"proxy.cyservice": prx,
-		"a.cybox":         bx,
-		"README":          "not an object",
-		"notes.txt":       "neither",
+		"dev.cynetwork":     dev,
+		"nanogpt.cyservice": injector,
+		"mullvad.cyservice": tunnel,
+		"a.cybox":           bx,
+		"README":            "not an object",
+		"notes.txt":         "neither",
 	})
 	if len(errs) != 0 {
 		t.Fatalf("problems: %v", errs)
 	}
 	want := &Config{
-		Gateways: map[string]*Gateway{"out": {Name: "out", Kind: "direct"}},
-		Networks: map[string]*Network{"dev": {Name: "dev", Services: []string{"proxy"}, Gateway: "out"}},
-		Services: map[string]*Service{"proxy": {
-			Name: "proxy",
-			Workload: Workload{
-				Image:  "example/proxy",
-				Exec:   []string{"/bin/proxy", "--listen", ":8080", "a b"},
-				Env:    []string{"A=1", "B=2"},
-				DiskMB: 1024, Runtime: "runc",
-			},
-			Gateway: "out",
-			Secrets: []Secret{{"KEY", "/run/keys/key"}},
-		}},
+		Networks: map[string]*Network{"dev": {Name: "dev", Routes: []Route{
+			{"nanogpt.cyac.internal", "nanogpt"}, {"github.com", "mullvad"}, {"", "direct"},
+		}}},
+		Services: map[string]*Service{
+			"direct":  {Name: "direct", Direct: true},
+			"nanogpt": {Name: "nanogpt", Units: []string{"nanogpt.service"}, Routes: []Route{{"", "mullvad"}}},
+			"mullvad": {Name: "mullvad", Units: []string{"mullvad@a.service"}, Exit: "wg0", DNS: "10.64.0.1", Routes: []Route{{"", "direct"}}},
+		},
 		Boxes: map[string]*Box{"a": {
-			Name:        "a",
-			Workload:    Workload{Image: "example/box", CPUs: 2, MemoryMB: 4096, DiskMB: 10240},
+			Name: "a",
+			Workload: Workload{
+				Image: "example/box",
+				Exec:  []string{"/bin/app", "--listen", ":8080", "a b"},
+				Env:   []string{"A=1", "B=2"},
+				CPUs:  2, MemoryMB: 4096, DiskMB: 10240, Runtime: "runc",
+			},
 			MemoryMinMB: 1024,
 			Network:     "dev",
 			Autostart:   true,
@@ -87,22 +87,18 @@ func TestLoad(t *testing.T) {
 	if !reflect.DeepEqual(c, want) {
 		t.Errorf("got  %+v\nwant %+v", c, want)
 	}
-	if got := c.AttachedBy("proxy"); !slices.Equal(got, []string{"dev"}) {
-		t.Errorf("AttachedBy = %v", got)
+	if got, want := c.NameRoutes(), []Route{{"github.com", "mullvad"}, {"nanogpt.cyac.internal", "nanogpt"}}; !slices.Equal(got, want) {
+		t.Errorf("NameRoutes = %v, want %v", got, want)
 	}
 }
 
 func TestTenants(t *testing.T) {
 	c, errs := load(t, map[string]string{
-		"out.cygateway":         out,
-		"dev.cynetwork":         dev,
-		"proxy.cyservice":       prx,
+		"dev.cynetwork":         "[Network]\n",
 		"a.cybox":               bx,
-		"acme/out.cygateway":    out,
-		"acme/dev.cynetwork":    "[Network]\nAttach=gateway:out\n",
+		"acme/dev.cynetwork":    "[Network]\n",
 		"acme/a.cybox":          bx,
 		"acme/b.cybox":          "[Box]\nNetwork=other\n",
-		"acme/proxy.cyservice":  prx,
 		"other/b.cybox":         "[Box]\nNetwork=dev\n", // other has no dev
 		"other/other.cynetwork": "[Network]\n",
 		"default/x.cybox":       "[Box]\nNetwork=dev\n",
@@ -120,15 +116,6 @@ func TestTenants(t *testing.T) {
 	}
 	if b := c.Boxes["a.acme"]; TenantOf(b.Name) != "acme" || b.Network != "dev.acme" {
 		t.Errorf("a.acme = %+v", b)
-	}
-	if n := c.Networks["dev.acme"]; n.Gateway != "out.acme" || len(n.Services) != 0 {
-		t.Errorf("dev.acme = %+v", n)
-	}
-	if s := c.Services["proxy.acme"]; s.Gateway != "out.acme" {
-		t.Errorf("proxy.acme = %+v", s)
-	}
-	if got := c.AttachedBy("proxy"); !slices.Equal(got, []string{"dev"}) {
-		t.Errorf("AttachedBy(proxy) = %v", got)
 	}
 }
 
@@ -185,24 +172,12 @@ func TestFileErrors(t *testing.T) {
 	for _, tc := range []struct {
 		file, content, want string
 	}{
-		{"x.cynetwork", "[Network]\nAttach=gateway:out\nAttach=gateway:out\n", "at most one gateway"},
-		{"x.cynetwork", "[Network]\nAttach=box:a\n", "want service:<name>"},
 		{"x.cynetwork", "[Network]\nIsolated=yes\n", "unknown key Isolated="},
 		{"x.cynetwork", "[Netwrok]\n", "unknown section [Netwrok]"},
-		{"x.cynetwork", "Attach=gateway:out\n", "outside a section"},
+		{"x.cynetwork", "Route=default service:direct\n", "outside a section"},
 		{"x.cynetwork", "[Network]\nIndex=3\n", "unknown key Index="},
 		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nAddress=10.42.1.10\n", "unknown key Address="},
-		{"x.cygateway", "[Gateway]\nKind=tor\n", "want direct or wireguard"},
-		{"x.cygateway", "[Gateway]\nKind=wireguard\n", "needs the absolute path of a wg-quick file"},
-		{"x.cygateway", "[Gateway]\nKind=wireguard\nConfig=/k\nAddress=10.64.0.2/32\n", "unknown key Address="},
-		{"x.cygateway", "[Gateway]\nKind=direct\nConfig=/k\n", "only applies to Kind=wireguard"},
-		{"x.cygateway", "[Gateway]\nKind=direct\nDNS=resolver\n", "DNS=resolver"},
-		{"x.cygateway", "[Gateway]\nKind=direct\nUplink=eth0\"\n", "want a host interface name"},
-		{"x.cygateway", "[Gateway]\nKind=direct\nUplink=averyverylongname\n", "want a host interface name"},
-		{"x.cygateway", "[Gateway]\nKind=wireguard\nConfig=/k\nUplink=eth0\n", "only applies to Kind=direct"},
-		{"x.cyservice", "[Service]\nImage=i\nGateway=out\nSecret=KEY:rel\n", "NAME:/absolute/path"},
-		{"x.cyservice", "[Service]\nImage=i\nExec=sh -c 'oops\nGateway=out\n", "unterminated"},
-		{"x.cyservice", "[Workload]\nImage=i\n[Service]\nGateway=out\n", "unknown section [Workload]"},
+		{"x.cybox", "[Box]\nImage=i\nExec=sh -c 'oops\nNetwork=dev\n", "unterminated"},
 		{"x.cybox", "[Box]\nImage=i\nMemory=lots\nNetwork=dev\n", "Memory=lots"},
 		{"x.cybox", "[Box]\nImage=i\nMemoryMin=lots\nNetwork=dev\n", "MemoryMin=lots"},
 		{"x.cybox", "[Box]\nImage=i\nMemory=512M\nMemoryMin=1G\nNetwork=dev\n", "exceeds Memory (512M)"},
@@ -215,35 +190,34 @@ func TestFileErrors(t *testing.T) {
 		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nVolume=/\n", "clean absolute path"},
 		{"x.cybox", "[Box]\nCPUs=2\nNetwork=dev\n", "unknown key CPUs="},
 		{"Bad.cybox", "", "invalid name"},
-		{"proxy.cybox", bx, "name already used by cyservice proxy"},
 	} {
 		t.Run(tc.file+"/"+tc.want, func(t *testing.T) {
 			c, errs := load(t, map[string]string{
-				"out.cygateway": out, "dev.cynetwork": dev, "proxy.cyservice": prx, "a.cybox": bx,
+				"dev.cynetwork": dev, "nanogpt.cyservice": injector, "mullvad.cyservice": tunnel, "a.cybox": bx,
 				tc.file: tc.content,
 			})
 			if len(errs) != 1 || !strings.Contains(errs[tc.file], tc.want) {
 				t.Errorf("problems %v, want only %s containing %q", errs, tc.file, tc.want)
 			}
-			if len(c.Boxes) != 1 || len(c.Services) != 1 {
-				t.Errorf("rejected file leaked into Config: boxes=%d services=%d", len(c.Boxes), len(c.Services))
+			if len(c.Boxes) != 1 || len(c.Networks) != 1 {
+				t.Errorf("rejected file leaked into Config: boxes=%d networks=%d", len(c.Boxes), len(c.Networks))
 			}
 		})
 	}
 }
 
-// A missing gateway takes down the service that uses it, the network that
-// attaches the service, and the box on the network. Unrelated objects stay.
+// A missing service takes down the service that routes to it, the network
+// that routes to that one, and the box on the network. Unrelated objects
+// stay.
 func TestCascade(t *testing.T) {
 	c, errs := load(t, map[string]string{
-		"dev.cynetwork":   dev,
-		"proxy.cyservice": strings.Replace(prx, "Gateway=out", "Gateway=gone", 1),
-		"a.cybox":         bx,
-		"out.cygateway":   out,
-		"web.cynetwork":   "[Network]\nAttach=gateway:out\n",
-		"b.cybox":         strings.Replace(bx, "dev", "web", 1),
+		"dev.cynetwork":     "[Network]\nRoute=api.com service:nanogpt\n",
+		"nanogpt.cyservice": injector, // no mullvad
+		"a.cybox":           bx,
+		"web.cynetwork":     "[Network]\nRoute=default service:direct\n",
+		"b.cybox":           strings.Replace(bx, "dev", "web", 1),
 	})
-	for _, key := range []string{"proxy.cyservice", "dev.cynetwork", "a.cybox"} {
+	for _, key := range []string{"nanogpt.cyservice", "dev.cynetwork", "a.cybox"} {
 		if errs[key] == "" {
 			t.Errorf("%s: no problem reported", key)
 		}
@@ -251,7 +225,7 @@ func TestCascade(t *testing.T) {
 	if len(errs) != 3 {
 		t.Errorf("problems: %v", errs)
 	}
-	if c.Networks["web"] == nil || c.Boxes["b"] == nil || c.Gateways["out"] == nil {
+	if c.Networks["web"] == nil || c.Boxes["b"] == nil || c.Services["direct"] == nil {
 		t.Errorf("unrelated objects dropped: %+v", c)
 	}
 }

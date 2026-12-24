@@ -23,7 +23,7 @@ type Export struct {
 // ExportBox snapshots box name's dataset (its disks, image record and
 // reseed state) for sending. Close destroys the snapshot.
 func (r *Runner) ExportBox(name string) (*Export, error) {
-	st := r.store(conf.KindBox)
+	st := r.store()
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
 	}
@@ -72,7 +72,7 @@ type Import struct {
 }
 
 func (r *Runner) ImportBox(name string) (*Import, error) {
-	st := r.store(conf.KindBox)
+	st := r.store()
 	if ok, err := st.HasDataset(name); err != nil {
 		return nil, err
 	} else if ok {

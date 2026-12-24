@@ -1,76 +1,163 @@
 # Networking, DNS, and Services
 
+[The routes spec](specs/routes.md) has the design and its reasons. This page is about using it.
+
 ## Networks and Isolation
 
 Each `cynetwork` creates an IPv4-only bridge (`cyn<number>`) with a `/24` subnet in `10.42.0.0/16`:
 
-- The attached gateway uses `.1`.
-- Boxes and services share `.3` through `.254` (**252** addresses).
+- The tenant's router uses `.1`.
+- Boxes use `.3` through `.254` (**252** addresses).
 - Boxes receive no IPv6 addresses, including link-local.
 - The host has no IP address on the bridge (`addrgenmode none`), drops all input and forward traffic on `cyn*`, and does not forward between bridges.
 - `nftables` pins every bridge port to its assigned MAC and IPv4 address so a box cannot spoof another address.
-- A network without a gateway is sealed: its boxes reach only each other and attached services.
+- A network without `Route=` is sealed: its boxes reach only each other, and it has no resolver.
 
-## Gateways
+## Routes
 
-A `cygateway` runs in its own network namespace. Its firewall forwards traffic from attached network legs and service `/31` legs (`10.42.255.0/24`) only out of its uplink. It drops traffic to private, CGNAT, link-local (cloud metadata), Azure WireServer (`168.63.129.16`), special-use ranges, and `10.42.0.0/16`.
-
-### Direct Gateway (`Kind=direct`)
-
-Creates a `/31` link to the host (`cygw*`) in `10.42.254.0/24`. The host masquerades traffic out of its default route, or restricts it to `Uplink=` when set, and duplicates the private-range drop with a port **53** exception for `DNS=`.
-
-### WireGuard Gateway (`Kind=wireguard`)
-
-Reads a `wg-quick` file from `Config=`:
-
-- The systemd unit loads the file via `LoadCredential=`, keeping it outside the Nix store, and pipes the private key to `wg setconf` on stdin.
-- `cyac` creates the interface in the host namespace so encrypted packets use host routes and `Endpoint=` resolves with host DNS, then moves it into the gateway namespace as the sole route.
-- IPv4 `Address=` and `MTU=` entries are applied; IPv6 addresses are skipped.
-- If the file sets `DNS=`, the `.cygateway` file must also set `DNS=` for `cyac dns`.
-- Hooks (`PreUp=`, etc.), `Table=`, and `SaveConfig=` are rejected.
-
-## DNS
-
-One `cydns@<gateway>.service` runs `cyac dns <gateway>` unprivileged (`DynamicUser=yes`) inside each gateway's network namespace. It binds UDP and TCP port **53** on all interfaces in that namespace, serving attached network `.1` addresses and service `/31` gateway links. Gateway nftables blocks port **53** on the uplink, and `cydns` refuses unknown source IPs.
-
-- `cyac run start` writes per-gateway zone files to `/run/cyac-dns/<gateway>.json`, which `cyac dns` rereads at most once per second.
-- Answers are scoped by client source IP: a box resolves `<name>.cyac.internal` for its own network only, while a service resolves names across all networks that attach it.
-- `/etc/resolv.conf` contains only `nameserver <DNS>`. `Domains=cyac.internal` is written to `/etc/systemd/network/10-cyac.network`, so bare `<name>` works only if `systemd-networkd`/`systemd-resolved` handle DNS.
-- External queries forward from inside the gateway to `DNS=` (defaults to **1.1.1.1** and **1.0.0.1**).
-- `cydns` caches forwarded `NOERROR` and `NXDOMAIN` replies (up to **4096** entries, **1-hour** max TTL, **30s** default TTL).
-- On upstream failure, `cydns` serves stale cache entries for up to **1 hour**.
-- Forwarded queries retry UDP twice (**2s** each), fall back to TCP on truncated replies, and cap concurrency at **256**.
-- Sealed networks (no gateway) have no DNS resolver and resolve neither internal nor external names.
-
-## Services (`cyservice`)
-
-A `cyservice` is a confined container (default runtime **runsc**) that attaches to one or more networks and routes outbound traffic through its own `Gateway=` via a `/31` in `10.42.255.0/24`.
-
-- Its namespace disables IP forwarding and installs an `inet svc` nftables table with a `forward` drop policy.
-- Under `runc`, services run confined (`NoNewPrivileges`, no `CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_MKNOD`, `CAP_SYS_CHROOT`, no writable cgroups, and no `/dev/net/tun`).
-- `Secret=NAME:/abs/path` entries map to systemd `LoadCredential=` and appear read-only at `/run/secrets/<NAME>`. `cyac` does not read secret contents.
-- A service builds its network legs on start; restart `cyservice@<name>` after attaching it to a new network.
-- To reseed a service under an unchanged tag, stop the unit, and destroy its dataset with `zfs destroy -r $CYAC_ZFS/services/<name>`.
-
-### Example: `cyac-inject`
-
-`cmd/cyac-inject` is a reverse proxy service that adds one header (default `Authorization`) from a single-line secret file to each forwarded request. It strips `X-Forwarded-*` headers, replaces any box-supplied value for the target header, and streams responses (`FlushInterval: -1`). Defaults are `-listen :8080` and `ReadHeaderTimeout: 30s`.
+A `Route=` in a network or a service sends one DNS name, or everything else, to a service:
 
 ```ini
-# /var/lib/cyac/conf/default/nanogpt.cyservice
+# dev.cynetwork
+[Network]
+Route=nanogpt.cyac.internal service:nanogpt
+Route=github.com service:mullvad
+Route=default service:direct
+```
+
+What no route allows is dropped. A network with only name routes has an allowlist: other names don't resolve, and other addresses are unreachable. If a service is down, traffic to it is dropped and never takes another route.
+
+Each tenant has one router, a network namespace (`cyrt-<tenant>`) that `cyrouter@<tenant>` creates. It drops traffic to private, CGNAT, link-local (cloud metadata), Azure WireServer (`168.63.129.16`) and special-use ranges, and between networks.
+
+A routed name resolves to a virtual IP in `198.18.0.0/15`. The router sends it to the service, or translates it to the name's real address and sends it out of the exit.
+
+A name route is not enforced on a network that also has a `default`: a client that finds the name's real address without the router's resolver uses the `default` exit.
+
+## Services
+
+A `cyservice` is a network namespace (`cysvc-<name>`) for systemd units that you write. `cyac` adds a drop-in to each `Unit=` that puts it in that namespace, with the router as its only way out and the router's resolver in `/etc/resolv.conf`. Everything else about the process is up to the unit: its sandbox, its secrets (`LoadCredential=`), its restarts.
+
+Don't enable these units. The routes that lead to a service start it, and without its `cyservice` file a unit runs in the host's namespace.
+
+There are two kinds:
+
+- **An exit** has `Exit=<interface>` and forwards packets out of an interface that one of its units creates. It can be a `default`.
+- **Any other service** accepts connections on the virtual IPs of the names routed to it. It sees the box's own address as the source.
+
+The services' own `Route=` lines say where their traffic goes, so services can be chained.
+
+### `direct`
+
+`service:direct` is the exit through the host. It exists in every tenant without a file. The host masquerades its traffic (`cygw*` interfaces in `10.42.254.0/24`) and drops the same private ranges as the router. A `direct.cyservice` file can limit it to one host interface or change its resolver:
+
+```ini
 [Service]
-Image=/var/lib/cyac/images/cyac-inject.tar
-Exec=/bin/cyac-inject -listen :80 -upstream https://nano-gpt.com/api/v1 -value-file /run/secrets/key -prefix "Bearer "
-Memory=64M
-Gateway=out
-Secret=key:/var/lib/secrets/nanogpt
+Uplink=eth0
+DNS=192.168.1.1
+```
+
+### WireGuard
+
+`cyac-wg` creates a WireGuard interface from a `wg-quick` file. It adds no routes, because `cyac` does.
+
+```ini
+# mullvad.cyservice
+[Service]
+Unit=mullvad.service
+Exit=wg0
+DNS=10.64.0.1
+Route=default service:direct
+```
+
+```ini
+# mullvad.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/cyac-wg up wg0 %d/conf
+ExecStop=/usr/bin/cyac-wg down wg0
+LoadCredential=conf:/etc/wg/mullvad.conf
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+```
+
+- IPv4 `Address=` and `MTU=` entries are applied; IPv6 addresses are skipped.
+- `DNS=` in the file is ignored. Set `DNS=` in the `cyservice`.
+- Hooks (`PreUp=`, etc.), `Table=`, and `SaveConfig=` are rejected.
+- The encrypted packets follow the service's own routes. A public endpoint needs `Route=default service:direct`.
+- Two interfaces must not use the same key.
+
+### `cyac-inject`
+
+`cyac-inject` is a reverse proxy that adds one header (default `Authorization`) from a file to each request. It strips `X-Forwarded-*` headers, replaces any box-supplied value for the target header, and streams responses (`FlushInterval: -1`). Defaults are `-listen :8080` and `ReadHeaderTimeout: 30s`.
+
+```ini
+# nanogpt.cyservice
+[Service]
+Unit=nanogpt.service
+Route=default service:direct
+```
+
+```ini
+# nanogpt.service
+[Service]
+ExecStart=/usr/bin/cyac-inject -listen :80 -upstream https://nano-gpt.com/api/v1 -value-file %d/key -prefix "Bearer "
+LoadCredential=key:/var/lib/secrets/nanogpt
+Restart=on-failure
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=64M
 ```
 
 To enable it:
 
-1. Add `Attach=service:nanogpt` to the target `.cynetwork` file.
+1. Add `Route=nanogpt.cyac.internal service:nanogpt` to the target `.cynetwork` file.
 2. Run `systemctl daemon-reload`.
-3. Run `systemctl restart cyservice@nanogpt`.
+3. Run `systemctl restart cyrouter@default`. Boxes and services keep running.
 4. Call `http://nanogpt.cyac.internal/...` from a box on that network.
 
-`cyac-inject` reads `-value-file` once at start; restart the service after updating the secret. The NixOS module links the image to `/var/lib/cyac/images/cyac-inject.tar`; elsewhere, build it with `nix build .#cyac-inject-image`.
+`cyac-inject` reads `-value-file` once at start; restart its unit after updating the secret.
+
+## DNS
+
+`cydns@<tenant>` runs `cyac dns <tenant>` unprivileged (`DynamicUser=yes`) in the router's network namespace, and serves port **53** over UDP and TCP on every leg. `cymap@<tenant>` is its helper with `CAP_NET_ADMIN`, which sets the real address behind a virtual IP.
+
+- `cyac run start` writes a zone file per tenant to `/run/cyac-dns/<tenant>.json`, which `cyac dns` rereads at most once per second.
+- Answers depend on the client's source address. A client resolves the names it has routes for, and a box also `<name>.cyac.internal` for the boxes on its own network. Unknown sources are refused.
+- Other names go to the resolver of the client's `default` exit, through that exit. Without a `default`, they are refused.
+- An exit's resolver is its `DNS=` (defaults to **1.1.1.1** and **1.0.0.1**).
+- A box's `/etc/resolv.conf` contains only `nameserver <DNS>`. `Domains=cyac.internal` is written to `/etc/systemd/network/10-cyac.network`, so bare `<name>` works only if `systemd-networkd`/`systemd-resolved` handle DNS.
+- `cydns` caches forwarded `NOERROR` and `NXDOMAIN` replies per exit (up to **4096** entries, **1-hour** max TTL, **30s** default TTL).
+- On upstream failure, `cydns` serves stale cache entries for up to **1 hour**.
+- Forwarded queries retry UDP twice (**2s** each) and fall back to TCP on truncated replies. Concurrency is capped at **256** for each of UDP and TCP, and per client at **32** UDP queries and **16** TCP connections.
+
+## Migrating from `cygateway`
+
+Before routes, networks attached gateways and container services. `cyac` rejects those files. Run `systemctl stop cyac.target` before you upgrade, then change the files:
+
+| Before | After |
+| :--- | :--- |
+| `cygateway` with `Kind=direct` | Nothing. `DNS=` and `Uplink=` go in `direct.cyservice`. |
+| `cygateway` with `Kind=wireguard` | A `cyservice` with `Unit=` and `Exit=wg0`, and [a unit](#wireguard) |
+| `Attach=gateway:<name>` | `Route=default service:<name>`, or `service:direct` |
+| `Attach=service:<name>` | `Route=<name>.cyac.internal service:<name>` |
+| `cyservice` with `Image=`, `Exec=`, `Secret=` | A `cyservice` with `Unit=`, and a unit with `ExecStart=` and `LoadCredential=` |
+
+A tenant that had two `direct` gateways with different `Uplink=` or `DNS=` needs a second service with `Kind=direct`.
+
+The disks of the old container services stay until you run `zfs destroy -r $CYAC_ZFS/services`.

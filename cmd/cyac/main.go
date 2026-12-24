@@ -66,12 +66,12 @@ func rootCmd() *cobra.Command {
 		Short: "Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy",
 		Long: `Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy.
 
-Boxes, networks, gateways and services are files in $CYAC_CONF/<tenant>
+Boxes, networks and services are files in $CYAC_CONF/<tenant>
 (default /var/lib/cyac/conf), default/ for the default tenant (see cyac-generator);
 write them by hand for now, then systemctl daemon-reload.
 
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
-The daemon keeps state in /var/lib/cyac, and box and service disks as zvols
+The daemon keeps state in /var/lib/cyac, and box disks as zvols
 under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).
 CYAC_RUNTIME=cloud-hypervisor, runc or runsc is the runtime for boxes
 whose file sets no Runtime=.`,
@@ -139,16 +139,16 @@ the daemon.`,
 		Use:       "run (start|stop) <kind> <name>",
 		GroupID:   "host",
 		Short:     "Start or stop one object; run by the units cyac-generator writes",
-		Long:      "Starts or stops one object. A box or service runs in the foreground.",
+		Long:      "Starts or stops one object. A box runs in the foreground.",
 		Args:      cobra.ExactArgs(3),
 		ValidArgs: []string{"start", "stop"},
 		RunE:      func(_ *cobra.Command, args []string) error { return runUnit(args) },
 	}, {
-		Use:     "dns <gateway or tenant>",
+		Use:     "dns <tenant>",
 		GroupID: "host",
-		Short:   "Serve a gateway's or tenant's resolver; run by cydns@.service",
+		Short:   "Serve a tenant's resolver; run by cydns@.service",
 		Args:    cobra.ExactArgs(1),
-		RunE:    func(_ *cobra.Command, args []string) error { return serveDNS(args) },
+		RunE:    func(_ *cobra.Command, args []string) error { return serveDNS(args[0]) },
 	}, {
 		Use:     "map <tenant> <socket>",
 		GroupID: "host",
@@ -188,7 +188,7 @@ func runUnit(args []string) error {
 		return err
 	}
 	ds := os.Getenv("CYAC_ZFS")
-	if ds == "" && (args[1] == conf.KindBox || args[1] == conf.KindService) {
+	if ds == "" && args[1] == conf.KindBox {
 		return errNoDataset
 	}
 	r := &run.Runner{Conf: conf.Dir(), Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
@@ -204,11 +204,11 @@ func runUnit(args []string) error {
 	return r.StopUnit(args[1], args[2])
 }
 
-// serveDNS is cydns@<name>.service: the resolver of a gateway or a
-// tenant's router, on port 53 of whatever netns the unit put it in.
-func serveDNS(args []string) error {
-	if !conf.ValidFullName(args[0]) {
-		return errors.New("usage: cyac dns <gateway or tenant>")
+// serveDNS is cydns@<tenant>.service: the tenant's resolver, on port 53 of
+// the netns the unit put it in (the router's).
+func serveDNS(tenant string) error {
+	if !conf.ValidName(tenant) {
+		return errors.New("usage: cyac dns <tenant>")
 	}
 	helper, err := mappingHelper()
 	if err != nil {
@@ -224,18 +224,15 @@ func serveDNS(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	s := &dns.Server{File: dns.Path(dns.Dir, args[0]), Forward: dns.Upstream}
 	var lost atomic.Bool
-	if helper != nil {
-		s.Map = func(vip, addr netip.Addr) error {
-			err := helper.Map(vip, addr)
-			if errors.Is(err, mapping.ErrLost) {
-				lost.Store(true)
-				stop()
-			}
-			return err
+	s := &dns.Server{File: dns.Path(dns.Dir, tenant), Forward: dns.Upstream, Map: func(vip, addr netip.Addr) error {
+		err := helper.Map(vip, addr)
+		if errors.Is(err, mapping.ErrLost) {
+			lost.Store(true)
+			stop()
 		}
-	}
+		return err
+	}}
 	if err := ready(); err != nil {
 		return err
 	}
@@ -251,14 +248,11 @@ func serveDNS(args []string) error {
 const mappingFD = "mapping"
 
 // mappingHelper is the connection to the tenant's mapping helper that
-// systemd passed (see sd_listen_fds(3)), or nil if it passed none.
+// systemd passed (see sd_listen_fds(3)).
 func mappingHelper() (*mapping.Client, error) {
-	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
-		return nil, nil
-	}
 	i := slices.Index(strings.Split(os.Getenv("LISTEN_FDNAMES"), ":"), mappingFD)
-	if i < 0 {
-		return nil, nil
+	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || i < 0 {
+		return nil, errors.New("no connection to the mapping helper: it comes from the unit's OpenFile=")
 	}
 	f := os.NewFile(uintptr(3+i), mappingFD)
 	defer f.Close()
@@ -304,7 +298,7 @@ func ready() error {
 	return err
 }
 
-// runtimes are the runtimes a workload can use, by name (see run.Runner).
+// runtimes are the runtimes a box can use, by name (see run.Runner).
 func runtimes(dir string) ([]driver.Runtime, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -316,7 +310,7 @@ func runtimes(dir string) ([]driver.Runtime, error) {
 		cloudhypervisor.Runtime{Kernel: filepath.Join(dir, "vmlinux"), Init: init},
 		runc.Runtime{Init: init},
 		// A box only gets it with Runtime=runsc: systemd doesn't run
-		// under gVisor. Services prefer it (see run.Runner.service).
+		// under gVisor.
 		runc.Runtime{Init: init, GVisor: true},
 	}, nil
 }
