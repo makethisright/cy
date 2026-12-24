@@ -1,4 +1,0 @@
-[Gateway]
-Kind=wireguard
-Config=/run/keys/vpn.conf
-DNS=10.64.0.1

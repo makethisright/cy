@@ -1,2 +1,2 @@
 [Network]
-Attach=gateway:out
+Route=default service:direct

@@ -149,8 +149,6 @@ func (r *Runner) socket(kind, name string) string {
 	return filepath.Join(r.Dir, name+"."+kind+".sock")
 }
 
-func isWorkload(kind string) bool { return kind == conf.KindBox || kind == conf.KindService }
-
 // Supervised asks every live supervisor socket for its state and calls fn.
 func (r *Runner) Supervised(fn func(kind, name string, st api.State)) error {
 	socks, err := filepath.Glob(filepath.Join(r.Dir, "*.sock"))
@@ -163,7 +161,7 @@ func (r *Runner) Supervised(fn func(kind, name string, st api.State)) error {
 		if i := strings.LastIndexByte(base, '.'); i >= 0 {
 			name, kind = base[:i], base[i+1:]
 		}
-		if !isWorkload(kind) || !conf.ValidFullName(name) {
+		if kind != conf.KindBox || !conf.ValidFullName(name) {
 			continue
 		}
 		if st, err := askState(path); err == nil {

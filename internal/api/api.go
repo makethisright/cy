@@ -49,7 +49,7 @@ type Box struct {
 	Unresponsive bool `json:"unresponsive,omitempty"`
 }
 
-// State is what a box or service is doing, as its supervisor (the
+// State is what a box is doing, as its supervisor (the
 // `cyac run` its unit runs) last said. Phase is one of the phases below;
 // while it is Starting or Stopping, Op says what with, if anything takes
 // long enough to say. A workload no supervisor has spoken for is Stopped,

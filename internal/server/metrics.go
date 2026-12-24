@@ -87,7 +87,7 @@ func (s *Server) PollMetrics() {
 }
 
 func (s *Server) pollBox(name string, box *conf.Box, w *watch) {
-	rt, m := s.Run.Running(conf.KindBox, name)
+	rt, m := s.Run.Running(name)
 	if rt == nil {
 		return
 	}

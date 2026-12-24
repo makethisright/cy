@@ -8,65 +8,8 @@ import (
 	"testing"
 )
 
-func loadRoutes(t *testing.T, files map[string]string) (*Config, map[string]string) {
-	t.Helper()
-	c, probs, err := LoadRoutes(write(t, files))
-	if err != nil {
-		t.Fatal(err)
-	}
-	errs := map[string]string{}
-	for _, p := range probs {
-		errs[p.Name+"."+p.Kind] = p.Err.Error()
-	}
-	return c, errs
-}
-
-const (
-	routedNet = "[Network]\nRoute=NanoGPT.cyac.internal. service:nanogpt\nRoute=github.com service:mullvad\nRoute=default service:direct\n"
-	injector  = "[Service]\nUnit=nanogpt.service\nRoute=default service:mullvad\n"
-	tunnel    = "[Service]\nUnit=mullvad@a.service\nExit=wg0\nDNS=10.64.0.1\nRoute=default service:direct\n"
-)
-
-func TestLoadRoutes(t *testing.T) {
-	c, errs := loadRoutes(t, map[string]string{
-		"dev.cynetwork":     routedNet,
-		"nanogpt.cyservice": injector,
-		"mullvad.cyservice": tunnel,
-		"a.cybox":           "[Box]\nNetwork=dev\n",
-	})
-	if len(errs) != 0 {
-		t.Fatalf("problems: %v", errs)
-	}
-	wantNet := &Network{Name: "dev", Routes: []Route{
-		{"nanogpt.cyac.internal", "nanogpt"}, {"github.com", "mullvad"}, {"", "direct"},
-	}}
-	if got := c.Networks["dev"]; !reflect.DeepEqual(got, wantNet) {
-		t.Errorf("dev = %+v, want %+v", got, wantNet)
-	}
-	wantServices := map[string]*Service{
-		"direct":  {Name: "direct", Direct: true},
-		"nanogpt": {Name: "nanogpt", Units: []string{"nanogpt.service"}, Routes: []Route{{"", "mullvad"}}},
-		"mullvad": {Name: "mullvad", Units: []string{"mullvad@a.service"}, Exit: "wg0", DNS: "10.64.0.1", Routes: []Route{{"", "direct"}}},
-	}
-	if !reflect.DeepEqual(c.Services, wantServices) {
-		t.Errorf("services = %+v", c.Services)
-	}
-	if got, want := c.NameRoutes(), []Route{{"github.com", "mullvad"}, {"nanogpt.cyac.internal", "nanogpt"}}; !slices.Equal(got, want) {
-		t.Errorf("NameRoutes = %v, want %v", got, want)
-	}
-}
-
-// Load, which everything in cyac uses, must not accept routes that
-// nothing carries out.
-func TestLoadRejectsRoutes(t *testing.T) {
-	_, errs := load(t, map[string]string{"dev.cynetwork": routedNet, "nanogpt.cyservice": injector})
-	if !strings.Contains(errs["dev.cynetwork"], "unknown key Route=") || errs["nanogpt.cyservice"] == "" {
-		t.Errorf("problems = %v", errs)
-	}
-}
-
 func TestRoutesPerTenant(t *testing.T) {
-	c, errs := loadRoutes(t, map[string]string{
+	c, errs := load(t, map[string]string{
 		"dev.cynetwork":          "[Network]\nRoute=default service:direct\n",
 		"acme/dev.cynetwork":     "[Network]\nRoute=default service:mullvad\n",
 		"acme/mullvad.cyservice": tunnel,
@@ -119,8 +62,8 @@ func TestRouteFileErrors(t *testing.T) {
 		{"nanogpt.cybox", "[Box]\nNetwork=dev\n", "already routes nanogpt.cyac.internal"},
 	} {
 		t.Run(tc.file+"/"+tc.want, func(t *testing.T) {
-			_, errs := loadRoutes(t, map[string]string{
-				"dev.cynetwork": routedNet, "nanogpt.cyservice": injector, "mullvad.cyservice": tunnel,
+			_, errs := load(t, map[string]string{
+				"dev.cynetwork": dev, "nanogpt.cyservice": injector, "mullvad.cyservice": tunnel,
 				tc.file: tc.content,
 			})
 			if len(errs) != 1 || !strings.Contains(errs[tc.file], tc.want) {
@@ -135,7 +78,7 @@ func TestRouteCycle(t *testing.T) {
 	exit := func(name, next string) string {
 		return "[Service]\nUnit=" + name + ".service\nExit=wg0\nRoute=default service:" + next + "\n"
 	}
-	c, errs := loadRoutes(t, map[string]string{
+	c, errs := load(t, map[string]string{
 		"a.cyservice":   exit("a", "b"),
 		"b.cyservice":   exit("b", "a"),
 		"c.cyservice":   exit("c", "a"),
@@ -158,7 +101,7 @@ func TestRouteCycle(t *testing.T) {
 
 // Neither service gets a unit that two of them claim, in any tenant.
 func TestSharedUnit(t *testing.T) {
-	_, errs := loadRoutes(t, map[string]string{
+	_, errs := load(t, map[string]string{
 		"mullvad.cyservice":      tunnel,
 		"acme/mullvad.cyservice": tunnel,
 	})
@@ -172,7 +115,7 @@ func TestSharedUnit(t *testing.T) {
 // The implicit direct service must not stand in for a broken file, whose
 // Uplink= it would ignore.
 func TestBrokenDirect(t *testing.T) {
-	c, errs := loadRoutes(t, map[string]string{
+	c, errs := load(t, map[string]string{
 		"direct.cyservice": "[Service]\nUplink=averyverylongname\n",
 		"dev.cynetwork":    "[Network]\nRoute=default service:direct\n",
 	})

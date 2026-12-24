@@ -30,8 +30,8 @@ for me. Please do not expect stable footing, at least not yet.
 * the root disk is replaced when the image changes (and `Root=keep` is not set)
 * every VOLUME definition from the container is mounted from a secondary data disk and
   seeded once
-* network egress via dedicated network namespace, attachable service containers
-  (mostly credential-injecting proxies for now) and gateways, either using the upstream
+* network egress via dedicated network namespace, with routes by DNS name to services
+  (mostly credential-injecting proxies for now) and exits, either using the upstream
   directly (with private ranges locked down) or via a wireguard config.
 * a daemon to put in your VM, facilitating...
   * credential injection into VMs on a tenant and box level

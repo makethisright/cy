@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/dns"
 )
 
@@ -21,7 +20,7 @@ func routesRunner(t *testing.T) (*Runner, *fake) {
 		"default/broken.cyservice":  "[Service]\n",
 		"default/another.cyservice": "[Service]\nUnit=another.service\n",
 	})
-	r.load, r.DNS = conf.LoadRoutes, t.TempDir()
+	r.DNS = t.TempDir()
 	return r, f
 }
 

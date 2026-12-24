@@ -32,26 +32,18 @@ const (
 // CYAC_RUNTIME names another. runc and runsc are for trusted workloads, so
 // a box only gets one by asking: a host that loses KVM must not quietly
 // move a box out of its VM, or mount on the host a disk the guest wrote.
-//
-// A service runs under gVisor unless its file says Runtime=runc, and
-// never in a VM: its plan builds a netns, not a tap. CYAC_RUNTIME is a
-// default for boxes only.
-const (
-	vmRuntime      = "cloud-hypervisor"
-	serviceRuntime = "runsc"
-)
+const vmRuntime = "cloud-hypervisor"
 
 // box runs b: its disk (seeded on first start), its port on the network,
 // then the runtime, in the foreground.
 func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supervisor) error {
-	want := cmp.Or(b.Workload.Runtime, os.Getenv("CYAC_RUNTIME"), vmRuntime)
-	rt, err := r.pickRuntime(want, vmRuntime, "set Runtime=runc to run "+b.Name+" as a trusted container instead")
+	rt, err := r.pickRuntime(b)
 	if err != nil {
 		return err
 	}
-	st := r.store(conf.KindBox)
+	st := r.store()
 	st.Op = sup.op
-	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
+	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB))
 	if err != nil {
 		return err
 	}
@@ -64,13 +56,13 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		return err
 	}
 	n := c.Networks[b.Network]
-	m := machine(r.bare(conf.KindBox, b.Name), b.Workload, img)
+	m := machine(r.bare(b.Name), b.Workload, img)
 	if vols := img.Kept; len(vols) > 0 {
 		m.Data, m.Init.Volumes = st.DataPath(b.Name), vols
 	}
 	m.Addr = driver.Addr{IP: b.Address, Prefix: n.Prefix().Bits()}
 	if !n.Sealed() {
-		// The gateway's resolver listens on the router's address.
+		// The router's resolver listens on the router's address.
 		m.Addr.Gateway, m.Init.DNS = n.Router(), n.Router().String()
 	}
 	m.Init.Network = render.Networkd(c, b)
@@ -81,51 +73,19 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	} else {
 		m.Link.Netns = render.NetnsPath(render.BoxNetns(b.Name))
 	}
-	return r.run(ctx, conf.KindBox, rt, m, render.Box(c, b, tap), sup)
-}
-
-// service runs s confined in the netns its plan builds, with the unit's
-// credentials (LoadCredential=) at /run/secrets.
-func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, sup *supervisor) error {
-	want := cmp.Or(s.Workload.Runtime, serviceRuntime)
-	if want != "runsc" && want != "runc" {
-		return fmt.Errorf("%s runs under runsc or runc, not Runtime=%s", s.Name, want)
-	}
-	rt, err := r.pickRuntime(want, serviceRuntime, "set Runtime=runc to run "+s.Name+" without gVisor")
-	if err != nil {
-		return err
-	}
-	st := r.store(conf.KindService)
-	st.Op = sup.op
-	img, err := image(ctx, st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
-	if err != nil {
-		return err
-	}
-	m := machine(r.bare(conf.KindService, s.Name), s.Workload, img)
-	m.Confined = true
-	m.Link.Netns = render.NetnsPath(render.ServiceNetns(s.Name))
-	// Names resolve through the gateway's resolver, at the gateway end of the service's link.
-	gwEnd, _ := s.Link()
-	m.Init.DNS = gwEnd.Addr().String()
-	if len(s.Secrets) > 0 {
-		m.Secrets = os.Getenv("CREDENTIALS_DIRECTORY")
-		if m.Secrets == "" {
-			return errors.New("no $CREDENTIALS_DIRECTORY: secrets come from the unit's LoadCredential=")
-		}
-	}
-	return r.run(ctx, conf.KindService, rt, m, render.Service(c, s), sup)
+	return r.run(ctx, rt, m, render.Box(c, b, tap), sup)
 }
 
 // run brings up plan, starts m under rt, and waits until it exits or ctx ends.
-func (r *Runner) run(ctx context.Context, kind string, rt driver.Runtime, m *driver.Machine, plan render.Plan, sup *supervisor) error {
+func (r *Runner) run(ctx context.Context, rt driver.Runtime, m *driver.Machine, plan render.Plan, sup *supervisor) error {
 	sup.op(api.OpBooting)
-	if err := r.up(kind, m.Name, plan); err != nil {
+	if err := r.up(conf.KindBox, m.Name, plan); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(m.RunDir, 0o700); err != nil {
 		return err
 	}
-	// The daemon reads which runtime a workload runs under from here.
+	// The daemon reads which runtime a box runs under from here.
 	if err := os.WriteFile(filepath.Join(m.RunDir, "runtime"), []byte(rt.Name()), 0o600); err != nil {
 		return err
 	}
@@ -158,9 +118,9 @@ func (r *Runner) run(ctx context.Context, kind string, rt driver.Runtime, m *dri
 	}
 }
 
-// cleanup removes what any runtime may have left of a workload's run.
-func (r *Runner) cleanup(kind, name string) error {
-	m := r.bare(kind, name)
+// cleanup removes what any runtime may have left of box name's run.
+func (r *Runner) cleanup(name string) error {
+	m := r.bare(name)
 	var errs []error
 	for _, rt := range r.Runtimes {
 		if err := rt.Cleanup(m); err != nil {
@@ -176,58 +136,49 @@ func (r *Runner) cleanup(kind, name string) error {
 	return nil
 }
 
-// store is where kind's disks, run dirs and logs live: boxes where the
-// daemon kept them, services in a tree and dataset of their own, so a
-// service can never be handed a box's disk. Both clone their disks from
-// the same images.
-func (r *Runner) store(kind string) box.Store {
-	images := box.Images{Dir: filepath.Join(r.State, "images"), Dataset: r.Dataset + "/images"}
-	if kind == conf.KindService {
-		return box.Store{Dir: filepath.Join(r.State, "services"), Dataset: r.Dataset + "/services", Images: images}
-	}
-	return box.Store{Dir: r.State, Dataset: r.Dataset + "/boxes", Images: images}
+// store is where the boxes' disks, run dirs and logs live.
+func (r *Runner) store() box.Store {
+	return box.Store{Dir: r.State, Dataset: r.Dataset + "/boxes",
+		Images: box.Images{Dir: filepath.Join(r.State, "images"), Dataset: r.Dataset + "/images"}}
 }
 
-// PruneImages destroys the images no workload needs (see box.Images.Prune).
+// PruneImages destroys the images no box needs (see box.Images.Prune).
 func (r *Runner) PruneImages(before time.Time) ([]string, error) {
-	return r.store(conf.KindBox).Images.Prune(before)
+	return r.store().Images.Prune(before)
 }
 
-// bare is kind/name's machine with only its paths filled in.
-func (r *Runner) bare(kind, name string) *driver.Machine {
-	st := r.store(kind)
+// bare is box name's machine with only its paths filled in.
+func (r *Runner) bare(name string) *driver.Machine {
+	st := r.store()
 	return &driver.Machine{
 		Name: name, Disk: st.DiskPath(name), RunDir: st.RunDir(name),
 		ConsoleLog: st.ConsoleLog(name), ConsoleIn: st.ConsoleIn(name),
 	}
 }
 
-// pickRuntime returns the available runtime named want, appending hint if want == def fails.
-func (r *Runner) pickRuntime(want, def, hint string) (driver.Runtime, error) {
-	for _, rt := range r.Runtimes {
-		if rt.Name() != want {
-			continue
-		}
-		if err := rt.Available(); err != nil {
-			err = fmt.Errorf("%s is unavailable: %w", want, err)
-			if want == def {
-				err = fmt.Errorf("%w; %s", err, hint)
-			}
-			return nil, err
-		}
-		return rt, nil
-	}
+// pickRuntime returns the runtime b runs under, if it is available.
+func (r *Runner) pickRuntime(b *conf.Box) (driver.Runtime, error) {
+	want := cmp.Or(b.Workload.Runtime, os.Getenv("CYAC_RUNTIME"), vmRuntime)
 	err := fmt.Errorf("no runtime %q", want)
-	if want == def {
-		err = fmt.Errorf("%w; %s", err, hint)
+	for _, rt := range r.Runtimes {
+		if rt.Name() == want {
+			if err = rt.Available(); err == nil {
+				return rt, nil
+			}
+			err = fmt.Errorf("%s is unavailable: %w", want, err)
+			break
+		}
+	}
+	if want == vmRuntime {
+		err = fmt.Errorf("%w; set Runtime=runc to run %s as a trusted container instead", err, b.Name)
 	}
 	return nil, err
 }
 
-// image returns what the workload's image says to run, seeding its disk
+// image returns what box name's image says to run, seeding its disk
 // on first start, reseeding it if needed (see reseedWhy), and growing it
-// to diskMB. volumes controls whether new volumes fill from the old root.
-func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int, volumes bool) (*box.Record, error) {
+// to diskMB.
+func image(ctx context.Context, st box.Store, name string, w conf.Workload, diskMB int) (*box.Record, error) {
 	for _, d := range []string{"tmp", "run", "logs"} {
 		if err := os.MkdirAll(filepath.Join(st.Dir, d), 0o700); err != nil {
 			return nil, err
@@ -251,10 +202,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 			return &b, errors.Join(err, st.Grow(name, int64(diskMB)<<20))
 		}
 		log.Printf("reseeding %s: %s", name, why)
-		next := &box.Record{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept}
-		if volumes {
-			next.FillFrom = box.Prev
-		}
+		next := &box.Record{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept, FillFrom: box.Prev}
 		// ErrReplaced still records next below so the file matches the disk on next start.
 		reseedErr := st.Reseed(next, int64(diskMB)<<20)
 		if reseedErr != nil && !errors.Is(reseedErr, box.ErrReplaced) {
@@ -401,7 +349,7 @@ func moved(ctx context.Context, ref, id string) (why, pinned string) {
 // MarkReseed asks for the box's disk to be seeded again on its next
 // start (see reseedWhy).
 func (r *Runner) MarkReseed(name string, force bool) error {
-	st := r.store(conf.KindBox)
+	st := r.store()
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return fmt.Errorf("%s has no disk yet: %w", name, err)
 	}

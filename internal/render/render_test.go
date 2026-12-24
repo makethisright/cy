@@ -54,34 +54,18 @@ func load(t *testing.T) *conf.Config {
 	return c
 }
 
-// tunnel is a gateway's tunnel: testdata/vpn.conf for every wireguard
-// gateway, as run reads it from the gateway's Config=.
-func tunnel(t *testing.T, g *conf.Gateway) *Tunnel {
-	t.Helper()
-	if g.Kind != "wireguard" {
-		return nil
-	}
-	data, err := os.ReadFile("testdata/vpn.conf")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tun, err := ParseWGQuick(string(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tun
-}
-
-func allPlans(t *testing.T, c *conf.Config, each func(title string, p Plan)) {
-	t.Helper()
-	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
-		each("cygateway "+name, Gateway(c, c.Gateways[name], tunnel(t, c.Gateways[name])))
+func allPlans(c *conf.Config, each func(title string, p Plan)) {
+	for _, tenant := range c.RouterTenants() {
+		each("cyrouter "+tenant, Router(c, tenant))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		each("cynetwork "+name, Network(c, c.Networks[name]))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
-		each("cyservice "+name, Service(c, c.Services[name]))
+		if s := c.Services[name]; !s.Direct {
+			each("cyns "+name, ServiceNetwork(c, s))
+			each("cyattach "+name, Attach(c, s))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		each("cybox "+name+" (VM)", Box(c, c.Boxes[name], true))
@@ -93,7 +77,7 @@ func allPlans(t *testing.T, c *conf.Config, each func(title string, p Plan)) {
 func TestPlans(t *testing.T) {
 	c := load(t)
 	var b strings.Builder
-	allPlans(t, c, func(title string, p Plan) {
+	allPlans(c, func(title string, p Plan) {
 		dump(&b, title, p)
 		if name, ok := strings.CutPrefix(title, "cybox "); ok {
 			name = strings.TrimSuffix(name, " (VM)")
@@ -102,14 +86,9 @@ func TestPlans(t *testing.T) {
 		}
 	})
 
-	checkGolden(t, "plans.golden", b.String())
-}
-
-func checkGolden(t *testing.T, file, got string) {
-	t.Helper()
-	golden := filepath.Join("testdata", file)
+	golden := filepath.Join("testdata", "plans.golden")
 	if *update {
-		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+		if err := os.WriteFile(golden, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +96,7 @@ func checkGolden(t *testing.T, file, got string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != string(want) {
+	if b.String() != string(want) {
 		t.Errorf("output differs from %s; run go test ./internal/render -update and review the diff", golden)
 	}
 }
@@ -125,11 +104,11 @@ func checkGolden(t *testing.T, file, got string) {
 // Interface names must fit Linux's 15 bytes at the largest indexes.
 func TestNameLengths(t *testing.T) {
 	n := &conf.Network{Index: conf.MaxNetworkIndex}
-	s := &conf.Service{Index: conf.MaxLinkIndex, Octets: map[string]byte{n.Name: conf.LastMember}}
 	b := &conf.Box{Address: n.Prefix().Addr().Next()}
 	for _, name := range []string{
-		bridge(n), Port(b), serviceLegName(s, n), networkLegName(n),
-		fmt.Sprintf("s%d", s.Index), fmt.Sprintf("cygw%d", conf.MaxLinkIndex), fmt.Sprintf("cywg%d", conf.MaxLinkIndex),
+		bridge(n), Port(b), networkLegName(n), fmt.Sprintf("cygw%d", conf.MaxLinkIndex),
+		linkOf(&conf.Service{Index: conf.MaxLinkIndex}).ifname,
+		linkOf(&conf.Service{Index: conf.MaxLinkIndex, Direct: true}).ifname,
 	} {
 		if len(name) > 15 {
 			t.Errorf("%q is longer than 15 bytes", name)
@@ -149,8 +128,7 @@ func TestNftSyntax(t *testing.T) {
 			}
 		}
 	}
-	allPlans(t, load(t), check)
-	routePlans(loadRoutes(t), check)
+	allPlans(load(t), check)
 }
 
 // nftChecker returns a func running nft -c on a script, directly if that

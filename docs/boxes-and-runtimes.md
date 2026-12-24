@@ -2,7 +2,7 @@
 
 ## Disks and Image Seeding
 
-A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS dataset of its own, `$CYAC_ZFS/boxes/<name>` (`$CYAC_ZFS/services/<name>` for services), which holds its disks and the files that go with them:
+A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS dataset of its own, `$CYAC_ZFS/boxes/<name>`, which holds its disks and the files that go with them:
 
 | Path | What it is |
 | --- | --- |
@@ -10,7 +10,7 @@ A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS
 | `<dataset>/data` | The data disk, with the box's volumes. |
 | `<dataset>/prev` | The root disk before the last reseed. |
 | `<dataset>/new` | The disk a reseed is making. |
-| `image.json` | The image's defaults, in the dataset's mount point `/var/lib/cyac/disks/<name>` (`/var/lib/cyac/services/disks/<name>` for services). |
+| `image.json` | The image's defaults, in the dataset's mount point `/var/lib/cyac/disks/<name>`. |
 | `prev.json` | The same for `prev`. |
 | `reseed` | A reseed `cyac reseed` asked for. |
 
@@ -41,11 +41,11 @@ Unless `Root=keep` or the image label `cyac.nullvoid.space/root=keep` is set (or
 - `--force` reseeds even if the digest did not change.
 - `cyac reseed` fails if the box has no disk yet and does nothing if `Image=` is unset.
 
-`Root=replace` overrides `cyac.nullvoid.space/root=keep`, and `cyac reseed` overrides both. Services reseed by the same start-time rules, but `cyac reseed` targets boxes only.
+`Root=replace` overrides `cyac.nullvoid.space/root=keep`, and `cyac reseed` overrides both.
 
 ## Volumes and Disk Growth
 
-Box volumes combine image `VOLUME` entries and `Volume=` keys. Services do not have volumes.
+Box volumes combine image `VOLUME` entries and `Volume=` keys.
 
 - All volumes of a box share one ext4 zvol at `$CYAC_ZFS/boxes/<name>/data`, sized to `DataSize=` (or `DiskSize=` if unset).
 - Each volume uses a systemd-escaped directory name (for example, `var-lib-docker` for `/var/lib/docker`). `cyac-init` bind-mounts volumes from `/dev/vdb` in VMs; the host bind-mounts them under `runc`.
@@ -70,7 +70,7 @@ Increasing `DiskSize=` grows the root zvol on the next start, and grows the data
 
 The box's tokens and address do not go in the file. An imported box gets an address on its first start, and its tokens are created again. A running box can be exported: its disks are snapshotted together, as if its power was cut at that moment. Every disk goes in the file in full, including one cloned from an image.
 
-`cyac import` names the box `--name`, or by default the name it was exported under. The name can be in any tenant that exists on the host. The import refuses a name that a box or service already uses, or that still has a route or credentials. It refuses a box file that would not load on this host, for example one whose `Network=` the tenant doesn't have, before it receives the disks. `--machine-id` and `--host-keys` take `keep` (the default) or `new`. `new` gives the box its own machine ID, or removes its SSH host keys from `/etc/ssh` so that sshd creates new ones on the next boot. If the box's `/etc/hostname` still holds its old name, the import removes it and `/etc/hosts`, and the next start writes both for the new name.
+`cyac import` names the box `--name`, or by default the name it was exported under. The name can be in any tenant that exists on the host. The import refuses a name that a box already uses, or that still has a route or credentials. It refuses a box file that would not load on this host, for example one whose `Network=` the tenant doesn't have, before it receives the disks. `--machine-id` and `--host-keys` take `keep` (the default) or `new`. `new` gives the box its own machine ID, or removes its SSH host keys from `/etc/ssh` so that sshd creates new ones on the next boot. If the box's `/etc/hostname` still holds its old name, the import removes it and `/etc/hosts`, and the next start writes both for the new name.
 
 `cyac clone <box> <name>` is an export piped into an import. It defaults to `new` for the machine ID and host keys, and copies credentials only with `--credentials`.
 
@@ -88,15 +88,15 @@ To rename a box, export it, import the file under the new name, and then remove 
 
 ## Runtimes
 
-A box selects its runtime from `Runtime=`, then `CYAC_RUNTIME`, then **cloud-hypervisor**. Boxes never fall back to `runc` automatically. Services default to **runsc**, accept only `runsc` or `runc`, and ignore `CYAC_RUNTIME`.
+A box selects its runtime from `Runtime=`, then `CYAC_RUNTIME`, then **cloud-hypervisor**. Boxes never fall back to `runc` automatically.
 
 | Property | `cloud-hypervisor` (VM) | `runc` (container) | `runsc` (gVisor) |
 | :--- | :--- | :--- | :--- |
-| Default for | Boxes | Opt-in only | Services (opt-in for boxes) |
+| Default for | Boxes | Opt-in only | Opt-in only |
 | Requirements | `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, `cyac-init` | `runc`, cgroup v2 | `runsc` |
 | Root disk | `/dev/vda` via initramfs (`cyac-init`) | Zvol mounted on host | Zvol mounted on host |
 | Network link | TAP on bridge | veth in box netns | veth in container netns |
-| Isolation | VM boundary | Boxes: none (`CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `/dev/net/tun`, writable cgroups; trusted boxes only). Services: confined (`NoNewPrivileges`, reduced caps). | gVisor user-space kernel; cannot run systemd or host-proxied box ports |
+| Isolation | VM boundary | None (`CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `/dev/net/tun`, writable cgroups; trusted boxes only) | gVisor user-space kernel; cannot run systemd or host-proxied box ports |
 
 ## cyac-init, Shell, Console, and Power Management
 

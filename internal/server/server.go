@@ -252,7 +252,7 @@ func (s *Server) report(r *http.Request) (any, error) {
 		return nil, err
 	}
 	kind, name := r.PathValue("kind"), r.PathValue("name")
-	if kind != conf.KindBox && kind != conf.KindService || !conf.ValidFullName(name) {
+	if kind != conf.KindBox || !conf.ValidFullName(name) {
 		return nil, fmt.Errorf("no workload %s %s", kind, name)
 	}
 	s.setState(kind, name, st, true)
@@ -281,9 +281,7 @@ func (s *Server) setState(kind, name string, st api.State, reported bool) {
 		st.Error = old.Error
 	}
 	if st.Phase != old.Phase {
-		if kind == conf.KindBox {
-			delete(s.files, name) // a new run has a new /run
-		}
+		delete(s.files, name) // a new run has a new /run
 		slog.Info("state", "kind", kind, "name", name, "phase", st.Phase, "error", st.Error)
 	}
 	s.states[kind+"/"+name] = st
@@ -299,7 +297,7 @@ func (s *Server) state(kind, name string) api.State {
 	if ok {
 		return st
 	}
-	if rt, _ := s.Run.Running(kind, name); rt != nil {
+	if rt, _ := s.Run.Running(name); rt != nil {
 		return api.State{Phase: api.Running, Runtime: rt.Name()}
 	}
 	return api.State{Phase: api.Stopped}
@@ -412,7 +410,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 	}
 	old := routes[name]
 	ports := map[string]int{}
-	if img := s.Run.Image(conf.KindBox, name); img != nil {
+	if img := s.Run.Image(name); img != nil {
 		maps.Copy(ports, img.Expose)
 	}
 	maps.Copy(ports, old.Ports)
@@ -573,11 +571,11 @@ func (s *Server) command(name string, args []string, root bool, term string) (*e
 	if _, err := s.box(name); err != nil {
 		return nil, err
 	}
-	rt, m := s.Run.Running(conf.KindBox, name)
+	rt, m := s.Run.Running(name)
 	if rt == nil {
 		return nil, fmt.Errorf("%s is not running", name)
 	}
-	if img := s.Run.Image(conf.KindBox, name); img != nil && img.User != "" && !root {
+	if img := s.Run.Image(name); img != nil && img.User != "" && !root {
 		// A login shell, so the user's HOME, profile and MOTD apply. With
 		// -c, runuser starts a new session, which would leave the shell
 		// without a controlling terminal (no job control); --pty gives it one.
@@ -665,7 +663,7 @@ func (s *Server) console(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	logPath, inPath := s.Run.Console(conf.KindBox, name)
+	logPath, inPath := s.Run.Console(name)
 	log, err := os.Open(logPath)
 	if err != nil {
 		reply(w, nil, fmt.Errorf("%s has no console output yet", name))

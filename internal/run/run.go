@@ -67,30 +67,27 @@ type Runner struct {
 	Dir  string // where records go
 	DNS  string // where the resolvers' zone files go (see package dns); "" writes none
 	// Leases is where package lease keeps the numbers that pick
-	// networks', gateways', services' and boxes' addresses.
+	// networks', services' and boxes' addresses.
 	Leases string
 	Exec   Exec
-	// Workloads: where run dirs and console logs live, the ZFS dataset
-	// their disks are zvols under (see package box), and the runtimes
-	// workloads pick from by name: a box takes its Runtime= (default
-	// cloud-hypervisor), a service runsc or else runc.
+	// Boxes: where run dirs and console logs live, the ZFS dataset their
+	// disks are zvols under (see package box), and the runtimes they pick
+	// from by name (Runtime=, default cloud-hypervisor).
 	State    string
 	Dataset  string
 	Runtimes []driver.Runtime
-	// Report tells the daemon what a box or service is doing (see
-	// supervisor); nil tells no one.
+	// Report tells the daemon what a box is doing (see supervisor); nil
+	// tells no one.
 	Report func(kind, name string, st api.State) error
-
-	load func(dir string) (*conf.Config, []conf.Problem, error) // conf.Load if nil
 }
 
 // Start brings kind/name up. It first clears whatever an earlier run left
 // behind, so a start after a crash doesn't trip over its own objects, and
-// it undoes a half-finished Up before returning its error. A box or
-// service runs in the foreground until it exits or ctx ends, and is
-// supervised meanwhile; everything else is done once its plan ran.
+// it undoes a half-finished Up before returning its error. A box
+// runs in the foreground until it exits or ctx ends, and is supervised
+// meanwhile; everything else is done once its plan ran.
 func (r *Runner) Start(ctx context.Context, kind, name string) error {
-	if !isWorkload(kind) {
+	if kind != conf.KindBox {
 		return r.start(ctx, kind, name, nil)
 	}
 	if !conf.ValidFullName(name) {
@@ -110,11 +107,7 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 }
 
 func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) error {
-	load := r.load
-	if load == nil {
-		load = conf.Load
-	}
-	c, probs, err := load(r.Conf)
+	c, probs, err := conf.Load(r.Conf)
 	if err != nil {
 		return err
 	}
@@ -139,16 +132,6 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 		}
 	}
 	switch kind {
-	case conf.KindGateway:
-		if g := c.Gateways[name]; g != nil {
-			var t *render.Tunnel
-			if g.Kind == "wireguard" {
-				if t, err = tunnel(g); err != nil {
-					return err
-				}
-			}
-			return r.up(kind, name, render.Gateway(c, g, t))
-		}
 	case conf.KindNetwork:
 		if n := c.Networks[name]; n != nil {
 			return r.up(kind, name, render.Network(c, n))
@@ -157,16 +140,12 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 		if b := c.Boxes[name]; b != nil {
 			return r.box(ctx, c, b, sup)
 		}
-	case conf.KindService:
-		if s := c.Services[name]; s != nil {
-			return r.service(ctx, c, s, sup)
-		}
 	case conf.KindRouter:
-		if c.Routed() && slices.Contains(c.RouterTenants(), name) {
+		if slices.Contains(c.RouterTenants(), name) {
 			return r.up(kind, name, render.Router(c, name))
 		}
 	case conf.KindNetns:
-		if s := c.Services[name]; c.Routed() && s != nil && !s.Direct {
+		if s := c.Services[name]; s != nil && !s.Direct {
 			if r.DNS != "" {
 				if err := dns.WriteResolvConf(r.DNS, s); err != nil {
 					return err
@@ -175,7 +154,7 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 			return r.up(kind, name, render.ServiceNetwork(c, s))
 		}
 	case conf.KindAttach:
-		if s := c.Services[name]; c.Routed() && s != nil && !s.Direct {
+		if s := c.Services[name]; s != nil && !s.Direct {
 			return r.up(kind, name, render.Attach(c, s))
 		}
 	default:
@@ -197,36 +176,9 @@ func (r *Runner) running(kind, name string) bool {
 		return exists(kind, name) || exists(conf.KindRouter, conf.TenantOf(name))
 	case conf.KindService, lease.VIP:
 		service, _, _ := strings.Cut(name, "/")
-		return exists(conf.KindService, service) || exists(conf.KindNetns, service) ||
-			exists(conf.KindRouter, conf.TenantOf(service))
+		return exists(conf.KindNetns, service) || exists(conf.KindRouter, conf.TenantOf(service))
 	}
 	return exists(kind, name)
-}
-
-// tunnel reads wireguard gateway g's wg-quick file from where its unit's
-// LoadCredential= put it. Its DNS= is for wg-quick's resolvconf, which
-// cyac doesn't use: the gateway's resolver forwards to the .cygateway's
-// DNS=, which cyac dns can read, and the root-only file it can't. So a
-// file with DNS= needs DNS= in the .cygateway too, rather than queries
-// quietly going somewhere the file didn't say.
-func tunnel(g *conf.Gateway) (*render.Tunnel, error) {
-	dir := os.Getenv("CREDENTIALS_DIRECTORY")
-	if dir == "" {
-		return nil, errors.New("no $CREDENTIALS_DIRECTORY: the wg-quick file comes from the unit's LoadCredential=")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, render.TunnelCredential))
-	if err != nil {
-		return nil, err
-	}
-	t, err := render.ParseWGQuick(string(data))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", g.Config, err)
-	}
-	if len(t.DNS) > 0 && g.DNS == "" {
-		return nil, fmt.Errorf("%s says DNS = %s: set DNS= in %s.%s to use it (or another resolver)",
-			g.Config, strings.Join(t.DNS, ", "), g.Name, conf.KindGateway)
-	}
-	return t, nil
 }
 
 // up clears an earlier run of kind/name, records p's Down, and runs its Up.
@@ -257,9 +209,9 @@ func (r *Runner) up(kind, name string, p render.Plan) error {
 }
 
 // StopUnit is a unit's ExecStop or ExecStopPost: Stop, reported to the
-// daemon for a box or service.
+// daemon for a box.
 func (r *Runner) StopUnit(kind, name string) error {
-	if !isWorkload(kind) {
+	if kind != conf.KindBox {
 		return r.Stop(kind, name)
 	}
 	sup := r.supervise(kind, name)
@@ -273,14 +225,14 @@ func (r *Runner) StopUnit(kind, name string) error {
 
 // Stop runs the Down steps Start recorded, all of them whatever fails, and
 // then drops the record. Without a record there is nothing to do. For a
-// workload it first removes what its runtime left (see cleanup).
+// box it first removes what its runtime left (see cleanup).
 func (r *Runner) Stop(kind, name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
 	var cleanupErr error
-	if isWorkload(kind) {
-		cleanupErr = r.cleanup(kind, name)
+	if kind == conf.KindBox {
+		cleanupErr = r.cleanup(name)
 	}
 	path := r.path(kind, name)
 	data, err := os.ReadFile(path)

@@ -86,7 +86,7 @@ func (s *Server) boxFiles(name string, r proxy.Route) []boxFile {
 		return nil
 	}
 	files := []boxFile{{"/run/cyac/box.json", 0o644, 0o755, string(data) + "\n"}}
-	img := s.Run.Image(conf.KindBox, name)
+	img := s.Run.Image(name)
 	if img == nil {
 		return files
 	}
@@ -211,7 +211,7 @@ func isInternalHost(h string) bool {
 }
 
 func (s *Server) writeBoxFile(name string, f boxFile) error {
-	if rt, m := s.Run.Running(conf.KindBox, name); rt != nil {
+	if rt, m := s.Run.Running(name); rt != nil {
 		if fs, ok := rt.(driver.FileSyncer); ok {
 			return fs.WriteFile(m, f.path, f.mode, f.dir, []byte(f.data))
 		}
@@ -224,7 +224,7 @@ func (s *Server) writeBoxFile(name string, f boxFile) error {
 }
 
 func (s *Server) removeBoxFile(name, path string) error {
-	if rt, m := s.Run.Running(conf.KindBox, name); rt != nil {
+	if rt, m := s.Run.Running(name); rt != nil {
 		if fs, ok := rt.(driver.FileSyncer); ok {
 			return fs.RemoveFile(m, path)
 		}

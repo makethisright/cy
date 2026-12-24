@@ -1,3 +1,4 @@
-# sealed: no gateway, only the proxy
 [Network]
-Attach=service:llm-proxy
+Route=nanogpt.cyac.internal service:nanogpt
+Route=github.com service:mullvad
+Route=default service:direct

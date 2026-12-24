@@ -30,10 +30,10 @@ let
     e2fsprogs
     gnutar
     runc
-    (import ./gvisor.nix { inherit lib gvisor; }) # runsc, for services
+    (import ./gvisor.nix { inherit lib gvisor; }) # runsc
     cloud-hypervisor
     procps # sysctl, for `cyac run`
-    wireguard-tools # wg, for Kind=wireguard gateways
+    wireguard-tools # wg, for cyac-wg
   ];
   version = lib.fileContents ../VERSION;
 in
@@ -56,6 +56,7 @@ buildGoModule {
     "cmd/cyac"
     "cmd/cyac-generator"
     "cmd/cyac-init"
+    "cmd/cyac-inject"
     "cmd/cyac-wg"
   ];
   # cyac-init runs in VMs and images, so it must be static.

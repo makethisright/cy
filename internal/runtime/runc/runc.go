@@ -3,9 +3,7 @@
 // for a box in command or pause mode.
 //
 // This is NOT a security boundary: systemd needs CAP_SYS_ADMIN and a
-// writable cgroup subtree, so treat these boxes as trusted. A confined
-// machine (a service) gets neither, nor CAP_NET_ADMIN, so it can't undo
-// the no-forwarding table in its netns.
+// writable cgroup subtree, so treat these boxes as trusted.
 package runc
 
 import (
@@ -18,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"time"
 
@@ -86,11 +83,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 	if err := os.Mkdir(rootfs(m), 0o755); err != nil {
 		return err
 	}
-	rootArgs := []string{m.Disk, rootfs(m)}
-	if m.Confined {
-		rootArgs = []string{"-o", "nodev", m.Disk, rootfs(m)}
-	}
-	if err := sh.Run("mount", rootArgs...); err != nil {
+	if err := sh.Run("mount", m.Disk, rootfs(m)); err != nil {
 		return err
 	}
 	// The zvol may have grown since the last start (DiskSize). A container
@@ -259,10 +252,6 @@ func (r Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 }
 
 func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
-	caps := boxCaps
-	if m.Confined {
-		caps = confinedCaps
-	}
 	period := uint64(100_000)
 	quota := int64(m.CPUs) * int64(period)
 	mem := int64(m.MemMiB) << 20
@@ -280,17 +269,9 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 		initMounts = append(initMounts, specs.Mount{Destination: v, Type: "bind",
 			Source: filepath.Join(dataDir(m), agent.VolumeDir(v)), Options: []string{"rbind"}})
 	}
-	if m.Secrets != "" {
-		initMounts = append(initMounts, specs.Mount{Destination: "/run/secrets", Type: "bind", Source: m.Secrets,
-			Options: []string{"rbind", "ro", "nosuid", "nodev", "noexec"}})
-	}
-	var devices []specs.LinuxDevice
-	if !m.Confined {
-		// A box gets /dev/net/tun so VPNs like tailscale can run in it,
-		// as they can in a VM.
-		mode := os.FileMode(0o666)
-		devices = []specs.LinuxDevice{{Path: "/dev/net/tun", Type: "c", Major: 10, Minor: 200, FileMode: &mode}}
-	}
+	// VPNs like tailscale can run in the box, as they can in a VM.
+	mode := os.FileMode(0o666)
+	tun := specs.LinuxDevice{Path: "/dev/net/tun", Type: "c", Major: 10, Minor: 200, FileMode: &mode}
 	return &specs.Spec{
 		Version:  specs.Version,
 		Root:     &specs.Root{Path: "rootfs"},
@@ -298,24 +279,22 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 		Process: &specs.Process{
 			Args: args,
 			// systemd reads $container to skip units that make no sense here.
-			Env:             []string{"container=cyac", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
-			Cwd:             "/",
-			Capabilities:    &specs.LinuxCapabilities{Bounding: caps, Effective: caps, Permitted: caps},
-			NoNewPrivileges: m.Confined,
+			Env:          []string{"container=cyac", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+			Cwd:          "/",
+			Capabilities: &specs.LinuxCapabilities{Bounding: boxCaps, Effective: boxCaps, Permitted: boxCaps},
 		},
-		Mounts: append(baseMounts(m.Confined), initMounts...),
+		Mounts: append(baseMounts(), initMounts...),
 		Linux: &specs.Linux{
 			Namespaces: []specs.LinuxNamespace{
 				{Type: specs.PIDNamespace}, {Type: specs.IPCNamespace}, {Type: specs.UTSNamespace},
 				{Type: specs.MountNamespace}, {Type: specs.CgroupNamespace},
 				{Type: specs.NetworkNamespace, Path: m.Link.Netns},
 			},
-			Devices:     devices,
+			Devices:     []specs.LinuxDevice{tun},
 			CgroupsPath: "/cyac/" + m.Name,
 			Resources: &specs.LinuxResources{
-				Memory:  &specs.LinuxMemory{Limit: &mem},
-				CPU:     &specs.LinuxCPU{Quota: &quota, Period: &period},
-				Devices: confinedDeviceRules(m.Confined),
+				Memory: &specs.LinuxMemory{Limit: &mem},
+				CPU:    &specs.LinuxCPU{Quota: &quota, Period: &period},
 			},
 			MaskedPaths:   []string{"/proc/kcore", "/proc/keys", "/proc/timer_list", "/sys/firmware"},
 			ReadonlyPaths: []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"},
@@ -323,45 +302,19 @@ func (r Runtime) containerSpec(m *driver.Machine) *specs.Spec {
 	}
 }
 
-// confinedCaps are docker's defaults without CAP_NET_RAW, CAP_MKNOD and
-// CAP_SYS_CHROOT: enough to drop to the image's user and bind low ports.
-var confinedCaps = []string{
+// boxCaps are docker's defaults and what systemd as PID 1 needs.
+var boxCaps = []string{
 	"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL",
 	"CAP_SETGID", "CAP_SETUID", "CAP_SETPCAP", "CAP_SETFCAP",
 	"CAP_NET_BIND_SERVICE", "CAP_AUDIT_WRITE",
-}
-
-// boxCaps adds what systemd as PID 1 needs on top of confinedCaps.
-var boxCaps = slices.Concat(confinedCaps, []string{
 	"CAP_DAC_READ_SEARCH", "CAP_NET_RAW", "CAP_NET_ADMIN", "CAP_IPC_LOCK",
 	"CAP_SYS_CHROOT", "CAP_SYS_ADMIN", "CAP_SYS_NICE", "CAP_SYS_RESOURCE",
 	"CAP_MKNOD", "CAP_LEASE",
-})
-
-// confinedDeviceRules installs a deny-all cgroup device rule with only the
-// standard pseudo-devices allowed for confined services.
-func confinedDeviceRules(confined bool) []specs.LinuxDeviceCgroup {
-	if !confined {
-		return nil
-	}
-	num := func(v int64) *int64 { return &v }
-	return []specs.LinuxDeviceCgroup{
-		{Allow: false, Access: "rwm"},
-		{Allow: true, Type: "c", Major: num(1), Minor: num(3), Access: "rwm"}, // /dev/null
-		{Allow: true, Type: "c", Major: num(1), Minor: num(5), Access: "rwm"}, // /dev/zero
-		{Allow: true, Type: "c", Major: num(1), Minor: num(7), Access: "rwm"}, // /dev/full
-		{Allow: true, Type: "c", Major: num(1), Minor: num(8), Access: "rwm"}, // /dev/random
-		{Allow: true, Type: "c", Major: num(1), Minor: num(9), Access: "rwm"}, // /dev/urandom
-		{Allow: true, Type: "c", Major: num(5), Minor: num(0), Access: "rwm"}, // /dev/tty
-		{Allow: true, Type: "c", Major: num(5), Minor: num(2), Access: "rwm"}, // /dev/ptmx
-		{Allow: true, Type: "c", Major: num(136), Access: "rwm"},              // /dev/pts/*
-	}
 }
 
-// baseMounts is the container's /proc, /dev, /sys and tmpfs mounts. A box
-// gets a writable cgroup subtree for systemd; a confined machine doesn't.
-func baseMounts(confined bool) []specs.Mount {
-	mounts := []specs.Mount{
+// baseMounts is the container's /proc, /dev, /sys, cgroup and tmpfs mounts.
+func baseMounts() []specs.Mount {
+	return []specs.Mount{
 		{Destination: "/proc", Type: "proc", Source: "proc", Options: []string{"nosuid", "noexec", "nodev"}},
 		{Destination: "/dev", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "strictatime", "mode=755", "size=65536k"}},
 		{Destination: "/dev/pts", Type: "devpts", Source: "devpts", Options: []string{"nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620"}},
@@ -370,12 +323,9 @@ func baseMounts(confined bool) []specs.Mount {
 		{Destination: "/sys", Type: "sysfs", Source: "sysfs", Options: []string{"nosuid", "noexec", "nodev", "ro"}},
 		{Destination: "/run", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=755"}},
 		{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777"}},
-	}
-	if !confined {
 		// With a cgroup namespace, systemd gets a writable view of its own subtree only.
-		mounts = append(mounts, specs.Mount{Destination: "/sys/fs/cgroup", Type: "cgroup", Source: "cgroup", Options: []string{"nosuid", "noexec", "nodev", "rw"}})
+		{Destination: "/sys/fs/cgroup", Type: "cgroup", Source: "cgroup", Options: []string{"nosuid", "noexec", "nodev", "rw"}},
 	}
-	return mounts
 }
 
 // checkVolumes makes sure each volume's directory on the data disk at

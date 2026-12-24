@@ -1,11 +1,11 @@
 // Command cyac-inject is a reverse proxy that adds one header to every
-// request it forwards. It is meant to run as a cyservice: boxes on a
-// network that attaches the service call it over plain HTTP, and it calls
+// request it forwards. It is meant for a unit of a cyservice: boxes on a
+// network with a route to the service call it over plain HTTP, and it calls
 // the upstream with a secret (an API key, say) that the boxes never see.
 //
-// The header's value comes from a file, normally the service's
-// LoadCredential= secret at /run/secrets/<name>, read once at start.
-// Restart the service to pick up a new one.
+// The header's value comes from a file, normally from the unit's
+// LoadCredential=, read once at start. Restart the unit to pick up a new
+// one.
 package main
 
 import (
@@ -25,7 +25,7 @@ func main() {
 	listen := flag.String("listen", ":8080", "address to serve on")
 	upstream := flag.String("upstream", "", "URL to forward to; the request's path is appended to its path")
 	header := flag.String("header", "Authorization", "header to set on every request")
-	file := flag.String("value-file", "", "file holding the header's value, e.g. /run/secrets/<name>")
+	file := flag.String("value-file", "", "file holding the header's value, e.g. %d/<name> in a unit")
 	prefix := flag.String("prefix", "", `put before the file's contents, e.g. "Bearer "`)
 	flag.Parse()
 

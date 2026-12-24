@@ -172,10 +172,10 @@ to serve locally as well).`,
 		Use:     "prune [<unused for>]",
 		GroupID: "box",
 		Short:   "Destroy the unpacked images no disk needs (default: unused for 30d)",
-		Long: `Destroys each unpacked image that no box or service was seeded from in
+		Long: `Destroys each unpacked image that no box was seeded from in
 <unused for> (<n>d or <n>h, default 30d) and that no disk is cloned from.
 A box keeps the image of its last reseed's previous disk until its next
-reseed. A workload that names a pruned image again unpacks it again.`,
+reseed. A box whose Image= was pruned unpacks it again.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			s := "30d"

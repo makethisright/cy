@@ -1,4 +1,0 @@
-[Box]
-Image=ghcr.io/boldsoftware/exeuntu
-Network=web
-Autostart=yes

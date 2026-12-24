@@ -55,11 +55,6 @@
           # The proxy's HTML pages in each theme. cyac embeds one; for the
           # neutral one, cyac.override { theme = "cy"; }.
           pages = pkgs.callPackage ./nix/pages.nix { inherit cy-design-system; };
-          # The header-injecting proxy as an image for a cyservice's Image=.
-          cyac-inject-image = pkgs.callPackage ./nix/inject.nix {
-            inherit cyac;
-            buildGoModule = pkgs.buildGo127Module;
-          };
           # A Cloud Hypervisor guest vmlinux from nixpkgs' default kernel. On NixOS,
           # services.cyac.buildGuestKernel builds one from the host's kernel.
           guest-kernel = pkgs.callPackage ./nix/guest-kernel.nix { inherit (pkgs.linux) src version; };

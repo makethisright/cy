@@ -1,7 +1,6 @@
 // Package conf reads cyac's declared state: one ini file per object in a
 // tenant's directory under the conf directory, named <name>.<primitive>.
-// The four primitives are cynetwork, cygateway, cyservice and cybox. These
-// files are the only state cyac has; everything else (units, VM configs,
+// The primitives are cynetwork, cyservice and cybox. These files are the only state cyac has; everything else (units, VM configs,
 // kernel objects) is derived from them.
 //
 // Each subdirectory of the conf directory is a tenant, named after it,
@@ -20,12 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/makethisright/cy/internal/agent"
@@ -40,10 +37,13 @@ func Dir() string { return cmp.Or(os.Getenv("CYAC_CONF"), "/var/lib/cyac/conf") 
 // The primitives, which are also the file extensions and unit prefixes.
 const (
 	KindNetwork = "cynetwork"
-	KindGateway = "cygateway"
 	KindService = "cyservice"
 	KindBox     = "cybox"
 )
+
+// kindGateway is what a direct or WireGuard exit was before services had
+// Exit=. A file of it is a problem, so that it isn't silently ignored.
+const kindGateway = "cygateway"
 
 // What carries a tenant's routes. These have units but no files: cyac
 // derives them from the tenant's networks and services.
@@ -56,19 +56,18 @@ const (
 // Address plan, all inside 10.42.0.0/16:
 //
 //	10.42.<network Index>.0/24   one per network, Index 0 to 253
-//	10.42.254.<2*Index>/31       a direct gateway's uplink to the host
+//	10.42.254.<2*Index>/31       a direct service's uplink to the host
+//	10.42.255.<2*Index>/31       any other service's link to its router
 //
-//	10.42.255.<2*Index>/31       a service's link to its gateway
-//
-// and in each network, .1 is the gateway, .2 is unused (the host is on no
-// network), and .3 to .254 are its services and boxes, from one pool. Nobody picks these numbers: package
-// lease hands them out by kind and name,
-// before anything renders, since boxes and services find each other by
-// name in DNS and only need the numbers to be unique and to stay put.
+// and in each network, .1 is the tenant's router, .2 is unused (the host
+// is on no network), and .3 to .254 are its boxes. Nobody picks these
+// numbers: package lease hands them out by kind and name, before anything
+// renders, since boxes find each other by name in DNS and only need the
+// numbers to be unique and to stay put.
 const (
 	MaxNetworkIndex = 253
 	MaxLinkIndex    = 127
-	FirstMember     = 3   // a network's services and boxes: .3
+	FirstMember     = 3   // a network's boxes: .3
 	LastMember      = 254 // to .254
 )
 
@@ -76,13 +75,11 @@ const (
 const DefaultTenant = "default"
 
 // Network is a Linux bridge: one broadcast domain on 10.42.<Index>.0/24.
-// What its members reach beyond each other is exactly what it attaches.
+// What its members reach beyond each other is exactly what it routes.
 type Network struct {
-	Name     string   // full name (see FullName)
-	Index    int      // 0 to MaxNetworkIndex, leased; picks the /24
-	Services []string // Attach=service:<name>, any number
-	Gateway  string   // Attach=gateway:<name>, at most one; "" = sealed
-	Routes   []Route  // Route=, any number; set by LoadRoutes only
+	Name   string  // full name (see FullName)
+	Index  int     // 0 to MaxNetworkIndex, leased; picks the /24
+	Routes []Route // Route=, any number
 }
 
 // Prefix is the network's subnet.
@@ -91,9 +88,9 @@ func (n *Network) Prefix() netip.Prefix {
 }
 
 // Sealed reports whether the network's members only reach each other.
-func (n *Network) Sealed() bool { return n.Gateway == "" && len(n.Routes) == 0 }
+func (n *Network) Sealed() bool { return len(n.Routes) == 0 }
 
-// Router is the gateway's leg (.1), where its resolver answers.
+// Router is the router's leg (.1), where its resolver answers.
 func (n *Network) Router() netip.Addr { return n.Addr(1) }
 
 // Addr is the address in the network that ends in last.
@@ -101,22 +98,9 @@ func (n *Network) Addr(last byte) netip.Addr {
 	return netip.AddrFrom4([4]byte{10, 42, byte(n.Index), last})
 }
 
-// Gateway is a netns with one uplink. Networks and services plug their
-// own legs into it.
-type Gateway struct {
-	Name   string // full name (see FullName)
-	Index  int    // 0 to MaxLinkIndex, leased; picks the uplink /31
-	Kind   string // "direct" or "wireguard"
-	Config string // wireguard: path to its wg-quick file, read at start
-	DNS    string // upstream resolver for its networks; may be empty
-	// Uplink is a direct gateway's Uplink=: the host interface its
-	// traffic may leave by. Empty means any interface the host routes to.
-	Uplink string
-}
-
-// Workload is what cybox and cyservice share, under the same keys: an OCI
-// image, a disk seeded from it, and how to run it. Image may be empty
-// once the disk exists: the disk then stays as it is.
+// Workload is what a box runs: an OCI image, a disk seeded from it, and
+// how to run it. Image may be empty once the disk exists: the disk then
+// stays as it is.
 type Workload struct {
 	// Image is the image the disk is seeded from. When it changes, the
 	// disk is seeded again from the new one, unless Root says keep.
@@ -133,21 +117,14 @@ type Workload struct {
 	CPUs     int
 	MemoryMB int
 	DiskMB   int
-	Runtime  string // "" means the kind's default (see package run)
+	Runtime  string // "" means the default (see package run)
 }
 
-// Service is a confined container with a leg in every network that
-// attaches it and a link to one gateway.
+// Service is where routes lead: a netns that systemd units run in, with a
+// link to the tenant's router, or the direct way out through the host.
 type Service struct {
-	Name     string          // full name (see FullName)
-	Index    int             // 0 to MaxLinkIndex, leased; picks the gateway link /31
-	Octets   map[string]byte // network -> last octet there, leased (see FirstMember)
-	Workload Workload
-	Gateway  string
-	Secrets  []Secret
-
-	// The rest is set by LoadRoutes only, which leaves Octets, Workload,
-	// Gateway and Secrets empty.
+	Name   string   // full name (see FullName)
+	Index  int      // 0 to MaxLinkIndex, leased; picks the link's /31
 	Units  []string // Unit=: the systemd units that run in its netns
 	Exit   string   // Exit=: the interface it forwards out of, if any
 	DNS    string   // an exit's resolver; "" for the default ones
@@ -160,23 +137,11 @@ type Service struct {
 // connections.
 func (s *Service) IsExit() bool { return s.Direct || s.Exit != "" }
 
-// Secret is handed to the service by systemd (LoadCredential=) and shows
-// up as /run/secrets/<Name> in the container. cyac never reads it.
-type Secret struct {
-	Name string
-	Path string // absolute path on the host
-}
+// UplinkNet is a direct service's /31: the host's end, then the router's.
+func (s *Service) UplinkNet() (host, router netip.Prefix) { return link(254, s.Index) }
 
-// AddressIn is the service's address on network n, which must attach it.
-func (s *Service) AddressIn(n *Network) netip.Addr { return n.Addr(s.Octets[n.Name]) }
-
-// UplinkNet is a direct gateway's /31 to the host: the host end, then the
-// gateway's.
-func (g *Gateway) UplinkNet() (host, gw netip.Prefix) { return link(254, g.Index) }
-
-// Link is a service's /31 to its gateway: the gateway's end, then the
-// service's.
-func (s *Service) Link() (gw, svc netip.Prefix) { return link(255, s.Index) }
+// Link is any other service's /31: the router's end, then the service's.
+func (s *Service) Link() (router, svc netip.Prefix) { return link(255, s.Index) }
 
 func link(third byte, index int) (netip.Prefix, netip.Prefix) {
 	a := netip.AddrFrom4([4]byte{10, 42, third, byte(2 * index)})
@@ -213,14 +178,11 @@ type Box struct {
 // each kind by full name. References between objects are full names too.
 type Config struct {
 	Networks map[string]*Network
-	Gateways map[string]*Gateway
 	Services map[string]*Service
 	Boxes    map[string]*Box
 
 	// VIPs is the virtual IP of each route for a name, leased.
 	VIPs map[Route]netip.Addr
-
-	routed bool // the format LoadRoutes reads
 }
 
 // Problem is a file that can't be used, and why. A file is also a problem
@@ -295,13 +257,8 @@ func HasTenant(dir, tenant string) bool {
 // Files that fail to parse or check, or that depend on one that did, come
 // back as problems and are left out of the Config, so one bad file never
 // takes down unrelated objects.
-func Load(dir string) (*Config, []Problem, error) { return loadInto(&Config{}, dir) }
-
-func loadInto(c *Config, dir string) (*Config, []Problem, error) {
-	c.Networks = map[string]*Network{}
-	c.Gateways = map[string]*Gateway{}
-	c.Services = map[string]*Service{}
-	c.Boxes = map[string]*Box{}
+func Load(dir string) (*Config, []Problem, error) {
+	c := &Config{Networks: map[string]*Network{}, Services: map[string]*Service{}, Boxes: map[string]*Box{}}
 	ents, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return c, nil, nil
@@ -321,10 +278,7 @@ func loadInto(c *Config, dir string) (*Config, []Problem, error) {
 		}
 		probs = append(probs, c.loadTenant(sub, e.Name(), tents)...)
 	}
-	if c.routed {
-		return c, append(probs, c.checkRoutes(probs)...), nil
-	}
-	return c, append(probs, c.check()...), nil
+	return c, append(probs, c.check(probs)...), nil
 }
 
 // loadTenant reads the object files of tenant, which are ents in dir.
@@ -361,7 +315,7 @@ func file(kind, full string) string {
 // sections is the one section each kind keeps its keys in.
 var sections = map[string]string{
 	KindNetwork: "Network",
-	KindGateway: "Gateway",
+	kindGateway: "Gateway",
 	KindService: "Service",
 	KindBox:     "Box",
 }
@@ -373,14 +327,14 @@ func CheckNew(dir, kind, full string, data []byte) error {
 	if !ok {
 		return fmt.Errorf("invalid name %q", full)
 	}
-	c, _, err := Load(dir)
+	c, broken, err := Load(dir)
 	if err != nil {
 		return err
 	}
 	if err := c.parse(bytes.NewReader(data), kind, name, tenant); err != nil {
 		return err
 	}
-	for _, p := range c.check() {
+	for _, p := range c.check(broken) {
 		if p.Kind == kind && p.Name == full {
 			return p.Err
 		}
@@ -389,119 +343,23 @@ func CheckNew(dir, kind, full string, data []byte) error {
 }
 
 func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
+	if kind == kindGateway {
+		return fmt.Errorf("%s is replaced by Route= and %s: see docs/networking-and-services.md", kindGateway, KindService)
+	}
 	sec, err := parseSection(r, sections[kind])
 	if err != nil {
 		return err
 	}
 	full := FullName(name, tenant)
 	ref := func(name string) string { return FullName(name, tenant) }
-	if c.routed {
-		switch kind {
-		case KindNetwork:
-			return c.parseRoutedNetwork(full, ref, sec)
-		case KindGateway:
-			return fmt.Errorf("%s is replaced by Route= and %s", KindGateway, KindService)
-		case KindService:
-			return c.parseRoutedService(full, ref, sec)
-		}
-	}
 	switch kind {
 	case KindNetwork:
 		return c.parseNetwork(full, ref, sec)
-	case KindGateway:
-		return c.parseGateway(full, sec)
 	case KindService:
 		return c.parseService(full, ref, sec)
 	case KindBox:
 		return c.parseBox(full, ref, sec)
 	}
-	return nil
-}
-
-func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) error {
-	n := &Network{Name: name}
-	for _, a := range f.all("Attach") {
-		kind, target, _ := strings.Cut(a, ":")
-		if !ValidName(target) || (kind != "service" && kind != "gateway") {
-			return bad("Attach", a, "want service:<name> or gateway:<name>")
-		}
-		target = ref(target)
-		if kind == "service" {
-			if slices.Contains(n.Services, target) {
-				return bad("Attach", a, "given twice")
-			}
-			n.Services = append(n.Services, target)
-		} else {
-			if n.Gateway != "" {
-				return fmt.Errorf("a network attaches at most one gateway")
-			}
-			n.Gateway = target
-		}
-	}
-	if err := f.done(); err != nil {
-		return err
-	}
-	c.Networks[name] = n
-	return nil
-}
-
-func (c *Config) parseGateway(name string, f *fields) error {
-	g := &Gateway{Name: name, Kind: f.one("Kind"), Config: f.one("Config"), DNS: f.one("DNS"), Uplink: f.one("Uplink")}
-	if err := f.done(); err != nil {
-		return err
-	}
-	switch g.Kind {
-	case "direct":
-		if g.Config != "" {
-			return fmt.Errorf("[Gateway] Config= only applies to Kind=wireguard")
-		}
-		if g.Uplink != "" && !ifname.MatchString(g.Uplink) {
-			return bad("Uplink", g.Uplink, "want a host interface name")
-		}
-	case "wireguard":
-		if g.Uplink != "" {
-			return fmt.Errorf("[Gateway] Uplink= only applies to Kind=direct; a wireguard gateway leaves by its tunnel")
-		}
-		if !filepath.IsAbs(g.Config) {
-			return bad("Config", g.Config, "Kind=wireguard needs the absolute path of a wg-quick file")
-		}
-	default:
-		return bad("Kind", g.Kind, "want direct or wireguard")
-	}
-	if g.DNS != "" {
-		if _, err := netip.ParseAddr(g.DNS); err != nil {
-			return bad("DNS", g.DNS, err.Error())
-		}
-	}
-	c.Gateways[name] = g
-	return nil
-}
-
-var (
-	ifname     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
-	secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
-)
-
-func (c *Config) parseService(name string, ref func(string) string, f *fields) error {
-	s := &Service{Name: name, Workload: parseWorkload(f), Gateway: f.one("Gateway")}
-	for _, v := range f.all("Secret") {
-		n, p, _ := strings.Cut(v, ":")
-		if !secretName.MatchString(n) || !filepath.IsAbs(p) {
-			f.fail(bad("Secret", v, "want NAME:/absolute/path"))
-		} else if slices.ContainsFunc(s.Secrets, func(x Secret) bool { return x.Name == n }) {
-			f.fail(bad("Secret", v, "name given twice"))
-		} else {
-			s.Secrets = append(s.Secrets, Secret{n, p})
-		}
-	}
-	if f.err == nil && !ValidName(s.Gateway) {
-		f.fail(fmt.Errorf("[Service] needs Gateway=<name>"))
-	}
-	if err := f.done(); err != nil {
-		return err
-	}
-	s.Gateway = ref(s.Gateway)
-	c.Services[name] = s
 	return nil
 }
 
@@ -563,57 +421,6 @@ func parseWorkload(f *fields) Workload {
 		f.fail(bad("Root", w.Root, "want keep or replace"))
 	}
 	return w
-}
-
-// check resolves references in dependency order (Gateway <- Service <- Network <- Box),
-// dropping every object that refers to a missing or dropped one.
-func (c *Config) check() []Problem {
-	var probs []Problem
-	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-		if c.Services[name] != nil {
-			probs = append(probs, Problem{KindBox, name, fmt.Errorf("name already used by %s %s", KindService, name)})
-			delete(c.Boxes, name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
-		if gw := c.Services[name].Gateway; c.Gateways[gw] == nil {
-			probs = append(probs, Problem{KindService, name, fmt.Errorf("gateway %s: not usable", gw)})
-			delete(c.Services, name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		n := c.Networks[name]
-		if n.Gateway != "" && c.Gateways[n.Gateway] == nil {
-			probs = append(probs, Problem{KindNetwork, name, fmt.Errorf("gateway %s: not usable", n.Gateway)})
-			delete(c.Networks, name)
-			continue
-		}
-		for _, s := range n.Services {
-			if c.Services[s] == nil {
-				probs = append(probs, Problem{KindNetwork, name, fmt.Errorf("service %s: not usable", s)})
-				delete(c.Networks, name)
-				break
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-		if net := c.Boxes[name].Network; c.Networks[net] == nil {
-			probs = append(probs, Problem{KindBox, name, fmt.Errorf("network %s: not usable", net)})
-			delete(c.Boxes, name)
-		}
-	}
-	return probs
-}
-
-// AttachedBy lists the networks that attach service s, sorted.
-func (c *Config) AttachedBy(s string) []string {
-	var out []string
-	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		if slices.Contains(c.Networks[name].Services, s) {
-			out = append(out, name)
-		}
-	}
-	return out
 }
 
 func bad(key, value, why string) error { return fmt.Errorf("%s=%s: %s", key, value, why) }

@@ -7,9 +7,8 @@
 State is stored as INI files under `/var/lib/cyac/conf/<tenant>`, one file per object (`<name>.<kind>`):
 
 - **`cybox`**: A VM (`cloud-hypervisor`, default) or container (`runc`, `runsc`) backed by a persistent ext4 ZFS zvol.
-- **`cynetwork`**: An IPv4 `/24` bridge in `10.42.0.0/16` with up to one gateway and any number of services.
-- **`cygateway`**: A network namespace routing out through the host (`direct`) or WireGuard (`wireguard`), running `cydns@<gateway>`.
-- **`cyservice`**: A confined container (`runsc` by default) reachable on attached networks that exits through its own gateway.
+- **`cynetwork`**: An IPv4 `/24` bridge in `10.42.0.0/16`, with routes that send DNS names, or everything else, to services.
+- **`cyservice`**: Where a route leads: systemd units in a network namespace, such as a WireGuard tunnel or a key-injecting proxy. `direct`, the exit through the host, is built in.
 
 `cyac-generator` converts these files into systemd units on boot and on `systemctl daemon-reload`. `cyac daemon` serves the local API and syncs box metadata and credentials. `cyac proxy` terminates TLS and forwards exposed ports over file descriptors passed by the daemon.
 
@@ -18,13 +17,9 @@ State is stored as INI files under `/var/lib/cyac/conf/<tenant>`, one file per o
 Write object files under `/var/lib/cyac/conf/default/`:
 
 ```ini
-# out.cygateway
-[Gateway]
-Kind=direct
-
 # dev.cynetwork
 [Network]
-Attach=gateway:out
+Route=default service:direct
 
 # web.cybox
 [Box]
@@ -58,7 +53,7 @@ Run `cyac help <command>` for full CLI options, or `cyac completion bash|zsh|fis
 
 - [Configuration and Lifecycle](docs/configuration.md) — object kinds, tenants, key reference, systemd units, leases, states, resizing, and removal.
 - [Boxes, Disks, and Runtimes](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, runtimes, `cyac-init`, shell/console, `box.json`, and credentials.
-- [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, direct and WireGuard gateways, `cydns`, `cyservice`, and `cyac-inject`.
+- [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, services, WireGuard, `cyac-inject`, and DNS.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, tokens, browser login, ACME, and local CA.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 
@@ -71,15 +66,15 @@ The pipeline from config file to running box uses one package per stage; the fir
 | `internal/conf` | Parses and validates INI config files. |
 | `internal/units`, `cmd/cyac-generator` | Generates systemd units from config files. |
 | `internal/render` | Renders `ip`, `nft`, `sysctl`, and `wg` plans. |
-| `internal/run` | Runs plans, manages disks, and supervises workloads. |
+| `internal/run` | Runs plans, manages disks, and supervises boxes. |
 | `internal/driver`, `internal/runtime/*` | Runtime interface (`cloudhypervisor`, `runc`/`runsc`). |
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and address leases. |
-| `internal/dns` | Per-gateway `cyac dns` resolver (`cydns@`). |
+| `internal/dns`, `internal/mapping` | Per-tenant `cyac dns` resolver (`cydns@`) and its helper (`cymap@`). |
 | `internal/proxy`, `internal/token`, `internal/localca` | HTTPS reverse proxy, SQLite token store, and local CA. |
 | `internal/server`, `internal/api`, `internal/client`, `internal/credential` | Daemon Unix socket API, client, and credentials. |
 | `internal/agent`, `cmd/cyac-init` | Static VM PID 1, initramfs builder, and vsock exec/proxy agent. |
-| `cmd/cyac`, `cmd/cyac-inject` | Main CLI/daemon/proxy binary and header-injecting proxy service. |
-| `flake.nix`, `nix/` | Nix packages (`cyac`, `cyac-inject-image`, `guest-kernel`) and NixOS module. |
+| `cmd/cyac`, `cmd/cyac-inject`, `cmd/cyac-wg` | Main CLI/daemon/proxy binary, and what a service's units can run: a header-injecting proxy and WireGuard setup. |
+| `flake.nix`, `nix/` | Nix packages (`cyac`, `guest-kernel`) and NixOS module. |
 
 ## Versions
 
