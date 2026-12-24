@@ -37,6 +37,8 @@ A name route is not enforced on a network that also has a `default`: a client th
 
 A `cyservice` is a network namespace (`cysvc-<name>`) for systemd units that you write. `cyac` adds a drop-in to each `Unit=` that puts it in that namespace, with the router as its only way out and the router's resolver in `/etc/resolv.conf`. Everything else about the process is up to the unit: its sandbox, its secrets (`LoadCredential=`), its restarts.
 
+In the examples below, `cyac`'s binaries are in `/usr/bin`. On NixOS, use `${config.services.cyac.package}/bin`.
+
 Don't enable these units. The routes that lead to a service start it, and without its `cyservice` file a unit runs in the host's namespace.
 
 There are two kinds:

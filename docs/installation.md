@@ -4,6 +4,7 @@
 
 - Linux with systemd, root privileges, and a ZFS pool (`$CYAC_ZFS`, for example `rpool/cyac`).
 - Tools on `PATH`: `ip` (`iproute2`), `nft`, `mount`, `zfs`, `mkfs.ext4`, `e2fsck`, `resize2fs`, GNU `tar`, `sysctl` (`procps`), and `wg` (for `cyac-wg`).
+- CA certificates (for example `/etc/ssl/certs/ca-certificates.crt`), for pulling images and for `cyac-inject` with an `https` upstream.
 - Runtime dependencies:
   - **Cloud Hypervisor**: `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, and `cyac-init`.
   - **runc**: `runc` on a cgroup v2 host.
