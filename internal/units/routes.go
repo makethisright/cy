@@ -132,6 +132,6 @@ func dropin(c *conf.Config, s *conf.Service, p Paths) string {
 	u.set("NetworkNamespacePath", render.NetnsPath(render.ServiceNetns(s.Name)))
 	u.set("BindReadOnlyPaths", dns.ResolvConf(dns.Dir, s.Name)+":/etc/resolv.conf")
 	// glibc would ask these over their sockets, past the service's routes.
-	u.set("InaccessiblePaths", strings.Join([]string{"-/run/nscd", "-/run/systemd/resolve/io.systemd.Resolve"}, " "))
+	u.set("InaccessiblePaths", "-/run/nscd -/run/systemd/resolve/io.systemd.Resolve")
 	return u.b.String()
 }

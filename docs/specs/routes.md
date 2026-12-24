@@ -209,7 +209,7 @@ Each pair of a name and a service in a tenant has a virtual IP from **198.18.0.0
 
 The service's namespace must accept only its own virtual IPs. With the whole range as local, the service couldn't connect to names that its own routes resolve to a virtual IP. A new route to a running service adds a `/32` and doesn't restart it. A router restart also removes the addresses of routes that are gone.
 
-A mapping contains one real address, the first in the resolver's answer. The next lookup replaces it. A mapping doesn't expire, because the exit it uses never changes. A virtual IP with no mapping is unreachable, and the router resets TCP connections to it. After a router restart, a client that reuses an open connection then connects again, instead of waiting for a timeout.
+A mapping contains one real address, the first in the resolver's answer. The next lookup replaces it. A mapping doesn't expire, because the exit it uses never changes. A virtual IP that leads to an exit but has no mapping is unreachable, and the router resets TCP connections to it. After a router restart, a client that reuses an open connection then connects again, instead of waiting for a timeout.
 
 Returning a virtual IP lets two names on one CDN address use different routes. It also ensures a box with a stale DNS cache hits a dropped address instead of its `default` route.
 

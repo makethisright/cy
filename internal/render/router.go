@@ -301,6 +301,7 @@ func ServiceNetwork(c *conf.Config, s *conf.Service) Plan {
 	}
 	p.ip(ns, "link", "set", "lo", "up")
 	serviceLink(&p, c, s)
+	p.down("ip", "-n", ns, "link", "del", routerIf) // see Router
 	p.down("ip", "netns", "del", ns)
 	return p
 }
