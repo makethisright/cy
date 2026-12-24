@@ -12,7 +12,7 @@ import (
 	"github.com/makethisright/cy/internal/conf"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/units.golden")
+var update = flag.Bool("update", false, "rewrite testdata/*.golden")
 
 // TestGenerate renders testdata/conf and compares every file and symlink
 // with testdata/units.golden, which is meant to be read in review.
@@ -21,6 +21,20 @@ func TestGenerate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkGolden(t, "units.golden", c, probs)
+}
+
+// TestGenerateRoutes does the same for the format in docs/specs/routes.md.
+func TestGenerateRoutes(t *testing.T) {
+	c, probs, err := conf.LoadRoutes("testdata/routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "routes.golden", c, probs)
+}
+
+func checkGolden(t *testing.T, file string, c *conf.Config, probs []conf.Problem) {
+	t.Helper()
 	o := Generate(c, probs, Paths{Cyac: "/bin/cyac", Generator: "/bin/cyac-generator", ConfDir: "/var/lib/cyac/conf"})
 
 	var b strings.Builder
@@ -30,7 +44,7 @@ func TestGenerate(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(o.Symlinks)) {
 		b.WriteString("==> " + name + " -> " + o.Symlinks[name] + "\n")
 	}
-	golden := filepath.Join("testdata", "units.golden")
+	golden := filepath.Join("testdata", file)
 	if *update {
 		if err := os.WriteFile(golden, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)

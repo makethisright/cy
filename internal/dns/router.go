@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/netip"
+	"path/filepath"
 	"slices"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -68,6 +69,16 @@ func RouterZone(c *conf.Config, tenant string) Zone {
 		}
 	}
 	return z
+}
+
+// ResolvConf is the resolv.conf in dir for service s's units.
+func ResolvConf(dir, s string) string { return filepath.Join(dir, s+".resolv.conf") }
+
+// WriteResolvConf puts service s's resolv.conf in dir. Its nameserver is
+// the router's end of s's link.
+func WriteResolvConf(dir string, s *conf.Service) error {
+	router, _ := s.Link()
+	return publish(ResolvConf(dir, s.Name), []byte("nameserver "+router.Addr().String()+"\n"))
 }
 
 // Maps reports whether vip is the virtual IP of a name routed to an exit.

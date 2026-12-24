@@ -9,11 +9,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"os/user"
@@ -23,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -37,6 +40,7 @@ import (
 	"github.com/makethisright/cy/internal/dns"
 	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/localca"
+	"github.com/makethisright/cy/internal/mapping"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/runtime/cloudhypervisor"
@@ -140,11 +144,17 @@ the daemon.`,
 		ValidArgs: []string{"start", "stop"},
 		RunE:      func(_ *cobra.Command, args []string) error { return runUnit(args) },
 	}, {
-		Use:     "dns <gateway>",
+		Use:     "dns <gateway or tenant>",
 		GroupID: "host",
-		Short:   "Serve the gateway's resolver; run by cydns@<gateway>.service",
+		Short:   "Serve a gateway's or tenant's resolver; run by cydns@.service",
 		Args:    cobra.ExactArgs(1),
 		RunE:    func(_ *cobra.Command, args []string) error { return serveDNS(args) },
+	}, {
+		Use:     "map <tenant> <socket>",
+		GroupID: "host",
+		Short:   "Set where virtual IPs lead, for the tenant's resolver; run by cymap@.service",
+		Args:    cobra.ExactArgs(2),
+		RunE:    func(_ *cobra.Command, args []string) error { return serveMap(args[0], args[1]) },
 	}, {
 		// The daemon runs this on a pty to exec into a VM.
 		Use:                "agent-exec <vsock socket> <cmd>...",
@@ -194,11 +204,15 @@ func runUnit(args []string) error {
 	return r.StopUnit(args[1], args[2])
 }
 
-// serveDNS is cydns@<gateway>.service: the gateway's resolver, on port 53
-// of whatever netns the unit put it in (the gateway's).
+// serveDNS is cydns@<name>.service: the resolver of a gateway or a
+// tenant's router, on port 53 of whatever netns the unit put it in.
 func serveDNS(args []string) error {
 	if !conf.ValidFullName(args[0]) {
-		return errors.New("usage: cyac dns <gateway>")
+		return errors.New("usage: cyac dns <gateway or tenant>")
+	}
+	helper, err := mappingHelper()
+	if err != nil {
+		return err
 	}
 	pc, err := net.ListenPacket("udp", ":53")
 	if err != nil {
@@ -211,8 +225,83 @@ func serveDNS(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	s := &dns.Server{File: dns.Path(dns.Dir, args[0]), Forward: dns.Upstream}
+	var lost atomic.Bool
+	if helper != nil {
+		s.Map = func(vip, addr netip.Addr) error {
+			err := helper.Map(vip, addr)
+			if errors.Is(err, mapping.ErrLost) {
+				lost.Store(true)
+				stop()
+			}
+			return err
+		}
+	}
+	if err := ready(); err != nil {
+		return err
+	}
 	s.Serve(ctx, pc, l)
+	if lost.Load() {
+		return mapping.ErrLost // systemd restarts it with a new connection
+	}
 	return nil
+}
+
+// mappingFD is the name of the connection to cymap@ that cydns@ gets from
+// its OpenFile=.
+const mappingFD = "mapping"
+
+// mappingHelper is the connection to the tenant's mapping helper that
+// systemd passed (see sd_listen_fds(3)), or nil if it passed none.
+func mappingHelper() (*mapping.Client, error) {
+	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
+		return nil, nil
+	}
+	i := slices.Index(strings.Split(os.Getenv("LISTEN_FDNAMES"), ":"), mappingFD)
+	if i < 0 {
+		return nil, nil
+	}
+	f := os.NewFile(uintptr(3+i), mappingFD)
+	defer f.Close()
+	c, err := net.FileConn(f)
+	if err != nil {
+		return nil, fmt.Errorf("mapping helper: %w", err)
+	}
+	return mapping.NewClient(c), nil
+}
+
+// serveMap is cymap@<tenant>.service: it sets where the virtual IPs of
+// tenant's router lead, in the netns the unit put it in (the router's).
+func serveMap(tenant, socket string) error {
+	if !conf.ValidName(tenant) {
+		return errors.New("usage: cyac map <tenant> <socket>")
+	}
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	context.AfterFunc(ctx, func() { l.Close() })
+	if err := ready(); err != nil {
+		return err
+	}
+	h := &mapping.Helper{File: dns.Path(dns.Dir, tenant), Exec: run.Command(io.Discard)}
+	return h.Serve(l)
+}
+
+// ready tells systemd that a Type=notify unit is up (see sd_notify(3)).
+func ready() error {
+	path := os.Getenv("NOTIFY_SOCKET")
+	if path == "" {
+		return nil
+	}
+	c, err := net.Dial("unixgram", path)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = c.Write([]byte("READY=1"))
+	return err
 }
 
 // runtimes are the runtimes a workload can use, by name (see run.Runner).

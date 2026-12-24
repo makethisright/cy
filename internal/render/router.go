@@ -11,7 +11,7 @@ import (
 	"github.com/makethisright/cy/internal/conf"
 )
 
-// The plans for docs/specs/routes.md. Nothing in cyac runs them yet.
+// The plans for docs/specs/routes.md.
 
 // RouterNetns is tenant's router.
 func RouterNetns(tenant string) string { return "cyrt-" + tenant }
@@ -152,10 +152,12 @@ func (p *Plan) forwarding(ns string) {
 // routerTable is the router's firewall. classify picks the exit of a new
 // connection from its client's routes and keeps it in the connection's
 // mark, for packets in the original direction only: on replies, the mark
-// would send them back out of the exit.
+// would send them back out of the exit. unmapped resets connections to
+// virtual IPs that translate had no address for: after a router restart, a
+// client that keeps one open would otherwise wait for it to time out.
 func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Service) string {
 	const port53 = "meta l4proto { tcp, udp } th dport 53 accept"
-	var clients, chains, forward, output, uplinks strings.Builder
+	var clients, chains, unmapped, forward, output, uplinks strings.Builder
 	var clientIfs []string
 
 	client := func(ifname string, from netip.Prefix, resolver netip.Addr, routes []conf.Route) {
@@ -186,7 +188,13 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 	}
 
 	for _, s := range services {
-		if vips := c.VIPsOf(s.Name); !s.IsExit() && len(vips) > 0 {
+		vips := c.VIPsOf(s.Name)
+		if len(vips) == 0 {
+			continue
+		}
+		if s.IsExit() {
+			fmt.Fprintf(&unmapped, "\t\tip daddr %s meta l4proto tcp reject with tcp reset\n", addrSet(vips))
+		} else {
 			fmt.Fprintf(&forward, "\t\toifname %q ip daddr %s accept\n", linkOf(s).ifname, addrSet(vips))
 		}
 	}
@@ -224,6 +232,9 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		type nat hook prerouting priority dstnat;
 		dnat ip to ip daddr map @%[2]s
 	}
+	chain unmapped {
+		type filter hook prerouting priority 0; policy accept;
+%[9]s	}
 	chain input {
 		type filter hook input priority 0; policy drop;
 		iifname "lo" accept
@@ -242,7 +253,7 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		type nat hook postrouting priority srcnat;
 %s	}
 }
-`, MappingTable, MappingMap, chains.String(), clients.String(), input, forward.String(), output.String(), uplinks.String())
+`, MappingTable, MappingMap, chains.String(), clients.String(), input, forward.String(), output.String(), uplinks.String(), unmapped.String())
 }
 
 // shorten cuts a name to what fits in an nftables comment.

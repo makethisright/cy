@@ -45,6 +45,14 @@ const (
 	KindBox     = "cybox"
 )
 
+// What carries a tenant's routes. These have units but no files: cyac
+// derives them from the tenant's networks and services.
+const (
+	KindRouter = "cyrouter" // by tenant: its router
+	KindNetns  = "cyns"     // by service: the netns its units run in
+	KindAttach = "cyattach" // by service: the routes that lead to it while its units run
+)
+
 // Address plan, all inside 10.42.0.0/16:
 //
 //	10.42.<network Index>.0/24   one per network, Index 0 to 253
@@ -81,6 +89,9 @@ type Network struct {
 func (n *Network) Prefix() netip.Prefix {
 	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 42, byte(n.Index), 0}), 24)
 }
+
+// Sealed reports whether the network's members only reach each other.
+func (n *Network) Sealed() bool { return n.Gateway == "" && len(n.Routes) == 0 }
 
 // Router is the gateway's leg (.1), where its resolver answers.
 func (n *Network) Router() netip.Addr { return n.Addr(1) }

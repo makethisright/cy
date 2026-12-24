@@ -1,0 +1,5 @@
+[Service]
+Unit=wg-setup@mullvad.service
+Unit=wg-keepalive.service
+Exit=wg0
+Route=default service:direct

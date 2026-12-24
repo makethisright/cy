@@ -134,16 +134,25 @@ func ZoneFor(c *conf.Config, g *conf.Gateway) Zone {
 	return z
 }
 
-// Path is gateway gw's zone file in dir.
-func Path(dir, gw string) string { return filepath.Join(dir, gw+".json") }
+// Path is the zone file in dir of a gateway, or of a tenant's router.
+func Path(dir, name string) string { return filepath.Join(dir, name+".json") }
 
-// Write puts every gateway's zone file in dir.
+// Write puts every gateway's or router's zone file in dir.
 func Write(c *conf.Config, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
-		data, err := json.Marshal(ZoneFor(c, c.Gateways[name]))
+	zones := map[string]Zone{}
+	for name, g := range c.Gateways {
+		zones[name] = ZoneFor(c, g)
+	}
+	if c.Routed() {
+		for _, tenant := range c.RouterTenants() {
+			zones[tenant] = RouterZone(c, tenant)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(zones)) {
+		data, err := json.Marshal(zones[name])
 		if err != nil {
 			return err
 		}

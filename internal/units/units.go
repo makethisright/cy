@@ -45,10 +45,14 @@ func Generate(c *conf.Config, probs []conf.Problem, p Paths) Output {
 		out.Files[Name("cydns", name)] = dnsService(g, p)
 	}
 	for name, n := range c.Networks {
-		out.Files[Name(conf.KindNetwork, name)] = network(n, p)
+		out.Files[Name(conf.KindNetwork, name)] = network(c, n, p)
 	}
-	for name, s := range c.Services {
-		out.Files[Name(conf.KindService, name)] = service(c, s, p)
+	if c.Routed() {
+		addRoutes(out.Files, c, p)
+	} else {
+		for name, s := range c.Services {
+			out.Files[Name(conf.KindService, name)] = service(c, s, p)
+		}
 	}
 	for name, b := range c.Boxes {
 		u := Name(conf.KindBox, name)
@@ -117,10 +121,15 @@ func gateway(g *conf.Gateway, p Paths) string {
 	return u.b.String()
 }
 
-func network(n *conf.Network, p Paths) string {
+func network(c *conf.Config, n *conf.Network, p Paths) string {
 	u := header(conf.KindNetwork, n.Name, p, "cyac network "+n.Name)
 	if n.Gateway != "" {
 		u.after("Wants", Name(conf.KindGateway, n.Gateway))
+	}
+	if len(n.Routes) > 0 {
+		u.after("Wants", Name(conf.KindRouter, conf.TenantOf(n.Name)))
+		// Boxes don't wait for these: until then, their traffic is dropped.
+		u.set("Wants", strings.Join(names(conf.KindAttach, c.Attached(n.Routes)), " "))
 	}
 	return oneshot(u, p, conf.KindNetwork, n.Name)
 }
@@ -140,14 +149,18 @@ NetworkNamespacePath=%[5]s
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+%[6]s`, conf.Path(p.ConfDir, conf.KindGateway, g.Name), g.Name, Name(conf.KindGateway, g.Name), p.Cyac, render.NetnsPath(render.GatewayNetns(g.Name)), sandbox)
+}
+
+// sandbox is for the processes cyac runs in a gateway's or router's netns.
+const sandbox = `NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
@@ -155,8 +168,7 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-`, conf.Path(p.ConfDir, conf.KindGateway, g.Name), g.Name, Name(conf.KindGateway, g.Name), p.Cyac, render.NetnsPath(render.GatewayNetns(g.Name)))
-}
+`
 
 func workload(u *unit, p Paths, kind, name string, creds []conf.Secret) string {
 	u.section("Service")
@@ -202,7 +214,11 @@ func broken(pr conf.Problem, p Paths) string {
 // Write puts o into dir, which systemd hands the generator empty.
 func Write(dir string, o Output) error {
 	for name, content := range o.Files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // a drop-in's
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			return err
 		}
 	}
