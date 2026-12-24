@@ -29,8 +29,8 @@ const (
 )
 
 // vmRuntime is what a box runs under unless its file (Runtime=) or
-// CYAC_RUNTIME names another. runc and runsc are for trusted workloads, so
-// a box only gets one by asking: a host that loses KVM must not quietly
+// CYAC_RUNTIME names another. runc is for trusted workloads, so a box
+// only gets it by asking: a host that loses KVM must not quietly
 // move a box out of its VM, or mount on the host a disk the guest wrote.
 const vmRuntime = "cloud-hypervisor"
 

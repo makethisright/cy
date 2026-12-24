@@ -23,7 +23,7 @@ for where the future of my career lies.
 I make `cy` for myself, and I break formats, APIs and conventions whenever it is convenient
 for me. Please do not expect stable footing, at least not yet.
 
-* cloud-hypervisor, runsc (aka gVisor) and runc (the bones of docker) support
+* cloud-hypervisor and runc (the bones of docker) support
 * boots most standard containers, but also can boot `systemd` as PID 1, making it more of a
   classic VM
 * all data is on a real block device (ZFS zvol) using ext4, not overlayfs/virtiofs.

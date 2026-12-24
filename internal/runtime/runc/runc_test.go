@@ -4,31 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/driver"
 )
-
-func TestGVisorCommands(t *testing.T) {
-	m := &driver.Machine{Name: "svc"}
-	for _, tc := range []struct {
-		rt   Runtime
-		want string
-	}{
-		{Runtime{}, "runc exec -t svc.cyac sh"},
-		{Runtime{GVisor: true}, "runsc --overlay2=none exec svc.cyac sh"},
-	} {
-		cmd, err := tc.rt.Command(m, []string{"sh"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.Join(cmd.Args, " "); got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.rt.Name(), got, tc.want)
-		}
-	}
-}
 
 func TestVolumeMounts(t *testing.T) {
 	m := &driver.Machine{Name: "x", RunDir: "/run/x", CPUs: 1, MemMiB: 64,
@@ -54,14 +34,5 @@ func TestCheckVolumes(t *testing.T) {
 	}
 	if err := checkVolumes(data, []string{"/home", "/srv"}); err == nil {
 		t.Error("took a symlink on the data disk")
-	}
-}
-
-// runsc takes any unique prefix of an ID, so no ID may be a prefix of
-// another's.
-func TestContainerIDNotPrefix(t *testing.T) {
-	x, xy := containerID(&driver.Machine{Name: "x"}), containerID(&driver.Machine{Name: "x-y"})
-	if strings.HasPrefix(xy, x) {
-		t.Errorf("%q is a prefix of %q", x, xy)
 	}
 }

@@ -8,7 +8,6 @@
 - Runtime dependencies:
   - **Cloud Hypervisor**: `/dev/kvm`, `cloud-hypervisor`, `/var/lib/cyac/vmlinux`, and `cyac-init`.
   - **runc**: `runc` on a cgroup v2 host.
-  - **runsc**: `runsc`.
 - `cyac` loads `cyac-init` from `$CYAC_INIT`, or from the directory containing `cyac`. `cyac-generator` loads `cyac` from its own directory.
 - If another host firewall drops forwarded traffic, allow forwarding for the `direct` services' host interfaces (`cygw*`).
 

@@ -6,7 +6,7 @@
 
 State is stored as INI files under `/var/lib/cyac/conf/<tenant>`, one file per object (`<name>.<kind>`):
 
-- **`cybox`**: A VM (`cloud-hypervisor`, default) or container (`runc`, `runsc`) backed by a persistent ext4 ZFS zvol.
+- **`cybox`**: A VM (`cloud-hypervisor`, default) or container (`runc`) backed by a persistent ext4 ZFS zvol.
 - **`cynetwork`**: An IPv4 `/24` bridge in `10.42.0.0/16`, with routes that send DNS names, or everything else, to services.
 - **`cyservice`**: Where a route leads: systemd units in a network namespace, such as a WireGuard tunnel or a key-injecting proxy. `direct`, the exit through the host, is built in.
 
@@ -67,7 +67,7 @@ The pipeline from config file to running box uses one package per stage; the fir
 | `internal/units`, `cmd/cyac-generator` | Generates systemd units from config files. |
 | `internal/render` | Renders `ip`, `nft`, `sysctl`, and `wg` plans. |
 | `internal/run` | Runs plans, manages disks, and supervises boxes. |
-| `internal/driver`, `internal/runtime/*` | Runtime interface (`cloudhypervisor`, `runc`/`runsc`). |
+| `internal/driver`, `internal/runtime/*` | Runtime interface (`cloudhypervisor`, `runc`). |
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and address leases. |
 | `internal/dns`, `internal/mapping`, `internal/egress` | Per-tenant `cyac dns` resolver (`cydns@`) and its helpers (`cymap@`, `cyegress@`). |
 | `internal/proxy`, `internal/token`, `internal/localca` | HTTPS reverse proxy, SQLite token store, and local CA. |

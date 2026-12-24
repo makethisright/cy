@@ -75,8 +75,8 @@ write them by hand for now, then systemctl daemon-reload.
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
 The daemon keeps state in /var/lib/cyac, and box disks as zvols
 under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).
-CYAC_RUNTIME=cloud-hypervisor, runc or runsc is the runtime for boxes
-whose file sets no Runtime=.`,
+CYAC_RUNTIME=cloud-hypervisor or runc is the runtime for boxes whose
+file sets no Runtime=.`,
 		SilenceErrors: true,
 		// Arguments and flags are checked before this runs: past it, an
 		// error is the command's own, not a reason to print its usage.
@@ -344,9 +344,6 @@ func runtimes(dir string) ([]driver.Runtime, error) {
 	return []driver.Runtime{
 		cloudhypervisor.Runtime{Kernel: filepath.Join(dir, "vmlinux"), Init: init},
 		runc.Runtime{Init: init},
-		// A box only gets it with Runtime=runsc: systemd doesn't run
-		// under gVisor.
-		runc.Runtime{Init: init, GVisor: true},
 	}, nil
 }
 

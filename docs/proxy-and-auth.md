@@ -22,7 +22,6 @@ The API socket is created with mode **0600** (root only). Passing `--group <g>` 
 - **Proxy flags**: `--domain` (required), `--acme-email`, `--local-ca`, `--ca-cert`, `--ca-key`, `--broker` (default `/run/cyac/proxy.sock`), `--state` (default `$STATE_DIRECTORY` or `/var/lib/cyac-proxy`).
 - It polls the daemon over `--broker` every **5 seconds** (dropping cached state after **15 seconds** of failure) to fetch exposed hosts and SHA-256 hashes of active tokens.
 - For each new backend connection (pooled up to **16** idle connections per host, **90s** idle timeout), the daemon opens the target socket inside the box (vsock in VMs or box netns under `runc`) and passes the file descriptor over `SCM_RIGHTS`.
-- Boxes under `runsc` cannot be exposed because gVisor terminates `eth0` in user space.
 - Routes are stored in `/var/lib/cyac/routes` (root-readable only).
 
 ### Exposing Ports

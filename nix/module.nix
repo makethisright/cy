@@ -136,7 +136,6 @@ in
         lib.types.enum [
           "cloud-hypervisor"
           "runc"
-          "runsc"
         ]
       );
       default = null;

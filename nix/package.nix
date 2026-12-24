@@ -10,7 +10,6 @@
   e2fsprogs,
   gnutar,
   runc,
-  gvisor,
   cloud-hypervisor,
   procps,
   wireguard-tools,
@@ -30,7 +29,6 @@ let
     e2fsprogs
     gnutar
     runc
-    (import ./gvisor.nix { inherit lib gvisor; }) # runsc
     cloud-hypervisor
     procps # sysctl, for `cyac run`
     wireguard-tools # wg, for cyac-wg
