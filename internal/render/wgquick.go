@@ -21,6 +21,23 @@ type Tunnel struct {
 	DNS     []string       // wg-quick's, for resolvconf; run checks it against the .cygateway
 }
 
+// Interface is the plan for the tunnel as ifname in the current netns,
+// without any routes.
+func (t *Tunnel) Interface(ifname string) Plan {
+	var p Plan
+	p.ip("", "link", "add", ifname, "type", "wireguard")
+	p.Up = append(p.Up, Step{Args: []string{"wg", "setconf", ifname, "/dev/stdin"}, Stdin: t.SetConf})
+	if t.MTU != 0 {
+		p.ip("", "link", "set", ifname, "mtu", strconv.Itoa(t.MTU))
+	}
+	for _, a := range t.Address {
+		p.ip("", "addr", "add", a.String(), "dev", ifname)
+	}
+	p.ip("", "link", "set", ifname, "up")
+	p.down("ip", "link", "del", ifname)
+	return p
+}
+
 // ParseWGQuick reads a wg-quick(8) file. Address=, DNS= and MTU= are
 // wg-quick's, so they come out of SetConf, as wg-quick strip does. The
 // hooks (PreUp= and the like), Table= and SaveConfig= are refused: hooks

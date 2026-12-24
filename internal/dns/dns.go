@@ -52,16 +52,36 @@ const (
 
 // Zone is what one gateway's resolver knows.
 type Zone struct {
-	Upstreams []string `json:"upstreams"`
-	Clients   []Client `json:"clients"`
+	Upstreams []string        `json:"upstreams"` // a gateway's; a router has Exits
+	Clients   []Client        `json:"clients"`
+	Exits     map[string]Exit `json:"exits,omitempty"`
+}
+
+// Exit is a way out for queries: the resolvers to ask, in order, and the
+// address to ask them from, which picks the route. An invalid Source
+// leaves that to the kernel.
+type Exit struct {
+	Upstreams []string   `json:"upstreams"`
+	Source    netip.Addr `json:"source"`
 }
 
 // Client is who may ask, by source address (which the bridge pins), and
-// the names they see, fully qualified and lower case. Anyone else is
-// refused.
+// what they see. Anyone else is refused. Names are fully qualified and
+// lower case.
 type Client struct {
-	From  netip.Prefix          `json:"from"`
-	Names map[string]netip.Addr `json:"names"`
+	From   netip.Prefix          `json:"from"`
+	Names  map[string]netip.Addr `json:"names"`
+	Mapped map[string]Mapped     `json:"mapped,omitempty"`
+	// Default is the exit for every other name. Without one, a router
+	// refuses them.
+	Default string `json:"default,omitempty"`
+}
+
+// Mapped is a name routed to an exit. Its answer is always VIP, which the
+// router translates to the name's real address, as seen through Exit.
+type Mapped struct {
+	VIP  netip.Addr `json:"vip"`
+	Exit string     `json:"exit"`
 }
 
 // ZoneFor builds g's zone from the conf: every network behind g sees its
@@ -153,15 +173,21 @@ func publish(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-// Forward sends a raw query to the first of upstreams that answers and
-// returns the raw reply.
-type Forward func(ctx context.Context, upstreams []string, query []byte) ([]byte, error)
+// Forward sends a raw query to the first of exit's upstreams that answers
+// and returns the raw reply.
+type Forward func(ctx context.Context, exit Exit, query []byte) ([]byte, error)
 
-// Server answers for one gateway. It rereads the zone file at most once
-// a second.
+// Server answers for one gateway or router. It rereads the zone file at
+// most once a second.
 type Server struct {
 	File    string
 	Forward Forward
+	// Map makes a virtual IP lead to a real address (see package
+	// mapping). Only a router's zone needs it.
+	Map func(vip, addr netip.Addr) error
+
+	mapping sync.Mutex // held during Map, so the last answer wins
+	mapped  map[netip.Addr]netip.Addr
 
 	mu     sync.Mutex
 	loaded time.Time
@@ -228,43 +254,64 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 	client := &z.Clients[i]
 
 	name := strings.ToLower(q.Name.String())
-	if name == zone || strings.HasSuffix(name, "."+zone) {
-		addr, ok := client.Names[name]
-		switch {
-		case !ok:
-			return reply(h, &q, dnsmessage.RCodeNameError, nil)
-		case q.Type == dnsmessage.TypeA && q.Class == dnsmessage.ClassINET:
+	if addr, ok := client.Names[name]; ok {
+		if q.Type == dnsmessage.TypeA && q.Class == dnsmessage.ClassINET {
 			return reply(h, &q, dnsmessage.RCodeSuccess, &addr)
-		default: // the name exists, with no records of that type
+		}
+		return reply(h, &q, dnsmessage.RCodeSuccess, nil) // the name exists, with no records of that type
+	}
+	exit := client.Default
+	if m, ok := client.Mapped[name]; ok {
+		if q.Class != dnsmessage.ClassINET {
+			return reply(h, &q, dnsmessage.RCodeRefused, nil)
+		}
+		switch q.Type {
+		case dnsmessage.TypeA:
+			return s.answerMapped(ctx, z, m, h, &q)
+		case dnsmessage.TypeAAAA, typeSVCB, typeHTTPS, dnsmessage.TypeALL:
+			// These could contain real addresses.
 			return reply(h, &q, dnsmessage.RCodeSuccess, nil)
 		}
+		exit = m.Exit
+	} else if name == zone || strings.HasSuffix(name, "."+zone) {
+		return reply(h, &q, dnsmessage.RCodeNameError, nil)
 	}
-	if s.Forward == nil || len(z.Upstreams) == 0 {
-		return reply(h, &q, dnsmessage.RCodeRefused, nil)
+	return s.forward(ctx, z, exit, h, &q, query)
+}
+
+// forward returns the answer to query, which has header h and question q,
+// from exit's upstreams, or without an exit the zone's, or from the cache.
+func (s *Server) forward(ctx context.Context, z Zone, exit string, h dnsmessage.Header, q *dnsmessage.Question, query []byte) []byte {
+	e := z.Exits[exit]
+	if exit == "" {
+		e = Exit{Upstreams: z.Upstreams}
+	}
+	if s.Forward == nil || len(e.Upstreams) == 0 {
+		return reply(h, q, dnsmessage.RCodeRefused, nil)
 	}
 	// Bypass the shared cache for RD=0 and CD=1 queries so referrals or
 	// unvalidated answers cannot poison normal RD=1, CD=0 clients.
 	cacheable := h.RecursionDesired && !h.CheckingDisabled
 	if !cacheable {
-		ans, err := s.Forward(ctx, z.Upstreams, query)
+		ans, err := s.Forward(ctx, e, query)
 		if err != nil {
-			s.logf("%s %s via %v: %v", q.Name, q.Type, z.Upstreams, err)
-			return reply(h, &q, dnsmessage.RCodeServerFailure, nil)
+			s.logf("%s %s via %s %v: %v", q.Name, q.Type, exit, e.Upstreams, err)
+			return reply(h, q, dnsmessage.RCodeServerFailure, nil)
 		}
 		return ans
 	}
-	key := name + " " + q.Type.String() + " " + q.Class.String()
+	key := exit + " " + strings.ToLower(q.Name.String()) + " " + q.Type.String() + " " + q.Class.String()
 	cached, fresh := s.cache.get(key, h.ID)
 	if fresh {
 		return cached
 	}
-	ans, err := s.Forward(ctx, z.Upstreams, query)
+	ans, err := s.Forward(ctx, e, query)
 	if err != nil {
-		s.logf("%s %s via %v: %v (stale answer: %v)", q.Name, q.Type, z.Upstreams, err, cached != nil)
+		s.logf("%s %s via %s %v: %v (stale answer: %v)", q.Name, q.Type, exit, e.Upstreams, err, cached != nil)
 		if cached != nil {
 			return cached
 		}
-		return reply(h, &q, dnsmessage.RCodeServerFailure, nil)
+		return reply(h, q, dnsmessage.RCodeServerFailure, nil)
 	}
 	s.cache.put(key, ans)
 	return ans
