@@ -95,12 +95,16 @@ Every box is a Cloud Hypervisor VM. This needs `/dev/kvm`, `cloud-hypervisor`, `
 Boxes can no longer run in containers. They start as VMs from the same disks:
 
 1. Check that the host has `/dev/kvm`. Without it, no box starts after the upgrade.
-2. Run `systemctl stop cyac.target`.
-3. Remove `Runtime=` from the box files, **before** you upgrade. The new version rejects a file that has it, and a box whose file is rejected can lose its address to another box.
+2. Run `systemctl stop 'cybox@*' cyac.target`. Stopping only the target doesn't wait for the boxes to stop.
+3. Remove `Runtime=` from the box files, **before** you upgrade. The new version rejects a file that has it, and a box whose file is rejected can lose its address.
 4. On NixOS, remove `services.cyac.defaultRuntime`, and set `buildGuestKernel = true` or `guestKernel`. Elsewhere, install a [guest kernel](installation.md#guest-kernel-requirements) as `/var/lib/cyac/vmlinux`. `CYAC_RUNTIME` has no effect any more.
-5. Upgrade, then run `systemctl daemon-reload` and `systemctl start cyac.target`.
+5. Upgrade, then run `systemctl daemon-reload`, restart `cyac daemon` (NixOS does this for you), and run `systemctl start cyac.target`. Start boxes without `Autostart=yes` with `cyac start`.
 
-If a container box still ran during the upgrade, its disk is mounted under `/var/lib/cyac/run/<name>`, and the box does not start as a VM. Do not delete that directory: this deletes the files on the disk. Run `systemctl stop cybox@<name>`, which stops the container if its supervisor still runs. Otherwise, run `runc delete --force <name>.cyac` with your own `runc`. Then unmount `rootfs` and `data` in that directory, if they are still mounted.
+If a container box still ran during the upgrade, its disk is mounted under `/var/lib/cyac/run/<name>`, and the box does not start as a VM. Do not delete that directory: this deletes the files on the disk. Instead:
+
+1. Run `systemctl stop cybox@<name>`, which stops the container if its supervisor still runs.
+2. Run `runc list`, or `runsc list` if the box used `runsc`. You may have to install it again. If the list has `<name>.cyac`, remove it with `delete --force <name>.cyac` of the **same** program. `runc` reports success for a `runsc` container but leaves it running.
+3. Only when the container is gone, unmount `rootfs` and `data` in that directory, if they are still mounted. A container that still runs keeps writing to the disk after you unmount it on the host, and a VM on the same disk then corrupts it.
 
 ## cyac-init, Shell, Console, and Power Management
 
