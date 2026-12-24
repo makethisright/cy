@@ -1,0 +1,4 @@
+[Service]
+Unit=mullvad@acme.service
+Exit=wg0
+Route=default service:direct

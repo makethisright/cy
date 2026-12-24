@@ -102,9 +102,14 @@ func TestPlans(t *testing.T) {
 		}
 	})
 
-	golden := filepath.Join("testdata", "plans.golden")
+	checkGolden(t, "plans.golden", b.String())
+}
+
+func checkGolden(t *testing.T, file, got string) {
+	t.Helper()
+	golden := filepath.Join("testdata", file)
 	if *update {
-		if err := os.WriteFile(golden, []byte(b.String()), 0o644); err != nil {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -112,7 +117,7 @@ func TestPlans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.String() != string(want) {
+	if got != string(want) {
 		t.Errorf("output differs from %s; run go test ./internal/render -update and review the diff", golden)
 	}
 }
@@ -135,7 +140,7 @@ func TestNameLengths(t *testing.T) {
 // TestNftSyntax checks every nft script in the plans with nft -c.
 func TestNftSyntax(t *testing.T) {
 	nft := nftChecker(t)
-	allPlans(t, load(t), func(_ string, p Plan) {
+	check := func(_ string, p Plan) {
 		for _, s := range p.Up {
 			if s.Stdin != "" && slices.Contains(s.Args, "nft") {
 				if out, err := nft(s.Stdin); err != nil {
@@ -143,7 +148,9 @@ func TestNftSyntax(t *testing.T) {
 				}
 			}
 		}
-	})
+	}
+	allPlans(t, load(t), check)
+	routePlans(loadRoutes(t), check)
 }
 
 // nftChecker returns a func running nft -c on a script, directly if that

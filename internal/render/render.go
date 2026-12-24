@@ -60,10 +60,14 @@ func (p *Plan) attach(port, br string) {
 }
 
 func (p *Plan) vethLink(nsA, ifA string, pfxA netip.Prefix, nsB, ifB string, pfxB netip.Prefix, defaultNs string, via netip.Addr) {
+	p.veth(nsA, ifA, pfxA, nsB, ifB, pfxB)
+	p.ip(defaultNs, "route", "add", "default", "via", via.String())
+}
+
+func (p *Plan) veth(nsA, ifA string, pfxA netip.Prefix, nsB, ifB string, pfxB netip.Prefix) {
 	p.ip(nsA, "link", "add", ifA, "type", "veth", "peer", "name", ifB, "netns", nsB)
 	p.addrUp(nsA, ifA, pfxA)
 	p.addrUp(nsB, ifB, pfxB)
-	p.ip(defaultNs, "route", "add", "default", "via", via.String())
 }
 
 func (p *Plan) nftIn(ns, script string) {
@@ -142,23 +146,7 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 		host, gw := g.UplinkNet()
 		hostIf := fmt.Sprintf("cygw%d", g.Index)
 		p.vethLink("", hostIf, host, ns, uplink, gw, ns, host.Addr())
-		p.up("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
-		p.nft("inet", "cygw-"+g.Name, fmt.Sprintf(`	chain input {
-		type filter hook input priority 0; policy accept;
-		iifname %[1]q ct state established,related accept
-		iifname %[1]q drop
-	}
-	chain forward {
-		type filter hook forward priority 0; policy accept;
-%[3]s		iifname %[1]q accept
-		oifname %[1]q ct state established,related accept
-	}
-	chain postrouting {
-		type nat hook postrouting priority 100;
-		ip saddr %[2]s oifname != %[1]q masquerade
-	}
-`, hostIf, gw.Addr(), hostForward(g, hostIf)))
-		p.down("ip", "link", "del", hostIf)
+		hostUplink(&p, g.Name, hostIf, gw.Addr(), g.DNS, g.Uplink)
 	case "wireguard":
 		uplink = "wg0"
 		tmp := fmt.Sprintf("cywg%d", g.Index)
@@ -210,20 +198,42 @@ func Gateway(c *conf.Config, g *conf.Gateway, t *Tunnel) Plan {
 	return p
 }
 
+// hostUplink is the host's side of the way out for name, a direct gateway
+// or service whose traffic arrives on hostIf from addr.
+func hostUplink(p *Plan, name, hostIf string, addr netip.Addr, dns, uplink string) {
+	p.up("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+	p.nft("inet", "cygw-"+name, fmt.Sprintf(`	chain input {
+		type filter hook input priority 0; policy accept;
+		iifname %[1]q ct state established,related accept
+		iifname %[1]q drop
+	}
+	chain forward {
+		type filter hook forward priority 0; policy accept;
+%[3]s		iifname %[1]q accept
+		oifname %[1]q ct state established,related accept
+	}
+	chain postrouting {
+		type nat hook postrouting priority 100;
+		ip saddr %[2]s oifname != %[1]q masquerade
+	}
+`, hostIf, addr, hostForward(hostIf, dns, uplink)))
+	p.down("ip", "link", "del", hostIf)
+}
+
 // hostForward is what the host drops of a direct gateway's traffic before
 // forwarding the rest: the same private ranges the gateway already drops,
 // in case its netns rules are gone, and, with Uplink=, every interface
 // but that one. Its resolver (DNS=, which may well be on the LAN) stays
 // reachable: only cyac dns asks it from inside the gateway, as the
 // gateway's own rules drop the private range for boxes.
-func hostForward(g *conf.Gateway, hostIf string) string {
+func hostForward(hostIf, dns, uplink string) string {
 	var b strings.Builder
-	if g.DNS != "" {
-		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", hostIf, g.DNS)
+	if dns != "" {
+		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", hostIf, dns)
 	}
 	fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s drop\n", hostIf, private)
-	if g.Uplink != "" {
-		fmt.Fprintf(&b, "\t\tiifname %q oifname != %q drop\n", hostIf, g.Uplink)
+	if uplink != "" {
+		fmt.Fprintf(&b, "\t\tiifname %q oifname != %q drop\n", hostIf, uplink)
 	}
 	return b.String()
 }
@@ -251,7 +261,7 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 		oifname %[1]q drop
 	}
 `, br))
-	if n.Gateway != "" {
+	if upstreamNetns(n) != "" {
 		networkLeg(&p, n)
 		p.down("ip", "link", "del", networkLegName(n))
 	}
@@ -270,12 +280,28 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 	return p
 }
 
-// networkLeg is network n's leg into its gateway, the gateway's .1 on it.
+// upstreamNetns is where network n's .1 is: its gateway, or its tenant's
+// router. A sealed network has neither, and gets "".
+func upstreamNetns(n *conf.Network) string {
+	switch {
+	case len(n.Routes) > 0:
+		return RouterNetns(conf.TenantOf(n.Name))
+	case n.Gateway != "":
+		return GatewayNetns(n.Gateway)
+	}
+	return ""
+}
+
+// networkLeg is network n's leg into its gateway or router, the .1 on it.
 func networkLeg(p *Plan, n *conf.Network) {
-	ns := GatewayNetns(n.Gateway)
+	ns := upstreamNetns(n)
 	hostIf, leg := networkLegName(n), fmt.Sprintf("n%d", n.Index)
 	p.ip("", "link", "add", hostIf, "type", "veth", "peer", "name", leg, "netns", ns)
 	p.attach(hostIf, bridge(n))
+	if len(n.Routes) > 0 {
+		// Members keep their ARP entry for .1 when the router restarts.
+		p.ip(ns, "link", "set", leg, "address", MAC(n.Router()))
+	}
 	p.addrUp(ns, leg, netip.PrefixFrom(n.Router(), 24))
 }
 
@@ -384,7 +410,7 @@ func Box(c *conf.Config, b *conf.Box, tap bool) Plan {
 		p.ip(ns, "addr", "add", netip.PrefixFrom(b.Address, 24).String(), "dev", "eth0")
 		p.ip(ns, "link", "set", "eth0", "addrgenmode", "none")
 		p.ip(ns, "link", "set", "eth0", "up")
-		if n.Gateway != "" {
+		if upstreamNetns(n) != "" {
 			p.ip(ns, "route", "add", "default", "via", n.Router().String())
 		}
 		p.down("ip", "netns", "del", ns)
@@ -407,7 +433,7 @@ func Networkd(c *conf.Config, b *conf.Box) string {
 	var s strings.Builder
 	s.WriteString("# written by cyac on every start\n[Match]\nName=eth0\n\n[Network]\n")
 	fmt.Fprintf(&s, "Address=%s\n", netip.PrefixFrom(b.Address, 24))
-	if n.Gateway != "" {
+	if upstreamNetns(n) != "" {
 		// The gateway's resolver listens on the router's address. A
 		// sealed network has neither.
 		fmt.Fprintf(&s, "Gateway=%[1]s\nDNS=%[1]s\nDomains=%[2]s\n", n.Router(), Domain)
@@ -418,4 +444,4 @@ func Networkd(c *conf.Config, b *conf.Box) string {
 
 // Domain is the DNS zone the gateways' resolvers answer for, each client
 // with its own network's names only, and which boxes also search.
-const Domain = "cyac.internal"
+const Domain = conf.Domain

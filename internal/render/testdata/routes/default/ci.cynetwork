@@ -1,0 +1,3 @@
+# an allowlist: no default
+[Network]
+Route=github.com service:direct

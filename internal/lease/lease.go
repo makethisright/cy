@@ -1,4 +1,4 @@
-// Package lease hands networks, gateways and services the sticky numbers that
+// Package lease hands networks, gateways, services and routes the sticky numbers that
 // pick their addresses and interface names. Each lease is a file,
 // <dir>/<pool>/<number>, holding its owner (empty when freed; mtime records
 // when it was freed so the oldest-freed number is reused after never-used ones).
@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,6 +68,13 @@ func assign(dir string, c *conf.Config, live func(kind, name string) bool) error
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		s := c.Services[name]
+		if s.Direct {
+			// Its uplink /31 is in the same range as a direct gateway's.
+			if c.Linked(s) {
+				wants = append(wants, want{"gateway", conf.KindService + "/" + name, 0, conf.MaxLinkIndex, func(i int) { s.Index = i }})
+			}
+			continue
+		}
 		s.Octets = map[string]byte{}
 		wants = append(wants, want{"service", conf.KindService + "/" + name, 0, conf.MaxLinkIndex, func(i int) { s.Index = i }})
 		for _, net := range c.AttachedBy(name) {
@@ -78,6 +86,11 @@ func assign(dir string, c *conf.Config, live func(kind, name string) bool) error
 		b := c.Boxes[name]
 		wants = append(wants, want{"on-" + b.Network, conf.KindBox + "/" + name, conf.FirstMember, conf.LastMember,
 			func(i int) { b.Address = c.Networks[b.Network].Addr(byte(i)) }})
+	}
+	c.VIPs = map[conf.Route]netip.Addr{}
+	for _, r := range c.NameRoutes() {
+		wants = append(wants, want{"vip", "vip/" + r.Service + "/" + r.Name, 1, conf.MaxVIPIndex,
+			func(i int) { c.VIPs[r] = conf.VIPAddr(i) }})
 	}
 
 	cache := map[string]map[int]slot{}

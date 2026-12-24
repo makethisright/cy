@@ -74,6 +74,7 @@ type Network struct {
 	Index    int      // 0 to MaxNetworkIndex, leased; picks the /24
 	Services []string // Attach=service:<name>, any number
 	Gateway  string   // Attach=gateway:<name>, at most one; "" = sealed
+	Routes   []Route  // Route=, any number; set by LoadRoutes only
 }
 
 // Prefix is the network's subnet.
@@ -133,7 +134,20 @@ type Service struct {
 	Workload Workload
 	Gateway  string
 	Secrets  []Secret
+
+	// The rest is set by LoadRoutes only, which leaves Octets, Workload,
+	// Gateway and Secrets empty.
+	Units  []string // Unit=: the systemd units that run in its netns
+	Exit   string   // Exit=: the interface it forwards out of, if any
+	DNS    string   // an exit's resolver; "" for the default ones
+	Direct bool     // leaves through the host, with no units or netns
+	Uplink string   // direct: the only host interface to leave by, if set
+	Routes []Route
 }
+
+// IsExit reports whether s forwards packets, rather than accepting
+// connections.
+func (s *Service) IsExit() bool { return s.Direct || s.Exit != "" }
 
 // Secret is handed to the service by systemd (LoadCredential=) and shows
 // up as /run/secrets/<Name> in the container. cyac never reads it.
@@ -191,6 +205,11 @@ type Config struct {
 	Gateways map[string]*Gateway
 	Services map[string]*Service
 	Boxes    map[string]*Box
+
+	// VIPs is the virtual IP of each route for a name, leased.
+	VIPs map[Route]netip.Addr
+
+	routed bool // the format LoadRoutes reads
 }
 
 // Problem is a file that can't be used, and why. A file is also a problem
@@ -265,13 +284,13 @@ func HasTenant(dir, tenant string) bool {
 // Files that fail to parse or check, or that depend on one that did, come
 // back as problems and are left out of the Config, so one bad file never
 // takes down unrelated objects.
-func Load(dir string) (*Config, []Problem, error) {
-	c := &Config{
-		Networks: map[string]*Network{},
-		Gateways: map[string]*Gateway{},
-		Services: map[string]*Service{},
-		Boxes:    map[string]*Box{},
-	}
+func Load(dir string) (*Config, []Problem, error) { return loadInto(&Config{}, dir) }
+
+func loadInto(c *Config, dir string) (*Config, []Problem, error) {
+	c.Networks = map[string]*Network{}
+	c.Gateways = map[string]*Gateway{}
+	c.Services = map[string]*Service{}
+	c.Boxes = map[string]*Box{}
 	ents, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return c, nil, nil
@@ -290,6 +309,9 @@ func Load(dir string) (*Config, []Problem, error) {
 			return nil, nil, err
 		}
 		probs = append(probs, c.loadTenant(sub, e.Name(), tents)...)
+	}
+	if c.routed {
+		return c, append(probs, c.checkRoutes(probs)...), nil
 	}
 	return c, append(probs, c.check()...), nil
 }
@@ -362,6 +384,16 @@ func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
 	}
 	full := FullName(name, tenant)
 	ref := func(name string) string { return FullName(name, tenant) }
+	if c.routed {
+		switch kind {
+		case KindNetwork:
+			return c.parseRoutedNetwork(full, ref, sec)
+		case KindGateway:
+			return fmt.Errorf("%s is replaced by Route= and %s", KindGateway, KindService)
+		case KindService:
+			return c.parseRoutedService(full, ref, sec)
+		}
+	}
 	switch kind {
 	case KindNetwork:
 		return c.parseNetwork(full, ref, sec)
