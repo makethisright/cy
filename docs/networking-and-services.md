@@ -151,7 +151,7 @@ To enable it:
 
 ## Migrating from `cygateway`
 
-Before routes, networks attached gateways and container services. `cyac` rejects those files. Run `systemctl stop cyac.target` before you upgrade, change the files as in the table, and then run `systemctl daemon-reload` and `systemctl start cyac.target`:
+Before routes, networks attached gateways and container services. `cyac` rejects those files. Run `systemctl stop cyac.target` before you upgrade, change the files as in the table, and then run `systemctl daemon-reload` and `systemctl start cyac.target`. `systemctl --failed` lists the files that still have errors.
 
 | Before | After |
 | :--- | :--- |

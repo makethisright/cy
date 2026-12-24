@@ -381,4 +381,5 @@ BindReadOnlyPaths=/run/cyac-dns/mullvad.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
 ==> cyac.target.wants/cybox@a.service -> ../cybox@a.service
+==> cyac.target.wants/cynetwork@bad.service -> ../cynetwork@bad.service
 ==> multi-user.target.wants/cyac.target -> ../cyac.target

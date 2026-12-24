@@ -51,7 +51,9 @@ func Generate(c *conf.Config, probs []conf.Problem, p Paths) Output {
 		}
 	}
 	for _, pr := range probs {
-		out.Files[Name(pr.Kind, pr.Name)] = broken(pr, p)
+		u := Name(pr.Kind, pr.Name)
+		out.Files[u] = broken(pr, p)
+		out.Symlinks[target+".wants/"+u] = "../" + u // to show it in systemctl --failed
 	}
 	return out
 }

@@ -82,7 +82,7 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 - Restarting a network or router leaves boxes and services running. When it starts again, it reattaches their ports and links.
 - After changing a `Route=`, run `systemctl daemon-reload` and `systemctl restart cyrouter@<tenant>`. After adding the first route to a network or removing the last, also restart its boxes. Before you remove a tenant's last route and service, run `systemctl stop cyrouter@<tenant>`: after `daemon-reload`, the unit no longer exists.
 - Networks and routers stay active (`Type=oneshot`, `RemainAfterExit=yes`) until stopped explicitly or via `cyac.target`.
-- An invalid file or broken reference still generates a unit of its kind, such as `cyservice@<name>`, that runs `cyac-generator -check <kind> <name>` and fails with the error in `systemctl status`.
+- An invalid file or broken reference still generates a unit of its kind, such as `cyservice@<name>`, that runs `cyac-generator -check <kind> <name>` and fails with the error. `cyac.target` starts these units, so `systemctl --failed` lists them, and `systemctl status <unit>` shows the error.
 
 `cybox@`, `cynetwork@`, `cyrouter@`, `cyns@` and `cyattach@` invoke `cyac run start|stop <kind> <name>`. On start, `cyac` renders up and down commands (`ip`, `nft`, and `sysctl`). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`.
 
