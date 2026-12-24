@@ -368,6 +368,7 @@ up:
 down:
   ip link del cyn2
   nft delete table inet cyn-lab
+  ip link del cynl2
 
 ==> cynetwork web.acme <==
 up:

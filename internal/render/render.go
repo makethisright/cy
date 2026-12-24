@@ -202,8 +202,9 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 `, br))
 	if !n.Sealed() {
 		networkLeg(&p, n)
-		p.down("ip", "link", "del", networkLegName(n))
 	}
+	// Even if sealed: the router adds the leg when the network gets a route.
+	p.down("ip", "link", "del", networkLegName(n))
 	var ports []string
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
 		if b := c.Boxes[name]; b.Network == n.Name {

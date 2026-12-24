@@ -156,7 +156,7 @@ Before routes, networks attached gateways and container services. `cyac` rejects
 | Before | After |
 | :--- | :--- |
 | `cygateway` with `Kind=direct` | Delete the file. `DNS=` and `Uplink=` go in `direct.cyservice`. |
-| `cygateway` with `Kind=wireguard` | A `cyservice` with `Unit=` and `Exit=wg0`, and [a unit](#wireguard) |
+| `cygateway` with `Kind=wireguard` | Delete the file. Add a `cyservice` with `Unit=` and `Exit=wg0`, and [a unit](#wireguard) |
 | `Attach=gateway:<name>` | `Route=default service:<name>`, or `service:direct` |
 | `Attach=service:<name>` | `Route=<name>.cyac.internal service:<name>` |
 | `cyservice` with `Image=`, `Exec=`, `Secret=` | A `cyservice` with `Unit=`, and a unit with `ExecStart=` and `LoadCredential=` |
