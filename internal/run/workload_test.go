@@ -3,16 +3,12 @@ package run
 import (
 	"context"
 	"errors"
-	"net"
-	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/box"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/driver"
@@ -20,32 +16,13 @@ import (
 
 // fakeRuntime records the machine it started; the workload exits at once.
 type fakeRuntime struct {
-	name       string
-	kind       driver.LinkKind
-	missing    bool
-	cleanupErr error
-	started    *driver.Machine
-	cleanedUp  []string
+	driver.Runtime
+	started *driver.Machine
 }
 
-func (f *fakeRuntime) Name() string { return f.name }
-func (f *fakeRuntime) Available() error {
-	if f.missing {
-		return errors.New("not here")
-	}
-	return nil
-}
-func (f *fakeRuntime) LinkKind() driver.LinkKind     { return f.kind }
+func (f *fakeRuntime) Available() error              { return nil }
 func (f *fakeRuntime) Start(m *driver.Machine) error { f.started = m; return nil }
-func (f *fakeRuntime) Stop(*driver.Machine) error    { return nil }
 func (f *fakeRuntime) Running(*driver.Machine) bool  { return false }
-func (f *fakeRuntime) Cleanup(m *driver.Machine) error {
-	f.cleanedUp = append(f.cleanedUp, m.RunDir)
-	return f.cleanupErr
-}
-func (f *fakeRuntime) Command(*driver.Machine, []string) (*exec.Cmd, error)   { return nil, nil }
-func (f *fakeRuntime) Dial(*driver.Machine, netip.AddrPort) (net.Conn, error) { return nil, nil }
-func (f *fakeRuntime) Metrics(*driver.Machine) (api.Metrics, error)           { return api.Metrics{}, nil }
 
 const testMachineID = "0123456789abcdef0123456789abcdef"
 
@@ -82,21 +59,21 @@ func fakeZFS(t *testing.T, zvols bool) string {
 	return log
 }
 
-func workloadRunner(t *testing.T, files map[string]string, rts ...driver.Runtime) (*Runner, *fake) {
+func workloadRunner(t *testing.T, files map[string]string) (*Runner, *fake, *fakeRuntime) {
 	t.Helper()
 	r, f := runner(t, files)
-	r.State, r.Dataset, r.Runtimes = t.TempDir(), "tank/cyac", rts
-	return r, f
+	vm := &fakeRuntime{}
+	r.State, r.Dataset, r.Runtime = t.TempDir(), "tank/cyac", vm
+	return r, f, vm
 }
 
 const sealed = "[Network]\n"
 
 func TestBox(t *testing.T) {
-	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
-	r, f := workloadRunner(t, map[string]string{
+	r, f, vm := workloadRunner(t, map[string]string{
 		"default/lab.cynetwork": sealed,
 		"default/a.cybox":       "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\nNetwork=lab\n",
-	}, vm, &fakeRuntime{name: "runc"})
+	})
 	zfs := fakeZFS(t, true)
 	seeded(t, r.State, "a", `{"init":["/sbin/init"],"env":["A=1"],"run_as":"app","cwd":"/srv"}`)
 
@@ -110,8 +87,8 @@ func TestBox(t *testing.T) {
 	if m.Init.MachineID != testMachineID {
 		t.Errorf("machine ID %q, want the one kept next to the disk", m.Init.MachineID)
 	}
-	if m.Link.HostIface != "cyb0-3" || m.Link.Netns != "" || m.MAC != "02:c7:ac:00:00:03" {
-		t.Errorf("link %+v, mac %s", m.Link, m.MAC)
+	if m.Tap != "cyb0-3" || m.MAC != "02:c7:ac:00:00:03" {
+		t.Errorf("tap %s, mac %s", m.Tap, m.MAC)
 	}
 	if m.Addr.Gateway.IsValid() || m.Init.DNS != "" {
 		t.Errorf("addr %+v: a sealed network has no gateway and no resolver", m.Addr)
@@ -137,9 +114,6 @@ func TestBox(t *testing.T) {
 	if err := r.Stop("cybox", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(vm.cleanedUp, m.RunDir) {
-		t.Errorf("cleanup missed %s: %v", m.RunDir, vm.cleanedUp)
-	}
 	if _, err := os.Stat(m.RunDir); !os.IsNotExist(err) {
 		t.Errorf("run dir left: %v", err)
 	}
@@ -153,10 +127,10 @@ func TestBoxDataSize(t *testing.T) {
 		{"DiskSize=20G\n", "21474836480"},
 		{"DiskSize=20G\nDataSize=30G\n", "32212254720"},
 	} {
-		r, _ := workloadRunner(t, map[string]string{
+		r, _, _ := workloadRunner(t, map[string]string{
 			"default/lab.cynetwork": sealed,
 			"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
-		}, &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap})
+		})
 		zfs := fakeZFS(t, true)
 		// The ext4 already fills the zvol, so only the zvol grows.
 		dumpe2fs := "#!/bin/sh\necho 'Block count: 1099511627776'\necho 'Block size: 4096'\n"
@@ -176,10 +150,10 @@ func TestBoxDataSize(t *testing.T) {
 // A box without Image= starts from the disk it has, and can't start
 // without one.
 func TestBoxNoImage(t *testing.T) {
-	r, _ := workloadRunner(t, map[string]string{
+	r, _, _ := workloadRunner(t, map[string]string{
 		"default/lab.cynetwork": sealed,
 		"default/a.cybox":       "[Box]\nNetwork=lab\n",
-	}, &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap})
+	})
 	fakeZFS(t, false)
 	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "Image=") {
 		t.Fatalf("got %v, want a missing Image= error", err)
@@ -194,45 +168,16 @@ func TestBoxNoImage(t *testing.T) {
 // A box whose zvol exists without its saved image defaults is left alone,
 // never destroyed and reseeded.
 func TestBoxKeepsUnknownDisk(t *testing.T) {
-	r, _ := workloadRunner(t, map[string]string{
+	r, _, _ := workloadRunner(t, map[string]string{
 		"default/lab.cynetwork": sealed,
 		"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
-	}, &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap})
+	})
 	zfs := fakeZFS(t, true)
 	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "exists but") {
 		t.Fatalf("got %v, want a refusal", err)
 	}
 	if calls, _ := os.ReadFile(zfs); strings.Contains(string(calls), "destroy") || strings.Contains(string(calls), "create") {
 		t.Errorf("touched the zvol: %s", calls)
-	}
-}
-
-// A box runs under a VM unless it asks for another runtime: no KVM means
-// it doesn't start, not that it lands in runc.
-func TestBoxRuntime(t *testing.T) {
-	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap, missing: true}
-	rc := &fakeRuntime{name: "runc", kind: driver.Netns}
-	r, _ := workloadRunner(t, map[string]string{
-		"default/lab.cynetwork": sealed,
-		"default/a.cybox":       "[Box]\nNetwork=lab\n",
-		"default/b.cybox":       "[Box]\nNetwork=lab\nRuntime=runc\n",
-	}, vm, rc)
-	fakeZFS(t, true)
-	seeded(t, r.State, "a", `{"init":["/sbin/init"]}`)
-	seeded(t, r.State, "b", `{"init":["/sbin/init"]}`)
-
-	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "Runtime=runc") {
-		t.Errorf("got %v, want a refusal that names Runtime=runc", err)
-	}
-	if rc.started != nil {
-		t.Fatal("fell back to runc")
-	}
-	if err := r.Start(context.Background(), "cybox", "b"); err != nil || rc.started == nil {
-		t.Errorf("Runtime=runc: %v", err)
-	}
-	t.Setenv("CYAC_RUNTIME", "nope")
-	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), `no runtime "nope"`) {
-		t.Errorf("ignored CYAC_RUNTIME: %v", err)
 	}
 }
 
@@ -291,12 +236,14 @@ func TestReseedWhy(t *testing.T) {
 	}
 }
 
-func TestCleanupPreservesRunDirOnError(t *testing.T) {
+// Versions that ran boxes in containers mounted their disks in the run
+// dir. A box that runs during the upgrade must not lose its files.
+func TestCleanupKeepsMountedDisk(t *testing.T) {
 	dir := t.TempDir()
-	r := &Runner{Dir: dir, State: dir, Runtimes: []driver.Runtime{&fakeRuntime{name: "runc", cleanupErr: errors.New("still mounted")}}}
-	runDir := r.bare("a").RunDir
-	sentinel := filepath.Join(runDir, "keep")
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
+	r := &Runner{Dir: dir, State: dir}
+	rootfs := filepath.Join(r.bare("a").RunDir, "rootfs")
+	sentinel := filepath.Join(rootfs, "keep")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(sentinel, []byte("ok"), 0o600); err != nil {

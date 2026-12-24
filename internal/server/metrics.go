@@ -25,7 +25,6 @@ type watch struct {
 	since       time.Time    // when this run started running, or was first seen to
 	guessed     bool         // since is when it was first seen; its supervisor hasn't said
 	last        *api.Metrics // the last answer, nil until one comes
-	noAgent     bool         // its runtime has nothing to ask
 	silent      bool         // logged as unresponsive
 	memSize     uint64       // boot-time guest RAM size from the VMM, in bytes
 	balloon     uint64       // last known desired_balloon, in bytes
@@ -40,7 +39,7 @@ func (w *watch) unresponsive(now time.Time) bool {
 	if w.last != nil && w.last.At.After(from) {
 		from = w.last.At
 	}
-	return !w.noAgent && now.Sub(from) > silentAfter
+	return now.Sub(from) > silentAfter
 }
 
 // PollMetrics asks every running box for its metrics once, and keeps the
@@ -95,8 +94,6 @@ func (s *Server) pollBox(name string, box *conf.Box, w *watch) {
 	met.At = time.Now()
 	s.watchMu.Lock()
 	switch {
-	case errors.Is(err, driver.ErrNoMetrics):
-		w.noAgent = true
 	case err == nil:
 		w.last = &met
 		if w.silent {
@@ -109,14 +106,8 @@ func (s *Server) pollBox(name string, box *conf.Box, w *watch) {
 	}
 	s.watchMu.Unlock()
 
-	b, ok := rt.(driver.Ballooner)
-	if !ok {
-		return
-	}
 	if err != nil {
-		if !errors.Is(err, driver.ErrNoMetrics) {
-			s.deflateBalloon(name, b, m, w)
-		}
+		s.deflateBalloon(name, rt, m, w)
 		return
 	}
 	maxMB := cmp.Or(box.Workload.MemoryMB, conf.DefaultMemoryMB)
@@ -124,7 +115,7 @@ func (s *Server) pollBox(name string, box *conf.Box, w *watch) {
 	if minMB == 0 {
 		minMB = conf.DefaultMemoryMinMB(maxMB)
 	}
-	s.adjustBalloon(name, b, m, w, uint64(maxMB)<<20, uint64(minMB)<<20, met)
+	s.adjustBalloon(name, rt, m, w, uint64(maxMB)<<20, uint64(minMB)<<20, met)
 }
 
 const (
@@ -150,7 +141,7 @@ func (s *Server) sameRun(name string, w *watch) bool {
 
 // initBalloon reconciles w's balloon state from the VMM once per run,
 // returning whether the VM has a balloon device and its state is known.
-func (s *Server) initBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) bool {
+func (s *Server) initBalloon(name string, rt driver.Runtime, m *driver.Machine, w *watch) bool {
 	if !s.sameRun(name, w) {
 		return false
 	}
@@ -165,7 +156,7 @@ func (s *Server) initBalloon(name string, b driver.Ballooner, m *driver.Machine,
 	}
 	s.watchMu.Unlock()
 
-	info, err := b.BalloonInfo(m)
+	info, err := rt.BalloonInfo(m)
 	if errors.Is(err, driver.ErrNoBalloon) {
 		s.watchMu.Lock()
 		w.noBalloon = true
@@ -189,8 +180,8 @@ func (s *Server) initBalloon(name string, b driver.Ballooner, m *driver.Machine,
 
 // adjustBalloon inflates or deflates box name's memory balloon based on its
 // last metrics, keeping MemAvailable near headroom without going below minBytes.
-func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch, maxBytes, minBytes uint64, met api.Metrics) {
-	if !s.initBalloon(name, b, m, w) {
+func (s *Server) adjustBalloon(name string, rt driver.Runtime, m *driver.Machine, w *watch, maxBytes, minBytes uint64, met api.Metrics) {
+	if !s.initBalloon(name, rt, m, w) {
 		return
 	}
 	s.watchMu.Lock()
@@ -203,27 +194,27 @@ func (s *Server) adjustBalloon(name string, b driver.Ballooner, m *driver.Machin
 	minBytes = min(minBytes, maxBytes)
 
 	if target, change := nextBalloon(cur, maxBytes, minBytes, met.MemAvailable); change {
-		s.resizeBalloon(name, b, m, w, target)
+		s.resizeBalloon(name, rt, m, w, target)
 	}
 }
 
 // deflateBalloon drops the balloon to 0 when a VM's agent stops answering,
 // in case it is thrashing under memory pressure.
-func (s *Server) deflateBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch) {
-	inited := s.initBalloon(name, b, m, w)
+func (s *Server) deflateBalloon(name string, rt driver.Runtime, m *driver.Machine, w *watch) {
+	inited := s.initBalloon(name, rt, m, w)
 	s.watchMu.Lock()
 	skip := w.noBalloon || (inited && w.balloon == 0)
 	s.watchMu.Unlock()
 	if !skip {
-		s.resizeBalloon(name, b, m, w, 0)
+		s.resizeBalloon(name, rt, m, w, 0)
 	}
 }
 
-func (s *Server) resizeBalloon(name string, b driver.Ballooner, m *driver.Machine, w *watch, target uint64) {
+func (s *Server) resizeBalloon(name string, rt driver.Runtime, m *driver.Machine, w *watch, target uint64) {
 	if !s.sameRun(name, w) {
 		return
 	}
-	if err := b.ResizeBalloon(m, target); err != nil {
+	if err := rt.ResizeBalloon(m, target); err != nil {
 		s.watchMu.Lock()
 		if errors.Is(err, driver.ErrNoBalloon) {
 			w.noBalloon = true

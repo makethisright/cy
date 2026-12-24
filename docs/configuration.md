@@ -6,7 +6,7 @@
 
 | Kind | Section | Description |
 | :--- | :--- | :--- |
-| `cybox` | `[Box]` | A VM or container with a persistent disk on one network. |
+| `cybox` | `[Box]` | A VM with a persistent disk on one network. |
 | `cynetwork` | `[Network]` | An IPv4 `/24` bridge in `10.42.0.0/16`, and the routes that say what its boxes reach. |
 | `cyservice` | `[Service]` | Where a route leads: systemd units in a network namespace, or the exit through the host. |
 
@@ -53,13 +53,12 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 
 | Kind | Section | Keys |
 | :--- | :--- | :--- |
-| `cybox` | `[Box]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Runtime=` (`cloud-hypervisor` or `runc`, default **cloud-hypervisor**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
+| `cybox` | `[Box]` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
 | `cynetwork` | `[Network]` | `Route=<name>\|default service:<service>` (repeatable), `Egress=` (`audit` or `enforce`, default **audit**, needs a `Route=`; see [Egress Audit](networking-and-services.md#egress-audit)) |
 | `cyservice` | `[Service]` | `Unit=<unit>.service` (repeatable, required unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `cynetwork`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
 - `Memory=`, `MemoryMin=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
-- `CYAC_RUNTIME` overrides the default runtime.
 - [Networking, DNS, and Services](networking-and-services.md) explains routes and services.
 
 ## Systemd Units and Plans

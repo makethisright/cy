@@ -102,10 +102,6 @@ func (s *supervisor) op(op string) {
 	s.update(func(st *api.State) { st.Op = op })
 }
 
-func (s *supervisor) running(runtime string) {
-	s.update(func(st *api.State) { st.Phase, st.Op, st.Runtime = api.Running, "", runtime })
-}
-
 func (s *supervisor) fail(err error) {
 	if err != nil {
 		s.update(func(st *api.State) { st.Error = err.Error() })

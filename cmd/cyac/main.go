@@ -46,7 +46,6 @@ import (
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/runtime/cloudhypervisor"
-	"github.com/makethisright/cy/internal/runtime/runc"
 	"github.com/makethisright/cy/internal/server"
 	"github.com/makethisright/cy/internal/token"
 )
@@ -65,8 +64,8 @@ func main() {
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "cyac",
-		Short: "Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy",
-		Long: `Disk-backed boxes under Cloud Hypervisor or runc, behind a closed-by-default proxy.
+		Short: "Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy",
+		Long: `Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy.
 
 Boxes, networks and services are files in $CYAC_CONF/<tenant>
 (default /var/lib/cyac/conf), default/ for the default tenant (see cyac-generator);
@@ -74,9 +73,7 @@ write them by hand for now, then systemctl daemon-reload.
 
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
 The daemon keeps state in /var/lib/cyac, and box disks as zvols
-under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).
-CYAC_RUNTIME=cloud-hypervisor or runc is the runtime for boxes whose
-file sets no Runtime=.`,
+under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).`,
 		SilenceErrors: true,
 		// Arguments and flags are checked before this runs: past it, an
 		// error is the command's own, not a reason to print its usage.
@@ -191,7 +188,7 @@ func runUnit(args []string) error {
 		return errors.New("usage: cyac run start|stop <kind> <name>")
 	}
 	dir := stateDir
-	rts, err := runtimes(dir)
+	rt, err := newRuntime(dir)
 	if err != nil {
 		return err
 	}
@@ -199,7 +196,7 @@ func runUnit(args []string) error {
 	if ds == "" && args[1] == conf.KindBox {
 		return errNoDataset
 	}
-	r := &run.Runner{Conf: conf.Dir(), Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtimes: rts}
+	r := &run.Runner{Conf: conf.Dir(), Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtime: rt}
 	c := apiClient().WithTimeout(5 * time.Second)
 	r.Report = func(kind, name string, st api.State) error {
 		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
@@ -333,18 +330,15 @@ func ready() error {
 	return err
 }
 
-// runtimes are the runtimes a box can use, by name (see run.Runner).
-func runtimes(dir string) ([]driver.Runtime, error) {
+// newRuntime returns what boots the boxes (see run.Runner).
+func newRuntime(dir string) (driver.Runtime, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	// The static PID 1 for VMs and init-less boxes; the Nix package sets it.
+	// The static PID 1 of a VM's initramfs; the Nix package sets it.
 	init := env("CYAC_INIT", filepath.Join(filepath.Dir(self), "cyac-init"))
-	return []driver.Runtime{
-		cloudhypervisor.Runtime{Kernel: filepath.Join(dir, "vmlinux"), Init: init},
-		runc.Runtime{Init: init},
-	}, nil
+	return cloudhypervisor.Runtime{Kernel: filepath.Join(dir, "vmlinux"), Init: init}, nil
 }
 
 func env(key, def string) string {
@@ -377,7 +371,7 @@ func daemon(socket string, o daemonOptions) error {
 	}
 
 	dir, confDir := stateDir, conf.Dir()
-	rts, err := runtimes(dir)
+	rt, err := newRuntime(dir)
 	if err != nil {
 		return err
 	}
@@ -418,7 +412,7 @@ func daemon(socket string, o daemonOptions) error {
 			slog.Error("routes reload", "err", err)
 		}
 	})
-	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: ds, Runtimes: rts}
+	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: ds, Runtime: rt}
 
 	ln, err := listenUnix(socket, o.Group)
 	if err != nil {
@@ -734,15 +728,13 @@ func printable(s string) string {
 	}, s)
 }
 
-// describe is a state in a few words: "running (runc)", "starting:
-// reseeding", "stopped (failed)".
+// describe is a state in a few words: "running", "starting: reseeding",
+// "stopped (failed)".
 func describe(st api.State) string {
 	s := st.Phase
 	switch {
 	case st.Op != "":
 		s += ": " + st.Op
-	case st.Phase == api.Running && st.Runtime != "":
-		s += " (" + st.Runtime + ")"
 	case st.Phase == api.Stopped && st.Error != "":
 		s += " (failed)"
 	}

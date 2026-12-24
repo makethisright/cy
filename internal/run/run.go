@@ -71,11 +71,10 @@ type Runner struct {
 	Leases string
 	Exec   Exec
 	// Boxes: where run dirs and console logs live, the ZFS dataset their
-	// disks are zvols under (see package box), and the runtimes they pick
-	// from by name (Runtime=, default cloud-hypervisor).
-	State    string
-	Dataset  string
-	Runtimes []driver.Runtime
+	// disks are zvols under (see package box), and what boots them.
+	State   string
+	Dataset string
+	Runtime driver.Runtime
 	// Report tells the daemon what a box is doing (see supervisor); nil
 	// tells no one.
 	Report func(kind, name string, st api.State) error
@@ -225,7 +224,7 @@ func (r *Runner) StopUnit(kind, name string) error {
 
 // Stop runs the Down steps Start recorded, all of them whatever fails, and
 // then drops the record. Without a record there is nothing to do. For a
-// box it first removes what its runtime left (see cleanup).
+// box it first removes its run dir (see cleanup).
 func (r *Runner) Stop(kind, name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)

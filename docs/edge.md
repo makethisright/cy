@@ -72,7 +72,7 @@ services.cyac.edge.serve = {
 };
 ```
 
-### Combined Node (local `runc` boxes + remote edge server)
+### Combined Node (local boxes + remote edge server)
 
 When both `services.cyac.enable = true` and `services.cyac.edge.serve.enable = true` are set, `cyac-proxy.service` serves both local boxes (from `/run/cyac/proxy.sock`) and tunneled peers on `:80`/`:443` under `services.cyac.proxy.domain`:
 
@@ -81,7 +81,7 @@ security.acme.acceptTerms = true;
 services.cyac = {
   enable = true;
   dataset = "rpool/cyac";
-  defaultRuntime = "runc";
+  buildGuestKernel = true;
   proxy = {
     domain = "perimeter.example.com";
     openFirewall = true;

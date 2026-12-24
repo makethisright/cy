@@ -21,7 +21,7 @@ The API socket is created with mode **0600** (root only). Passing `--group <g>` 
 
 - **Proxy flags**: `--domain` (required), `--acme-email`, `--local-ca`, `--ca-cert`, `--ca-key`, `--broker` (default `/run/cyac/proxy.sock`), `--state` (default `$STATE_DIRECTORY` or `/var/lib/cyac-proxy`).
 - It polls the daemon over `--broker` every **5 seconds** (dropping cached state after **15 seconds** of failure) to fetch exposed hosts and SHA-256 hashes of active tokens.
-- For each new backend connection (pooled up to **16** idle connections per host, **90s** idle timeout), the daemon opens the target socket inside the box (vsock in VMs or box netns under `runc`) and passes the file descriptor over `SCM_RIGHTS`.
+- For each new backend connection (pooled up to **16** idle connections per host, **90s** idle timeout), the daemon opens the target socket inside the box over vsock and passes the file descriptor over `SCM_RIGHTS`.
 - Routes are stored in `/var/lib/cyac/routes` (root-readable only).
 
 ### Exposing Ports
@@ -42,7 +42,7 @@ cyac unexpose web                     # remove all ports
 ### Timeouts, Security Headers, and Error Pages
 
 - Server limits: `ReadHeaderTimeout` **10s**, `ReadTimeout` **30s**, `WriteTimeout` **30s**, `IdleTimeout` **2m**, `MaxHeaderBytes` **64 KiB**.
-- Backend dial limits: **5s** TCP under `runc`; **5s** vsock connect plus **10s** guest TCP dial in VMs; **30s** on the broker Unix socket. `ResponseHeaderTimeout` is unset (unlimited for long polls).
+- Backend dial limits: **5s** vsock connect plus **10s** guest TCP dial; **30s** on the broker Unix socket. `ResponseHeaderTimeout` is unset (unlimited for long polls).
 - Token-authenticated (private) requests clear read and write deadlines to support uploads, streams, and WebSockets. Public hosts remain subject to the **30s** read and write timeouts.
 - Unavailable boxes return **502 Bad Gateway** with an HTML page (auto-retrying every **10s** on `GET`) for browsers and plain text for scripts. Pages are self-contained, with inlined styles and fonts and no scripts (`internal/proxy/web`, see [Nix and NixOS](installation.md#nix-and-nixos)).
 - The proxy strips `X-Cyac-*`, `X-Exedev-Authorization`, and any `Authorization` header holding a valid cyac token.

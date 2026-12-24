@@ -58,11 +58,10 @@ type Box struct {
 // A workload that failed to start, or whose cleanup failed, keeps the
 // Error while it stops, until it next starts or the daemon restarts.
 type State struct {
-	Phase   string    `json:"phase"`
-	Op      string    `json:"op,omitempty"`
-	Runtime string    `json:"runtime,omitempty"` // once Running
-	Error   string    `json:"error,omitempty"`
-	Since   time.Time `json:"since,omitzero"` // when Phase or Op last changed
+	Phase string    `json:"phase"`
+	Op    string    `json:"op,omitempty"`
+	Error string    `json:"error,omitempty"`
+	Since time.Time `json:"since,omitzero"` // when Phase or Op last changed
 }
 
 const (

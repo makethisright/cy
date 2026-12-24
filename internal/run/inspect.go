@@ -4,32 +4,22 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 
 	"github.com/makethisright/cy/internal/box"
 	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/render"
 )
 
 // What the daemon needs to see of a box that a unit runs: whether it
-// is up and under which runtime, and where its console is. None of this
-// changes anything.
+// is up, and where its console is. None of this changes anything.
 
-// Running returns the runtime name runs under and the machine to
-// reach it through, or nil if it isn't running.
+// Running returns the runtime and the machine to reach name through, or
+// nil if it isn't running.
 func (r *Runner) Running(name string) (driver.Runtime, *driver.Machine) {
 	m := r.bare(name)
-	rtName, err := os.ReadFile(filepath.Join(m.RunDir, "runtime"))
-	if err != nil {
+	if r.Runtime == nil || !r.Runtime.Running(m) {
 		return nil, nil
 	}
-	for _, rt := range r.Runtimes {
-		if rt.Name() == string(rtName) && rt.Running(m) {
-			return rt, m
-		}
-	}
-	return nil, nil
+	return r.Runtime, m
 }
 
 // Dial connects to port on the running box name, from inside it (see
@@ -39,7 +29,6 @@ func (r *Runner) Dial(name string, addr netip.AddrPort) (net.Conn, error) {
 	if rt == nil {
 		return nil, fmt.Errorf("box %s isn't running", name)
 	}
-	m.Link.Netns = render.NetnsPath(render.BoxNetns(name)) // runc's
 	return rt.Dial(m, addr)
 }
 

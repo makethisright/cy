@@ -45,19 +45,12 @@ type Runtime struct {
 	Init   string // static cyac-init binary
 }
 
-var (
-	_ driver.Runtime    = Runtime{}
-	_ driver.FileSyncer = Runtime{}
-	_ driver.Ballooner  = Runtime{}
-)
+var _ driver.Runtime = Runtime{}
 
-func (Runtime) LinkKind() driver.LinkKind        { return driver.Tap }
 func socket(m *driver.Machine) string            { return filepath.Join(m.RunDir, "ch.sock") }
 func pidFile(m *driver.Machine) string           { return filepath.Join(m.RunDir, "ch.pid") }
 func vsock(m *driver.Machine) string             { return filepath.Join(m.RunDir, "v.sock") }
-func (Runtime) Cleanup(m *driver.Machine) error  { return nil }
 func (r Runtime) Running(m *driver.Machine) bool { return pid(m) > 0 }
-func (Runtime) Name() string                     { return "cloud-hypervisor" }
 
 func (r Runtime) Available() error {
 	kvm, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -117,7 +110,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 		"--cpus", fmt.Sprintf("boot=%d", m.CPUs),
 		"--memory", fmt.Sprintf("size=%dM", m.MemMiB),
 		"--balloon", "size=0,deflate_on_oom=on,free_page_reporting=on",
-		"--net", fmt.Sprintf("tap=%s,mac=%s,id=eth0", m.Link.HostIface, m.MAC),
+		"--net", fmt.Sprintf("tap=%s,mac=%s,id=eth0", m.Tap, m.MAC),
 		"--vsock", "cid=3,socket=" + vsock(m),
 		"--serial", "tty",
 		"--console", "off",

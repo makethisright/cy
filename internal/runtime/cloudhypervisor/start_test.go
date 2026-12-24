@@ -51,7 +51,7 @@ func TestStartCleansUpOnTimeout(t *testing.T) {
 		CPUs:       1,
 		MemMiB:     128,
 		Addr:       driver.Addr{IP: netip.MustParseAddr("10.0.0.2"), Prefix: 24},
-		Link:       driver.Link{HostIface: "tap0"},
+		Tap:        "tap0",
 		MAC:        "02:00:00:00:00:02",
 	}
 	if err := (Runtime{Kernel: kernel, Init: initBin}).Start(m); err == nil {
