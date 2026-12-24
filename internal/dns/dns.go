@@ -44,9 +44,11 @@ var DefaultUpstreams = render.DefaultDNS
 
 // inFlight caps concurrent UDP queries and concurrent TCP connections
 // separately, so idle TCP connections cannot starve UDP resolution.
-// tcpPerClient caps concurrent TCP connections from one source address.
+// udpPerClient and tcpPerClient are how many of them one source address
+// can have.
 const (
 	inFlight     = 256
+	udpPerClient = 32
 	tcpPerClient = 16
 )
 
@@ -193,8 +195,21 @@ type Server struct {
 	loaded time.Time
 	zone   Zone
 
-	logged time.Time // last failure logged
-	cache  cache
+	logged time.Time         // last failure logged
+	caches map[string]*cache // by exit, so clients can't evict answers of exits they don't use
+}
+
+// cacheOf is the cache for exit, or for a gateway's upstreams if "".
+func (s *Server) cacheOf(exit string) *cache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.caches == nil {
+		s.caches = map[string]*cache{}
+	}
+	if s.caches[exit] == nil {
+		s.caches[exit] = &cache{}
+	}
+	return s.caches[exit]
 }
 
 // logf logs a failure to the journal, at most once a second, so a box
@@ -300,8 +315,9 @@ func (s *Server) forward(ctx context.Context, z Zone, exit string, h dnsmessage.
 		}
 		return ans
 	}
-	key := exit + " " + strings.ToLower(q.Name.String()) + " " + q.Type.String() + " " + q.Class.String()
-	cached, fresh := s.cache.get(key, h.ID)
+	cache := s.cacheOf(exit)
+	key := strings.ToLower(q.Name.String()) + " " + q.Type.String() + " " + q.Class.String()
+	cached, fresh := cache.get(key, h.ID)
 	if fresh {
 		return cached
 	}
@@ -313,7 +329,7 @@ func (s *Server) forward(ctx context.Context, z Zone, exit string, h dnsmessage.
 		}
 		return reply(h, q, dnsmessage.RCodeServerFailure, nil)
 	}
-	s.cache.put(key, ans)
+	cache.put(key, ans)
 	return ans
 }
 
@@ -341,13 +357,44 @@ func reply(h dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, 
 	return msg
 }
 
+// slots limits what runs at once: inFlight in all, and perClient for one
+// source address.
+type slots struct {
+	perClient int
+
+	mu   sync.Mutex
+	used int
+	by   map[netip.Addr]int
+}
+
+func newSlots(perClient int) *slots {
+	return &slots{perClient: perClient, by: map[netip.Addr]int{}}
+}
+
+func (l *slots) take(ip netip.Addr) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.used >= inFlight || l.by[ip] >= l.perClient {
+		return false
+	}
+	l.used++
+	l.by[ip]++
+	return true
+}
+
+func (l *slots) release(ip netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.used--
+	if l.by[ip]--; l.by[ip] == 0 {
+		delete(l.by, ip)
+	}
+}
+
 // Serve answers UDP queries on pc and TCP queries on l until ctx ends.
 // Either may be nil.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
-	udpSlots := make(chan struct{}, inFlight)
-	tcpSlots := make(chan struct{}, inFlight)
-	var tcpMu sync.Mutex
-	tcpByIP := map[netip.Addr]int{}
+	udpSlots, tcpSlots := newSlots(udpPerClient), newSlots(tcpPerClient)
 	if pc != nil {
 		defer pc.Close()
 		go func() {
@@ -361,19 +408,19 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 				if !ok {
 					continue
 				}
-				select {
-				case udpSlots <- struct{}{}:
-					query := append([]byte(nil), buf[:n]...)
-					go func() {
-						defer func() { <-udpSlots }()
-						ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-						defer cancel()
-						if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
-							pc.WriteTo(ans, from)
-						}
-					}()
-				default:
+				ip := src.AddrPort().Addr().Unmap()
+				if !udpSlots.take(ip) {
+					continue
 				}
+				query := append([]byte(nil), buf[:n]...)
+				go func() {
+					defer udpSlots.release(ip)
+					ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					defer cancel()
+					if ans := s.Answer(ctx, ip, query); ans != nil {
+						pc.WriteTo(ans, from)
+					}
+				}()
 			}
 		}()
 	}
@@ -391,30 +438,12 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 					continue
 				}
 				ip := src.AddrPort().Addr().Unmap()
-				select {
-				case tcpSlots <- struct{}{}:
-				default:
+				if !tcpSlots.take(ip) {
 					c.Close()
 					continue
 				}
-				tcpMu.Lock()
-				if tcpByIP[ip] >= tcpPerClient {
-					tcpMu.Unlock()
-					<-tcpSlots
-					c.Close()
-					continue
-				}
-				tcpByIP[ip]++
-				tcpMu.Unlock()
 				go func() {
-					defer func() {
-						tcpMu.Lock()
-						if tcpByIP[ip]--; tcpByIP[ip] == 0 {
-							delete(tcpByIP, ip)
-						}
-						tcpMu.Unlock()
-						<-tcpSlots
-					}()
+					defer tcpSlots.release(ip)
 					s.serveTCP(ctx, c)
 				}()
 			}

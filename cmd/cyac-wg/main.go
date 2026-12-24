@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -26,7 +27,9 @@ func main() {
 			err = up(run, args[1], string(data))
 		}
 	case len(args) == 2 && args[0] == "down":
-		err = run(render.Step{Args: []string{"ip", "link", "del", args[1]}})
+		if _, gone := net.InterfaceByName(args[1]); gone == nil {
+			err = run(render.Step{Args: []string{"ip", "link", "del", args[1]}})
+		}
 	default:
 		log.Fatal(usage)
 	}

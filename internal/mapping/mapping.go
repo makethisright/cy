@@ -90,6 +90,10 @@ func (h *Helper) set(request string) error {
 	return h.Exec(render.MapStep(vip, addr))
 }
 
+// ErrLost means the connection to the helper is gone, and that every later
+// call fails too.
+var ErrLost = errors.New("lost the mapping helper")
+
 // Client sends requests on a connection to a Helper.
 type Client struct {
 	mu sync.Mutex
@@ -102,9 +106,8 @@ func NewClient(c net.Conn) *Client {
 	return &Client{c: c, r: bufio.NewReaderSize(c, maxLine)}
 }
 
-// Map makes vip lead to addr. After an error of the connection itself,
-// every later call fails too: an answer could belong to an earlier
-// request.
+// Map makes vip lead to addr. After an error of the connection itself, it
+// gives up on it (ErrLost): an answer could belong to an earlier request.
 func (c *Client) Map(vip, addr netip.Addr) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -116,7 +119,7 @@ func (c *Client) Map(vip, addr netip.Addr) error {
 	}
 	if err != nil {
 		c.c.Close()
-		return fmt.Errorf("mapping helper: %w", err)
+		return fmt.Errorf("%w: %w", ErrLost, err)
 	}
 	if answer = strings.TrimSpace(answer); answer != "" {
 		return errors.New(answer)

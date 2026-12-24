@@ -91,8 +91,8 @@ func TestLostConnection(t *testing.T) {
 	theirs.Close()
 	c := NewClient(ours)
 	for range 2 {
-		if err := c.Map(netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("140.82.0.1")); err == nil {
-			t.Error("mapped without a helper")
+		if err := c.Map(netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("140.82.0.1")); !errors.Is(err, ErrLost) {
+			t.Errorf("got %v, want ErrLost", err)
 		}
 	}
 }

@@ -278,9 +278,10 @@ func TestCache(t *testing.T) {
 	if _, addrs := parse(t, ask(7)); len(addrs) != 1 || calls != 1 {
 		t.Fatalf("fresh: addrs %v, %d calls", addrs, calls)
 	}
-	for k, e := range s.cache.entries {
+	entries := s.cacheOf("").entries
+	for k, e := range entries {
 		e.fresh = time.Now().Add(-time.Second)
-		s.cache.entries[k] = e
+		entries[k] = e
 	}
 	fail = true
 	if rcode, addrs := parse(t, ask(7)); rcode != dnsmessage.RCodeSuccess || len(addrs) != 1 || calls != 2 {
@@ -352,6 +353,21 @@ func TestCacheBypassAndHeaderChecks(t *testing.T) {
 	}
 	if _, ok := cacheTTL(query(t, "example.com.", dnsmessage.TypeA)); ok {
 		t.Error("cacheTTL accepted a query (QR=0)")
+	}
+}
+
+func TestSlots(t *testing.T) {
+	a, b := netip.MustParseAddr("10.42.0.3"), netip.MustParseAddr("10.42.0.4")
+	l := newSlots(2)
+	if !l.take(a) || !l.take(a) || l.take(a) {
+		t.Error("a client should get exactly its share")
+	}
+	if !l.take(b) {
+		t.Error("one client's share must not count for another")
+	}
+	l.release(a)
+	if !l.take(a) {
+		t.Error("a released slot should be free again")
 	}
 }
 

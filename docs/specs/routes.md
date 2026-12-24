@@ -255,6 +255,7 @@ These rules prevent traffic from leaving through the wrong exit:
 - **Isolation changes.** Services run under gVisor today. As units, they share the host kernel behind seccomp, capabilities and a dynamic user. This suits small programs we build ourselves. Untrusted code belongs in a box.
 - **Units are trusted configuration.** Whoever can write a unit is root on the host. An image or an imported box must not be able to create or select one.
 - **A name is not a tenant boundary.** Allowing a name on a shared CDN may allow other sites on that CDN through domain fronting.
+- **A name route is not enforced on a network with a `default`.** A client that gets the real address another way, such as from its own resolver, uses the `default` exit. To enforce a route, omit `default`, or make `default` the stricter exit.
 
 ## Migration
 
