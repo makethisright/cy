@@ -10,6 +10,8 @@ up:
     	chain from-n3 {
     		ip daddr 10.42.3.1 meta l4proto { tcp, udp } th dport 53 accept
     		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		tcp dport { 53, 853 } reject with tcp reset
+    		udp dport { 53, 853 } reject
     		ct mark set 1001 meta mark set 1001 accept
     	}
     	chain from-s1 {
@@ -61,6 +63,7 @@ up:
     }
     >>>
   ip netns exec cyrt-acme sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip netns exec cyrt-acme sysctl -q -w net.ipv4.icmp_ratelimit=0
   ip -n cyrt-acme link set lo up
   ip -n cyrt-acme rule add to 198.18.0.0/15 lookup main priority 100
   ip -n cyrt-acme rule add to 10.42.0.0/16 lookup main priority 101
@@ -132,6 +135,8 @@ up:
     		ip daddr 10.42.0.1 meta l4proto { tcp, udp } th dport 53 accept
     		ip daddr 198.18.0.1 ct mark set 2000 meta mark set 2000 accept comment "github.com"
     		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		tcp dport { 53, 853 } reject with tcp reset
+    		udp dport { 53, 853 } reject
     		drop
     	}
     	chain from-n1 {
@@ -139,6 +144,8 @@ up:
     		ip daddr 198.18.0.3 accept comment "nanogpt.cyac.internal"
     		ip daddr 198.18.0.2 ct mark set 1000 meta mark set 1000 accept comment "github.com"
     		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		tcp dport { 53, 853 } reject with tcp reset
+    		udp dport { 53, 853 } reject
     		ct mark set 2000 meta mark set 2000 accept
     	}
     	chain from-s0 {
@@ -200,6 +207,7 @@ up:
     }
     >>>
   ip netns exec cyrt-default sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip netns exec cyrt-default sysctl -q -w net.ipv4.icmp_ratelimit=0
   ip -n cyrt-default link set lo up
   ip -n cyrt-default rule add to 198.18.0.0/15 lookup main priority 100
   ip -n cyrt-default rule add to 10.42.0.0/16 lookup main priority 101
@@ -397,6 +405,8 @@ up:
   ip -n cyrt-acme link set n3 address 02:c7:ac:00:03:01
   ip -n cyrt-acme addr add 10.42.3.1/24 dev n3
   ip -n cyrt-acme link set n3 up
+  [if /sys/class/net/cyb3-3]  ip link set cyb3-3 master cyn3
+  [if /sys/class/net/cyb3-3]  ip link set cyb3-3 up
 down:
   ip link del cyn3
   nft delete table inet cyn-web.acme
@@ -530,15 +540,35 @@ up:
     table bridge cyb-a
     delete table bridge cyb-a
     table bridge cyb-a {
+    	set resolved {
+    		type ipv4_addr
+    		flags dynamic,timeout
+    		timeout 86400s
+    		size 65536
+    	}
+    	set unresolved {
+    		type ipv4_addr . inet_proto . inet_service
+    		flags dynamic,timeout
+    		timeout 3600s
+    		size 1024
+    	}
+    	chain egress {
+    		ip daddr { 10.42.1.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
+    		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 accept
+    		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
+    		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
+    	}
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
+    		iifname "cyb1-3" ether type ip jump egress
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
@@ -583,15 +613,35 @@ up:
     table bridge cyb-a
     delete table bridge cyb-a
     table bridge cyb-a {
+    	set resolved {
+    		type ipv4_addr
+    		flags dynamic,timeout
+    		timeout 86400s
+    		size 65536
+    	}
+    	set unresolved {
+    		type ipv4_addr . inet_proto . inet_service
+    		flags dynamic,timeout
+    		timeout 3600s
+    		size 1024
+    	}
+    	chain egress {
+    		ip daddr { 10.42.1.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
+    		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 accept
+    		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
+    		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
+    	}
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
     		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
+    		iifname "cyb1-3" ether type ip jump egress
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
     		iifname "cyb1-3" ether type != { ip, arp } drop
     		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
@@ -644,14 +694,14 @@ up:
     delete table bridge cyb-b
     table bridge cyb-b {
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
     		iifname "cyb2-3" ether type arp arp saddr ip != 10.42.2.3 drop
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
@@ -696,14 +746,14 @@ up:
     delete table bridge cyb-b
     table bridge cyb-b {
     	chain forward {
-    		type filter hook forward priority 0; policy accept;
+    		type filter hook forward priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
     		iifname "cyb2-3" ether type arp arp saddr ip != 10.42.2.3 drop
     	}
     	chain input {
-    		type filter hook input priority 0; policy accept;
+    		type filter hook input priority filter; policy accept;
     		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
     		iifname "cyb2-3" ether type != { ip, arp } drop
     		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
@@ -739,6 +789,163 @@ Name=eth0
 
 [Network]
 Address=10.42.2.3/24
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+==> cybox c.acme (VM) <==
+up:
+  ip tuntap add dev cyb3-3 mode tap
+  ip link set cyb3-3 master cyn3
+  ip link set cyb3-3 up
+  nft -f -
+    <<<
+    table bridge cyb-c.acme
+    delete table bridge cyb-c.acme
+    table bridge cyb-c.acme {
+    	set resolved {
+    		type ipv4_addr
+    		flags dynamic,timeout
+    		timeout 86400s
+    		size 65536
+    	}
+    	set unresolved {
+    		type ipv4_addr . inet_proto . inet_service
+    		flags dynamic,timeout
+    		timeout 3600s
+    		size 1024
+    	}
+    	chain egress {
+    		ip daddr { 10.42.3.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
+    		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 drop
+    		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
+    		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
+    		meta l4proto { tcp, udp } th dport { 53, 853 } accept
+    		drop
+    	}
+    	chain forward {
+    		type filter hook forward priority filter; policy accept;
+    		iifname "cyb3-3" ether saddr != 02:c7:ac:00:03:03 drop
+    		iifname "cyb3-3" ether type != { ip, arp } drop
+    		iifname "cyb3-3" ether type ip ip saddr != 10.42.3.3 drop
+    		iifname "cyb3-3" ether type arp arp saddr ip != 10.42.3.3 drop
+    		iifname "cyb3-3" ether type ip jump egress
+    	}
+    	chain input {
+    		type filter hook input priority filter; policy accept;
+    		iifname "cyb3-3" ether saddr != 02:c7:ac:00:03:03 drop
+    		iifname "cyb3-3" ether type != { ip, arp } drop
+    		iifname "cyb3-3" ether type ip ip saddr != 10.42.3.3 drop
+    		iifname "cyb3-3" ether type arp arp saddr ip != 10.42.3.3 drop
+    	}
+    }
+    >>>
+  nft -f -
+    <<<
+    table inet cyb-c.acme
+    delete table inet cyb-c.acme
+    table inet cyb-c.acme {
+    	chain input {
+    		type filter hook input priority 0; policy accept;
+    		iifname { "cyb3-3" } drop
+    	}
+    	chain forward {
+    		type filter hook forward priority 0; policy accept;
+    		iifname { "cyb3-3" } drop
+    	}
+    }
+    >>>
+down:
+  nft delete table bridge cyb-c.acme
+  nft delete table inet cyb-c.acme
+  ip link del cyb3-3
+
+==> cybox c.acme (runc) <==
+up:
+  ip netns add cybox-c.acme
+  ip link add cyb3-3 type veth peer name eth0 netns cybox-c.acme
+  ip -n cybox-c.acme link set lo up
+  ip -n cybox-c.acme link set eth0 address 02:c7:ac:00:03:03
+  ip -n cybox-c.acme addr add 10.42.3.3/24 dev eth0
+  ip -n cybox-c.acme link set eth0 addrgenmode none
+  ip -n cybox-c.acme link set eth0 up
+  ip -n cybox-c.acme route add default via 10.42.3.1
+  ip link set cyb3-3 master cyn3
+  ip link set cyb3-3 up
+  nft -f -
+    <<<
+    table bridge cyb-c.acme
+    delete table bridge cyb-c.acme
+    table bridge cyb-c.acme {
+    	set resolved {
+    		type ipv4_addr
+    		flags dynamic,timeout
+    		timeout 86400s
+    		size 65536
+    	}
+    	set unresolved {
+    		type ipv4_addr . inet_proto . inet_service
+    		flags dynamic,timeout
+    		timeout 3600s
+    		size 1024
+    	}
+    	chain egress {
+    		ip daddr { 10.42.3.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
+    		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 drop
+    		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
+    		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
+    		meta l4proto { tcp, udp } th dport { 53, 853 } accept
+    		drop
+    	}
+    	chain forward {
+    		type filter hook forward priority filter; policy accept;
+    		iifname "cyb3-3" ether saddr != 02:c7:ac:00:03:03 drop
+    		iifname "cyb3-3" ether type != { ip, arp } drop
+    		iifname "cyb3-3" ether type ip ip saddr != 10.42.3.3 drop
+    		iifname "cyb3-3" ether type arp arp saddr ip != 10.42.3.3 drop
+    		iifname "cyb3-3" ether type ip jump egress
+    	}
+    	chain input {
+    		type filter hook input priority filter; policy accept;
+    		iifname "cyb3-3" ether saddr != 02:c7:ac:00:03:03 drop
+    		iifname "cyb3-3" ether type != { ip, arp } drop
+    		iifname "cyb3-3" ether type ip ip saddr != 10.42.3.3 drop
+    		iifname "cyb3-3" ether type arp arp saddr ip != 10.42.3.3 drop
+    	}
+    }
+    >>>
+  nft -f -
+    <<<
+    table inet cyb-c.acme
+    delete table inet cyb-c.acme
+    table inet cyb-c.acme {
+    	chain input {
+    		type filter hook input priority 0; policy accept;
+    		iifname { "cyb3-3" } drop
+    	}
+    	chain forward {
+    		type filter hook forward priority 0; policy accept;
+    		iifname { "cyb3-3" } drop
+    	}
+    }
+    >>>
+down:
+  ip netns del cybox-c.acme
+  nft delete table bridge cyb-c.acme
+  nft delete table inet cyb-c.acme
+  ip link del cyb3-3
+
+==> cybox c.acme networkd <==
+# written by cyac on every start
+[Match]
+Name=eth0
+
+[Network]
+Address=10.42.3.3/24
+Gateway=10.42.3.1
+DNS=10.42.3.1
+Domains=cyac.internal
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 

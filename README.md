@@ -53,7 +53,7 @@ Run `cyac help <command>` for full CLI options, or `cyac completion bash|zsh|fis
 
 - [Configuration and Lifecycle](docs/configuration.md) — object kinds, tenants, key reference, systemd units, leases, states, resizing, and removal.
 - [Boxes, Disks, and Runtimes](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, runtimes, `cyac-init`, shell/console, `box.json`, and credentials.
-- [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, services, WireGuard, `cyac-inject`, and DNS.
+- [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, egress audit, services, WireGuard, `cyac-inject`, and DNS.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, tokens, browser login, ACME, and local CA.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 
@@ -69,7 +69,7 @@ The pipeline from config file to running box uses one package per stage; the fir
 | `internal/run` | Runs plans, manages disks, and supervises boxes. |
 | `internal/driver`, `internal/runtime/*` | Runtime interface (`cloudhypervisor`, `runc`/`runsc`). |
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and address leases. |
-| `internal/dns`, `internal/mapping` | Per-tenant `cyac dns` resolver (`cydns@`) and its helper (`cymap@`). |
+| `internal/dns`, `internal/mapping`, `internal/egress` | Per-tenant `cyac dns` resolver (`cydns@`) and its helpers (`cymap@`, `cyegress@`). |
 | `internal/proxy`, `internal/token`, `internal/localca` | HTTPS reverse proxy, SQLite token store, and local CA. |
 | `internal/server`, `internal/api`, `internal/client`, `internal/credential` | Daemon Unix socket API, client, and credentials. |
 | `internal/agent`, `cmd/cyac-init` | Static VM PID 1, initramfs builder, and vsock exec/proxy agent. |

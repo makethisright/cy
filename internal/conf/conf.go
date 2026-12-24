@@ -80,6 +80,7 @@ type Network struct {
 	Name   string  // full name (see FullName)
 	Index  int     // 0 to MaxNetworkIndex, leased; picks the /24
 	Routes []Route // Route=, any number
+	Egress string  // Egress=: Audit or Enforce, or "" on a sealed network
 }
 
 // Prefix is the network's subnet.

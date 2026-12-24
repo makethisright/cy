@@ -16,12 +16,6 @@ import (
 	"github.com/makethisright/cy/internal/render"
 )
 
-// Record types that dnsmessage has no names for (RFC 9460).
-const (
-	typeSVCB  dnsmessage.Type = 64
-	typeHTTPS dnsmessage.Type = 65
-)
-
 // RouterZone builds the zone of tenant's router: every network and
 // service sees the names it routes, and a network also its own boxes. A
 // sealed network has no link to the router, and no resolver.
@@ -48,6 +42,7 @@ func RouterZone(c *conf.Config, tenant string) Zone {
 			continue
 		}
 		cl := client(n.Prefix(), n.Routes)
+		cl.Egress = n.Egress
 		for box, b := range c.Boxes {
 			if b.Network == name {
 				cl.Names[conf.NameOf(box)+"."+zone] = b.Address

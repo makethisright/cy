@@ -1,2 +1,3 @@
 [Network]
+Egress=enforce
 Route=default service:mullvad

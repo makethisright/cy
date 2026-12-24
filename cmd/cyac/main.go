@@ -39,6 +39,8 @@ import (
 	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/dns"
 	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cy/internal/egress"
+	"github.com/makethisright/cy/internal/helper"
 	"github.com/makethisright/cy/internal/localca"
 	"github.com/makethisright/cy/internal/mapping"
 	"github.com/makethisright/cy/internal/proxy"
@@ -156,6 +158,12 @@ the daemon.`,
 		Args:    cobra.ExactArgs(2),
 		RunE:    func(_ *cobra.Command, args []string) error { return serveMap(args[0], args[1]) },
 	}, {
+		Use:     "egress <tenant> <socket>",
+		GroupID: "host",
+		Short:   "Allow and record what boxes connect to, for the tenant's resolver; run by cyegress@.service",
+		Args:    cobra.ExactArgs(2),
+		RunE:    func(_ *cobra.Command, args []string) error { return serveEgress(args[0], args[1]) },
+	}, {
 		// The daemon runs this on a pty to exec into a VM.
 		Use:                "agent-exec <vsock socket> <cmd>...",
 		GroupID:            "host",
@@ -210,7 +218,11 @@ func serveDNS(tenant string) error {
 	if !conf.ValidName(tenant) {
 		return errors.New("usage: cyac dns <tenant>")
 	}
-	helper, err := mappingHelper()
+	mapper, err := passed("mapping")
+	if err != nil {
+		return err
+	}
+	auditor, err := passed("egress")
 	if err != nil {
 		return err
 	}
@@ -225,42 +237,43 @@ func serveDNS(tenant string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	var lost atomic.Bool
-	s := &dns.Server{File: dns.Path(dns.Dir, tenant), Forward: dns.Upstream, Map: func(vip, addr netip.Addr) error {
-		err := helper.Map(vip, addr)
-		if errors.Is(err, mapping.ErrLost) {
+	check := func(err error) error {
+		if errors.Is(err, helper.ErrLost) {
 			lost.Store(true)
 			stop()
 		}
 		return err
-	}}
+	}
+	s := &dns.Server{
+		File:     dns.Path(dns.Dir, tenant),
+		Forward:  dns.Upstream,
+		Map:      func(vip, addr netip.Addr) error { return check(mapping.Map(mapper, vip, addr)) },
+		Resolved: func(l dns.Lookup) error { return check(egress.Report(auditor, l)) },
+	}
 	if err := ready(); err != nil {
 		return err
 	}
 	s.Serve(ctx, pc, l)
 	if lost.Load() {
-		return mapping.ErrLost // systemd restarts it with a new connection
+		return helper.ErrLost // systemd restarts it with a new connection
 	}
 	return nil
 }
 
-// mappingFD is the name of the connection to cymap@ that cydns@ gets from
-// its OpenFile=.
-const mappingFD = "mapping"
-
-// mappingHelper is the connection to the tenant's mapping helper that
-// systemd passed (see sd_listen_fds(3)).
-func mappingHelper() (*mapping.Client, error) {
-	i := slices.Index(strings.Split(os.Getenv("LISTEN_FDNAMES"), ":"), mappingFD)
+// passed is the connection to a helper that systemd passed under name (see
+// sd_listen_fds(3)).
+func passed(name string) (*helper.Client, error) {
+	i := slices.Index(strings.Split(os.Getenv("LISTEN_FDNAMES"), ":"), name)
 	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || i < 0 {
-		return nil, errors.New("no connection to the mapping helper: it comes from the unit's OpenFile=")
+		return nil, fmt.Errorf("no connection to the %s helper: it comes from the unit's OpenFile=", name)
 	}
-	f := os.NewFile(uintptr(3+i), mappingFD)
+	f := os.NewFile(uintptr(3+i), name)
 	defer f.Close()
 	c, err := net.FileConn(f)
 	if err != nil {
-		return nil, fmt.Errorf("mapping helper: %w", err)
+		return nil, fmt.Errorf("%s helper: %w", name, err)
 	}
-	return mapping.NewClient(c), nil
+	return helper.NewClient(c), nil
 }
 
 // serveMap is cymap@<tenant>.service: it sets where the virtual IPs of
@@ -269,18 +282,40 @@ func serveMap(tenant, socket string) error {
 	if !conf.ValidName(tenant) {
 		return errors.New("usage: cyac map <tenant> <socket>")
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	h := &mapping.Helper{File: dns.Path(dns.Dir, tenant), Exec: run.Command(io.Discard)}
+	return serveHelper(ctx, socket, h.Handle)
+}
+
+// serveEgress is cyegress@<tenant>.service, which runs in the host's netns
+// (see package egress).
+func serveEgress(tenant, socket string) error {
+	if !conf.ValidName(tenant) {
+		return errors.New("usage: cyac egress <tenant> <socket>")
+	}
+	dir := os.Getenv("LOGS_DIRECTORY")
+	if dir == "" {
+		return errors.New("no LOGS_DIRECTORY: it comes from the unit's LogsDirectory=")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	h := &egress.Helper{File: dns.Path(dns.Dir, tenant), Tenant: tenant, Sets: &egress.Sets{}, Log: &egress.Log{Dir: dir}}
+	go h.Collect(ctx)
+	return serveHelper(ctx, socket, h.Handle)
+}
+
+// serveHelper answers the resolver's requests on socket until ctx ends.
+func serveHelper(ctx context.Context, socket string, handle func(string) error) error {
 	l, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
 	context.AfterFunc(ctx, func() { l.Close() })
 	if err := ready(); err != nil {
 		return err
 	}
-	h := &mapping.Helper{File: dns.Path(dns.Dir, tenant), Exec: run.Command(io.Discard)}
-	return h.Serve(l)
+	return helper.Serve(l, handle)
 }
 
 // ready tells systemd that a Type=notify unit is up (see sd_notify(3)).

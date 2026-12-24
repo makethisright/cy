@@ -44,6 +44,8 @@ func TestRouteFileErrors(t *testing.T) {
 		{"x.cynetwork", "[Network]\nRoute=default service:direct\nRoute=default service:mullvad\n", "given twice"},
 		{"x.cynetwork", "[Network]\nRoute=default service:gone\n", "service gone: not usable"},
 		{"x.cynetwork", "[Network]\nRoute=default service:nanogpt\n", "not an exit"},
+		{"x.cynetwork", "[Network]\nRoute=default service:direct\nEgress=drop\n", "want audit or enforce"},
+		{"x.cynetwork", "[Network]\nEgress=enforce\n", "Egress= needs a Route="},
 		{"x.cygateway", "[Gateway]\nKind=direct\n", "replaced by Route="},
 		{"x.cyservice", "[Service]\nImage=i\nUnit=x.service\n", "unknown key Image="},
 		{"x.cyservice", "[Service]\n", "needs Unit="},

@@ -33,6 +33,27 @@ A routed name resolves to a virtual IP in `198.18.0.0/15`. The router sends it t
 
 A name route is not enforced on a network that also has a `default`: a client that finds the name's real address without the router's resolver uses the `default` exit.
 
+## Egress Audit
+
+`cyac` records, for each box on a network with routes, the names it looks up and the connections it opens to addresses that it did not look up. The records are lines of JSON in `/var/log/cyac-egress/<tenant>/<box>.jsonl`, which only root can read:
+
+```json
+{"time":"2026-12-24T10:00:00Z","name":"github.com.","type":"A","addresses":["140.82.121.4"]}
+{"time":"2026-12-24T10:00:07Z","address":"203.0.113.7","protocol":"tcp","port":443}
+```
+
+The second kind has no `name`. This lists all of them for a box:
+
+```sh
+jq -c 'select(.address)' /var/log/cyac-egress/default/web.jsonl
+```
+
+To drop these connections instead of only recording them, set `Egress=enforce` in the `cynetwork`, run `systemctl daemon-reload`, and restart the network's boxes. Check the records first: programs that contain fixed addresses, or that use DNS over HTTPS, stop working.
+
+In both modes, the router rejects ports 53 and 853 to anything but its own resolver and names that have a route.
+
+[The egress audit spec](specs/egress-audit.md) has the design and its limits.
+
 ## Services
 
 A `cyservice` is a network namespace (`cysvc-<name>`) for systemd units that you write. `cyac` adds a drop-in to each `Unit=` that puts it in that namespace, with the router as its only way out and the router's resolver in `/etc/resolv.conf`. Everything else about the process is up to the unit: its sandbox, its secrets (`LoadCredential=`), its restarts.
@@ -138,7 +159,7 @@ To enable it:
 
 ## DNS
 
-`cydns@<tenant>` runs `cyac dns <tenant>` unprivileged (`DynamicUser=yes`) in the router's network namespace, and serves port **53** over UDP and TCP on every leg. `cymap@<tenant>` is its helper with `CAP_NET_ADMIN`, which sets the real address behind a virtual IP.
+`cydns@<tenant>` runs `cyac dns <tenant>` unprivileged (`DynamicUser=yes`) in the router's network namespace, and serves port **53** over UDP and TCP on every leg. It has two helpers with `CAP_NET_ADMIN`: `cymap@<tenant>` sets the real address behind a virtual IP, and `cyegress@<tenant>` runs the [egress audit](#egress-audit).
 
 - `cyac run start` writes a zone file per tenant to `/run/cyac-dns/<tenant>.json`, which `cyac dns` rereads at most once per second.
 - Answers depend on the client's source address. A client resolves the names it has routes for, and a box also `<name>.cyac.internal` for the boxes on its own network. Unknown sources are refused.

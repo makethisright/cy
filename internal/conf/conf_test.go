@@ -65,7 +65,7 @@ func TestLoad(t *testing.T) {
 	want := &Config{
 		Networks: map[string]*Network{"dev": {Name: "dev", Routes: []Route{
 			{"nanogpt.cyac.internal", "nanogpt"}, {"github.com", "mullvad"}, {"", "direct"},
-		}}},
+		}, Egress: Audit}},
 		Services: map[string]*Service{
 			"direct":  {Name: "direct", Direct: true},
 			"nanogpt": {Name: "nanogpt", Units: []string{"nanogpt.service"}, Routes: []Route{{"", "mullvad"}}},

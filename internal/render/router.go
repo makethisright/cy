@@ -103,6 +103,8 @@ func Router(c *conf.Config, tenant string) Plan {
 	p.ip("", "netns", "add", ns)
 	p.nftIn(ns, routerTable(c, networks, services))
 	p.forwarding(ns)
+	// Every rejected query gets its error, also in a burst.
+	p.up(in(ns, "sysctl", "-q", "-w", "net.ipv4.icmp_ratelimit=0")...)
 	p.ip(ns, "link", "set", "lo", "up")
 	p.ip(ns, "rule", "add", "to", conf.VIPRange.String(), "lookup", "main", "priority", "100")
 	p.ip(ns, "rule", "add", "to", "10.42.0.0/16", "lookup", "main", "priority", "101")
@@ -158,7 +160,10 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 	var clients, chains, unmapped, forward, output, uplinks strings.Builder
 	var clientIfs []string
 
-	client := func(ifname string, from netip.Prefix, resolver netip.Addr, routes []conf.Route) {
+	// Boxes may use no other resolver. It fails at once, not by timeout.
+	const otherDNS = "\t\ttcp dport { 53, 853 } reject with tcp reset\n\t\tudp dport { 53, 853 } reject\n"
+
+	client := func(ifname string, from netip.Prefix, resolver netip.Addr, routes []conf.Route, beforeFallback string) {
 		clientIfs = append(clientIfs, strconv.Quote(ifname))
 		fmt.Fprintf(&clients, "\t\tiifname %q ip saddr %s goto from-%s\n", ifname, from, ifname)
 		fmt.Fprintf(&chains, "\tchain from-%s {\n\t\tip daddr %s %s\n", ifname, resolver, port53)
@@ -174,14 +179,14 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 				fmt.Fprintf(&chains, "\t\tip daddr %s %s comment %q\n", c.VIPs[r], verdict, shorten(r.Name))
 			}
 		}
-		fmt.Fprintf(&chains, "\t\tip daddr { 10.42.0.0/16, %s } drop\n\t\t%s\n\t}\n", conf.VIPRange, fallback)
+		fmt.Fprintf(&chains, "\t\tip daddr { 10.42.0.0/16, %s } drop\n%s\t\t%s\n\t}\n", conf.VIPRange, beforeFallback, fallback)
 	}
 	for _, n := range networks {
-		client(fmt.Sprintf("n%d", n.Index), n.Prefix(), n.Router(), n.Routes)
+		client(fmt.Sprintf("n%d", n.Index), n.Prefix(), n.Router(), n.Routes, otherDNS)
 	}
 	for _, s := range services {
 		if l := linkOf(s); !s.Direct {
-			client(l.ifname, netip.PrefixFrom(l.far.Addr(), 32), l.router.Addr(), s.Routes)
+			client(l.ifname, netip.PrefixFrom(l.far.Addr(), 32), l.router.Addr(), s.Routes, "")
 		}
 	}
 

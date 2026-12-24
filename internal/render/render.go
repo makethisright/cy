@@ -95,6 +95,9 @@ func in(ns string, args ...string) []string {
 func ServiceNetns(s string) string { return "cysvc-" + s }
 func BoxNetns(b string) string     { return "cybox-" + b }
 
+// BoxTable is the bridge table with the rules for box b's port.
+func BoxTable(b string) string { return "cyb-" + b }
+
 func bridge(n *conf.Network) string { return fmt.Sprintf("cyn%d", n.Index) }
 
 // Port is the host end of a box's link: a tap for a VM, or the host end
@@ -258,10 +261,13 @@ func detached(ports ...string) string {
 }
 
 // pinTable puts rules on both bridge hooks: forward for frames to other
-// ports, input for frames to the host itself.
-func pinTable(rules string) string {
-	return "\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n" + rules +
-		"\t}\n\tchain input {\n\t\ttype filter hook input priority 0; policy accept;\n" + rules + "\t}\n"
+// ports, which toOthers are also for, and input for frames to the host
+// itself. Their priority must not be 0:
+// if br_netfilter loads later, IP packets skip bridge chains of its own
+// priority.
+func pinTable(rules, toOthers string) string {
+	return "\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n" + rules + toOthers +
+		"\t}\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n" + rules + "\t}\n"
 }
 
 // NetnsPath is where `ip netns` keeps netns ns, which holds it open.
@@ -291,7 +297,11 @@ func Box(c *conf.Config, b *conf.Box, tap bool) Plan {
 		p.down("ip", "netns", "del", ns)
 	}
 	p.attach(port, bridge(n))
-	p.nft("bridge", "cyb-"+b.Name, pinTable(pin(port, b.Address)))
+	if n.Sealed() {
+		p.nft("bridge", BoxTable(b.Name), pinTable(pin(port, b.Address), ""))
+	} else {
+		p.nft("bridge", BoxTable(b.Name), egress(n)+pinTable(pin(port, b.Address), fmt.Sprintf("\t\tiifname %q ether type ip jump egress\n", port)))
+	}
 	p.nft("inet", "cyb-"+b.Name, detached(port))
 	p.down("ip", "link", "del", port)
 	return p

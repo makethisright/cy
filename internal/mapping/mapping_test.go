@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/makethisright/cy/internal/dns"
+	"github.com/makethisright/cy/internal/helper"
 	"github.com/makethisright/cy/internal/render"
 )
 
@@ -39,14 +40,14 @@ func TestMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := make(chan error)
-	go func() { served <- h.Serve(l) }()
+	go func() { served <- helper.Serve(l, h.Handle) }()
 	conn, err := net.Dial("unix", l.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewClient(conn)
+	c := helper.NewClient(conn)
 
-	if err := c.Map(vip, public); err != nil {
+	if err := Map(c, vip, public); err != nil {
 		t.Error(err)
 	}
 	if len(ran) != 1 || !strings.Contains(ran[0].Stdin, "{ 198.18.0.1 : 140.82.0.1 }") {
@@ -61,7 +62,7 @@ func TestMap(t *testing.T) {
 		{injector, public, "not the virtual IP"},
 		{netip.MustParseAddr("198.18.0.3"), public, "not the virtual IP"},
 	} {
-		if err := c.Map(tc.vip, tc.addr); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := Map(c, tc.vip, tc.addr); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s to %s: %v, want %q", tc.vip, tc.addr, err, tc.want)
 		}
 	}
@@ -70,29 +71,17 @@ func TestMap(t *testing.T) {
 	}
 
 	// An error with several lines stays one answer.
-	execErr = errors.New("nft:\nno such map\n" + strings.Repeat("x", 2*maxLine))
-	if err := c.Map(vip, public); err == nil || !strings.Contains(err.Error(), "nft: no such map") {
+	execErr = errors.New("nft:\nno such map\n" + strings.Repeat("x", 1000))
+	if err := Map(c, vip, public); err == nil || !strings.Contains(err.Error(), "nft: no such map") {
 		t.Errorf("got %v", err)
 	}
 	execErr = nil
-	if err := c.Map(vip, public); err != nil {
+	if err := Map(c, vip, public); err != nil {
 		t.Errorf("after an error: %v", err)
 	}
 
 	l.Close()
 	if err := <-served; err != nil {
 		t.Error(err)
-	}
-}
-
-// An answer that comes too late must not pass for the next request's.
-func TestLostConnection(t *testing.T) {
-	ours, theirs := net.Pipe()
-	theirs.Close()
-	c := NewClient(ours)
-	for range 2 {
-		if err := c.Map(netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("140.82.0.1")); !errors.Is(err, ErrLost) {
-			t.Errorf("got %v, want ErrLost", err)
-		}
 	}
 }
