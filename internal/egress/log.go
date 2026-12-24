@@ -74,11 +74,11 @@ func (l *Log) lookup(box string, lk dns.Lookup) error {
 		b.missed++
 		return nil
 	}
+	b.budget -= size
 	if err := l.write(box, line); err != nil {
 		b.missed++
 		return err
 	}
-	b.budget -= size
 	b.missed = 0
 	if b.seen == nil || len(b.seen) >= maxSeen {
 		b.seen = map[string]time.Time{}

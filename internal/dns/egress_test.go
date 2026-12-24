@@ -73,10 +73,10 @@ func TestLearnTooMany(t *testing.T) {
 	name := dnsmessage.MustNewName("a.example.com.")
 	https := &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Priority: 1, Target: name}}
 	https.SetParam(dnsmessage.SVCParamIPv4Hint, make([]byte, 4*(maxAddresses+1)))
-	if _, _, err := learn(pack(t, dnsmessage.Message{Answers: []dnsmessage.Resource{
+	if _, addrs, err := learn(pack(t, dnsmessage.Message{Answers: []dnsmessage.Resource{
 		{Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET}, Body: https},
-	}})); err == nil {
-		t.Error("no error")
+	}})); err == nil || len(addrs) != maxAddresses {
+		t.Errorf("%d addresses, error %v", len(addrs), err)
 	}
 }
 

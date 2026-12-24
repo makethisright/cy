@@ -116,6 +116,9 @@ func TestAllowFails(t *testing.T) {
 		if len(sets.allowed) != 1 {
 			t.Errorf("%d writes, want 1", len(sets.allowed))
 		}
+		if got := records(t, h, "web"); len(got) != 1 {
+			t.Errorf("recorded %q, want the lookup", got)
+		}
 		sets.err = nil
 		if err := lookup(t, h, ci, "example.com.", "1.0.0.1"); err != nil {
 			t.Errorf("the other box: %v", err)

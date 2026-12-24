@@ -46,10 +46,10 @@ The resolver reports each answer for a box to a helper before it sends the answe
 
 1. It lowers every TTL in the answer that is longer than **12 hours**. An address therefore leaves the box's cache long before it leaves `resolved`.
 2. It sends the helper the box's address, the name, the type and every IPv4 address in the answer, including the address hints of HTTPS and SVCB records.
-3. The helper adds the public addresses to `resolved`, or restarts their 24 hours, and records the lookup. A full disk doesn't stop lookups: the helper logs the error.
+3. The helper records the lookup, and then adds the public addresses to `resolved` or restarts their 24 hours. The record comes first, so that a box can't avoid it, for example by filling its set. A full disk doesn't stop lookups: the helper logs the error.
 4. The resolver sends the answer.
 
-If the helper refuses or fails, or the answer has more than **64** addresses, the resolver answers with a server failure in `enforce` mode. In `audit` mode it logs the failure and sends the answer.
+If step 3 fails, or the answer has more than **64** addresses, the resolver answers with a server failure in `enforce` mode. In `audit` mode it logs the failure and sends the answer. The record of an answer with more addresses has the first 64.
 
 The helper writes the addresses for every answer, also if they are already in the set. A write takes about 50 microseconds, and nothing has to remember what a set contains when a box restarts. A failed write takes milliseconds, so after one, lookups of that box fail for a second without another try.
 
@@ -95,5 +95,5 @@ Records are lines of JSON in `/var/log/cyac-egress/<tenant>/<box>.jsonl`. Only r
 7. If the helper can't write to a set, lookups fail in `enforce` mode and work in `audit` mode.
 8. A lookup of a public name that resolves to a private address adds nothing to `resolved`.
 9. While one box looks up random names as fast as it can, lookups of another box take less than **20 milliseconds** longer at the 99th percentile.
-10. A box that looks up random names doesn't remove its earlier records of unresolved connections.
+10. A box that looks up random names doesn't remove its earlier records of unresolved connections, and a lookup is recorded even if the box's set is full.
 11. The rules also apply if `br_netfilter` loads after the box started.

@@ -46,11 +46,12 @@ func (s *Server) report(client *Client, from netip.Addr, h dnsmessage.Header, q 
 	capped, addrs, err := learn(ans)
 	if err == nil {
 		ans = capped
-		if s.Resolved == nil {
-			err = errors.New("no egress helper")
-		} else {
-			err = s.Resolved(Lookup{from, strings.ToLower(q.Name.String()), strings.TrimPrefix(q.Type.String(), "Type"), addrs})
-		}
+	}
+	// Also after an error, so that the lookup is recorded.
+	if s.Resolved == nil {
+		err = errors.New("no egress helper")
+	} else {
+		err = errors.Join(err, s.Resolved(Lookup{from, strings.ToLower(q.Name.String()), strings.TrimPrefix(q.Type.String(), "Type"), addrs}))
 	}
 	if err != nil {
 		s.logf("reporting %s %s for %s: %v", q.Name, q.Type, from, err)
@@ -62,13 +63,14 @@ func (s *Server) report(client *Client, from netip.Addr, h dnsmessage.Header, q 
 }
 
 // learn returns msg with no TTL over longestTTL, and every IPv4 address in
-// it. It fails if there are more than maxAddresses.
+// it. If there are more than maxAddresses, it returns the first ones and an
+// error.
 func learn(msg []byte) ([]byte, []netip.Addr, error) {
+	addrs, lowered := []netip.Addr{}, false
 	var m dnsmessage.Message
 	if err := m.Unpack(msg); err != nil {
-		return nil, nil, err
+		return nil, addrs, err
 	}
-	addrs, lowered := []netip.Addr{}, false
 	for _, section := range [][]dnsmessage.Resource{m.Answers, m.Authorities, m.Additionals} {
 		for i := range section {
 			r := &section[i]
@@ -89,7 +91,7 @@ func learn(msg []byte) ([]byte, []netip.Addr, error) {
 		}
 	}
 	if len(addrs) > maxAddresses {
-		return nil, nil, fmt.Errorf("%d addresses", len(addrs))
+		return nil, addrs[:maxAddresses], fmt.Errorf("%d addresses", len(addrs))
 	}
 	if !lowered {
 		return msg, addrs, nil

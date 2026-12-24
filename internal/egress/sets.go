@@ -2,6 +2,8 @@ package egress
 
 import (
 	"encoding/binary"
+	"errors"
+	"io/fs"
 	"net/netip"
 	"strconv"
 	"sync"
@@ -34,8 +36,9 @@ func (s *Sets) use(f func(*nftables.Conn) error) error {
 	}
 	err := f(s.c)
 	if err != nil {
-		go s.c.CloseLasting() // takes milliseconds
+		old := s.c
 		s.c = nil
+		go old.CloseLasting() // takes milliseconds
 	}
 	return err
 }
@@ -73,18 +76,26 @@ func (s *Sets) Allow(table string, addrs []netip.Addr) error {
 }
 
 // Unresolved is where the box connected to without a lookup, and when
-// first.
+// first. The error is fs.ErrNotExist if the box isn't running.
 func (s *Sets) Unresolved(table string) (map[Destination]time.Time, error) {
 	unresolved := set(table, render.Unresolved)
 	var entries []nftables.SetElement
+	missing := false
 	err := s.use(func(c *nftables.Conn) error {
 		// GetSetElements doesn't wrap the error that says that it is missing.
 		_, err := c.GetSetByName(unresolved.Table, unresolved.Name)
-		if err == nil {
-			entries, err = c.GetSetElements(unresolved)
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = true // normal for a stopped box: keep the connection
+			return nil
+		} else if err != nil {
+			return err
 		}
+		entries, err = c.GetSetElements(unresolved)
 		return err
 	})
+	if missing {
+		return nil, fs.ErrNotExist
+	}
 	if err != nil {
 		return nil, err
 	}

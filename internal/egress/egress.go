@@ -82,6 +82,10 @@ func (h *Helper) Handle(request string) error {
 	if err != nil {
 		return err
 	}
+	// First, so that a box can't avoid the record by making the rest fail.
+	if err := h.Log.lookup(box, l); err != nil {
+		log.Printf("recording a lookup of %s: %v", box, err)
+	}
 	var public []netip.Addr
 	for _, a := range l.Addresses {
 		if render.Public(a) && !slices.Contains(public, a) {
@@ -92,9 +96,6 @@ func (h *Helper) Handle(request string) error {
 		if err := h.allow(box, public); err != nil {
 			return fmt.Errorf("allowing %s: %w", box, err)
 		}
-	}
-	if err := h.Log.lookup(box, l); err != nil {
-		log.Printf("recording a lookup of %s: %v", box, err)
 	}
 	return nil
 }
