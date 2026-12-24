@@ -49,9 +49,9 @@ The resolver reports each answer for a box to a helper before it sends the answe
 3. The helper adds the public addresses to `resolved`, or restarts their 24 hours, and records the lookup. A full disk doesn't stop lookups: the helper logs the error.
 4. The resolver sends the answer.
 
-If the helper refuses or fails, the resolver answers with a server failure in `enforce` mode. In `audit` mode it logs the failure and sends the answer.
+If the helper refuses or fails, or the answer has more than **64** addresses, the resolver answers with a server failure in `enforce` mode. In `audit` mode it logs the failure and sends the answer.
 
-The helper writes the addresses for every answer, also if they are already in the set. A write takes about 50 microseconds, and nothing has to remember what a set contains when a box restarts.
+The helper writes the addresses for every answer, also if they are already in the set. A write takes about 50 microseconds, and nothing has to remember what a set contains when a box restarts. A failed write takes milliseconds, so after one, lookups of that box fail for a second without another try.
 
 ## The helper
 
@@ -68,7 +68,7 @@ Records are lines of JSON in `/var/log/cyac-egress/<tenant>/<box>.jsonl`. Only r
 {"time":"2026-12-24T10:00:07Z","address":"203.0.113.7","protocol":"tcp","port":443}
 ```
 
-- **Lookups.** The same answer is recorded at most once per hour.
+- **Lookups.** The same answer is normally recorded at most once per hour. It can be recorded again after the helper restarts, or after the box got 4,096 other answers.
 - **Unresolved connections.** The helper reads each `unresolved` set every **10 seconds**. The time is that of the first packet. The same destination is recorded at most once per hour, unless the helper restarts. Attempts in the last 10 seconds before a box stops can be missing, and so can those that don't fit in the set.
 - **Limits.** A file that reaches **32 MiB** replaces `<box>.jsonl.1`. Lookups of one box can use **200 bytes per second** on average, after a burst of **1 MiB**. The next record then has the number of lookups that are missing (`"missed"`). A box therefore can't push its records of the last day out by looking up random names, and never affects those of another box.
 

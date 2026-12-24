@@ -298,13 +298,9 @@ func serveEgress(tenant, socket string) error {
 	if dir == "" {
 		return errors.New("no LOGS_DIRECTORY: it comes from the unit's LogsDirectory=")
 	}
-	sets, err := egress.OpenSets()
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	h := &egress.Helper{File: dns.Path(dns.Dir, tenant), Tenant: tenant, Sets: sets, Log: &egress.Log{Dir: dir}}
+	h := &egress.Helper{File: dns.Path(dns.Dir, tenant), Tenant: tenant, Sets: &egress.Sets{}, Log: &egress.Log{Dir: dir}}
 	go h.Collect(ctx)
 	return serveHelper(ctx, socket, h.Handle)
 }

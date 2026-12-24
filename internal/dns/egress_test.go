@@ -69,6 +69,17 @@ func TestLearn(t *testing.T) {
 	}
 }
 
+func TestLearnTooMany(t *testing.T) {
+	name := dnsmessage.MustNewName("a.example.com.")
+	https := &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Priority: 1, Target: name}}
+	https.SetParam(dnsmessage.SVCParamIPv4Hint, make([]byte, 4*(maxAddresses+1)))
+	if _, _, err := learn(pack(t, dnsmessage.Message{Answers: []dnsmessage.Resource{
+		{Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET}, Body: https},
+	}})); err == nil {
+		t.Error("no error")
+	}
+}
+
 func TestReport(t *testing.T) {
 	ask := func(r *routerServer, from netip.Addr, name string) dnsmessage.RCode {
 		q := dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}

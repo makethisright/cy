@@ -2,6 +2,7 @@ package egress
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -18,12 +19,13 @@ import (
 
 type fakeSets struct {
 	allowed []string
+	err     error
 	found   map[string]map[Destination]time.Time
 }
 
 func (f *fakeSets) Allow(table string, addrs []netip.Addr) error {
 	f.allowed = append(f.allowed, fmt.Sprint(table, " ", addrs))
-	return nil
+	return f.err
 }
 
 func (f *fakeSets) Unresolved(table string) (map[Destination]time.Time, error) {
@@ -99,6 +101,30 @@ func TestHandle(t *testing.T) {
 			t.Errorf("a lookup of %s, which is not a box, was accepted", from)
 		}
 	}
+}
+
+// A failed write is slow, so one box must not cause many.
+func TestAllowFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, sets := newHelper(t)
+		sets.err = errors.New("full")
+		for range 3 {
+			if err := lookup(t, h, web, "example.com.", "1.0.0.1"); err == nil {
+				t.Error("no error")
+			}
+		}
+		if len(sets.allowed) != 1 {
+			t.Errorf("%d writes, want 1", len(sets.allowed))
+		}
+		sets.err = nil
+		if err := lookup(t, h, ci, "example.com.", "1.0.0.1"); err != nil {
+			t.Errorf("the other box: %v", err)
+		}
+		time.Sleep(time.Second)
+		if err := lookup(t, h, web, "example.com.", "1.0.0.1"); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestCollect(t *testing.T) {

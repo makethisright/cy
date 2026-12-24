@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	maxRequest = 1 << 20 // more than a DNS message of 64 KiB can turn into
+	maxRequest = 64 << 10
 	maxAnswer  = 512
 	timeout    = 5 * time.Second
 )

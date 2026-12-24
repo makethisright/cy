@@ -3,6 +3,7 @@ package dns
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"strings"
@@ -25,6 +26,11 @@ type Lookup struct {
 // longestTTL makes an address leave a box's cache well before it leaves
 // the set of addresses the box may connect to.
 const longestTTL = uint32(render.ResolvedFor / 2 / time.Second)
+
+// maxAddresses is more than any useful answer has. Without a limit, one box
+// could make the helper busy with thousands of addresses, while the others
+// wait.
+const maxAddresses = 64
 
 // firefoxCanary is the name that Firefox looks up to learn whether it may
 // use its own resolver. It uses the system's if the name doesn't exist.
@@ -56,7 +62,7 @@ func (s *Server) report(client *Client, from netip.Addr, h dnsmessage.Header, q 
 }
 
 // learn returns msg with no TTL over longestTTL, and every IPv4 address in
-// it.
+// it. It fails if there are more than maxAddresses.
 func learn(msg []byte) ([]byte, []netip.Addr, error) {
 	var m dnsmessage.Message
 	if err := m.Unpack(msg); err != nil {
@@ -81,6 +87,9 @@ func learn(msg []byte) ([]byte, []netip.Addr, error) {
 				addrs = append(addrs, hints(&b.SVCBResource)...)
 			}
 		}
+	}
+	if len(addrs) > maxAddresses {
+		return nil, nil, fmt.Errorf("%d addresses", len(addrs))
 	}
 	if !lowered {
 		return msg, addrs, nil

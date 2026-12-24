@@ -12,18 +12,32 @@ import (
 	"github.com/makethisright/cy/internal/render"
 )
 
-// Sets is the sets in the boxes' tables. It uses netlink and not nft,
-// because it writes before every answer to a box, and starting a process
-// takes a hundred times as long as the write.
+// Sets is the sets in the boxes' tables, in the netns that the process is
+// in. It uses netlink and not nft, because it writes before every answer to
+// a box, and starting a process takes many times as long as the write.
 type Sets struct {
 	mu sync.Mutex
-	c  *nftables.Conn
+	c  *nftables.Conn // nil until the first use, and after an error
 }
 
-// OpenSets opens the sets of the netns that the process is in.
-func OpenSets() (*Sets, error) {
-	c, err := nftables.New(nftables.AsLasting())
-	return &Sets{c: c}, err
+// use calls f with the connection. After an error, that can hold answers
+// that nothing read, so the next call gets a new one.
+func (s *Sets) use(f func(*nftables.Conn) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.c == nil {
+		c, err := nftables.New(nftables.AsLasting())
+		if err != nil {
+			return err
+		}
+		s.c = c
+	}
+	err := f(s.c)
+	if err != nil {
+		go s.c.CloseLasting() // takes milliseconds
+		s.c = nil
+	}
+	return err
 }
 
 func set(table, name string) *nftables.Set {
@@ -34,49 +48,60 @@ func set(table, name string) *nftables.Set {
 	}
 }
 
-// Allow adds addrs, which must all be different, or restarts the timeout of those that are there. The
-// kernel does that only for a new entry, so each is added, in case it is
-// missing, then deleted and added again, all in one transaction.
+// Allow adds addrs, which must all be different, or restarts the timeout of
+// those that are there. The kernel does that only for a new entry, so each
+// is added, in case it is missing, then deleted and added again, all in one
+// transaction.
 func (s *Sets) Allow(table string, addrs []netip.Addr) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	resolved := set(table, render.Resolved)
 	var entries []nftables.SetElement
 	for _, a := range addrs {
 		entries = append(entries, nftables.SetElement{Key: a.AsSlice()})
 	}
-	for _, change := range []func(*nftables.Set, []nftables.SetElement) error{
-		s.c.SetAddElements, s.c.SetDeleteElements, s.c.SetAddElements,
-	} {
-		if err := change(resolved, entries); err != nil {
+	return s.use(func(c *nftables.Conn) error {
+		if err := c.SetAddElements(resolved, entries); err != nil {
 			return err
 		}
-	}
-	return s.c.Flush()
+		if err := c.SetDeleteElements(resolved, entries); err != nil {
+			return err
+		}
+		if err := c.SetAddElements(resolved, entries); err != nil {
+			return err
+		}
+		return c.Flush()
+	})
 }
 
 // Unresolved is where the box connected to without a lookup, and when
 // first.
 func (s *Sets) Unresolved(table string) (map[Destination]time.Time, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	unresolved := set(table, render.Unresolved)
-	// GetSetElements doesn't wrap the error that says that it is missing.
-	if _, err := s.c.GetSetByName(unresolved.Table, unresolved.Name); err != nil {
-		return nil, err
-	}
-	entries, err := s.c.GetSetElements(unresolved)
+	var entries []nftables.SetElement
+	err := s.use(func(c *nftables.Conn) error {
+		// GetSetElements doesn't wrap the error that says that it is missing.
+		_, err := c.GetSetByName(unresolved.Table, unresolved.Name)
+		if err == nil {
+			entries, err = c.GetSetElements(unresolved)
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	out := map[Destination]time.Time{}
 	for _, e := range entries {
-		if len(e.Key) != 12 { // three fields, each padded to 4 bytes
+		// The key is address, protocol and port, each padded to 4 bytes.
+		if len(e.Key) != 12 {
 			continue
 		}
-		d := Destination{netip.AddrFrom4([4]byte(e.Key)), protocol(e.Key[4]), binary.BigEndian.Uint16(e.Key[8:])}
-		out[d] = now.Add(e.Expires - render.UnresolvedFor)
+		d := Destination{
+			Address:  netip.AddrFrom4([4]byte(e.Key)),
+			Protocol: protocol(e.Key[4]),
+			Port:     binary.BigEndian.Uint16(e.Key[8:]),
+		}
+		age := render.UnresolvedFor - e.Expires
+		out[d] = now.Add(-age)
 	}
 	return out, nil
 }

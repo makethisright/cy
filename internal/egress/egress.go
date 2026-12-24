@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/makethisright/cy/internal/conf"
@@ -52,7 +53,17 @@ type Helper struct {
 	}
 	Log *Log
 
+	mu     sync.Mutex
+	boxes  map[netip.Addr]string // as of loaded
+	loaded time.Time
+	failed map[string]failure // by box, for allow
+
 	recorded map[string]map[Destination]time.Time // by box, for Collect
+}
+
+type failure struct {
+	at  time.Time
+	err error
 }
 
 func (h *Helper) table(box string) string {
@@ -65,13 +76,11 @@ func (h *Helper) Handle(request string) error {
 	if err := json.Unmarshal([]byte(request), &l); err != nil {
 		return err
 	}
-	z, err := dns.ReadZone(h.File)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	box, err := h.boxAt(l.From)
 	if err != nil {
 		return err
-	}
-	box, ok := z.Boxes()[l.From]
-	if !ok {
-		return fmt.Errorf("%s is not a box", l.From)
 	}
 	var public []netip.Addr
 	for _, a := range l.Addresses {
@@ -80,7 +89,7 @@ func (h *Helper) Handle(request string) error {
 		}
 	}
 	if len(public) > 0 {
-		if err := h.Sets.Allow(h.table(box), public); err != nil {
+		if err := h.allow(box, public); err != nil {
 			return fmt.Errorf("allowing %s: %w", box, err)
 		}
 	}
@@ -88,6 +97,43 @@ func (h *Helper) Handle(request string) error {
 		log.Printf("recording a lookup of %s: %v", box, err)
 	}
 	return nil
+}
+
+// boxAt is the name of the box at addr. It reads the zone again if it is
+// more than a second old, or doesn't have the box.
+func (h *Helper) boxAt(addr netip.Addr) (string, error) {
+	box, ok := h.boxes[addr]
+	if !ok || time.Since(h.loaded) > time.Second {
+		z, err := dns.ReadZone(h.File)
+		if err != nil {
+			return "", err
+		}
+		h.boxes, h.loaded = z.Boxes(), time.Now()
+		box, ok = h.boxes[addr]
+	}
+	if !ok {
+		return "", fmt.Errorf("%s is not a box", addr)
+	}
+	return box, nil
+}
+
+// allow lets box connect to addrs. After an error, it tries again only
+// after a second: a failed write takes the kernel milliseconds, and a box
+// whose set is full could make the others wait.
+func (h *Helper) allow(box string, addrs []netip.Addr) error {
+	if f, ok := h.failed[box]; ok && time.Since(f.at) < time.Second {
+		return f.err
+	}
+	err := h.Sets.Allow(h.table(box), addrs)
+	if err == nil {
+		delete(h.failed, box)
+		return nil
+	}
+	if h.failed == nil {
+		h.failed = map[string]failure{}
+	}
+	h.failed[box] = failure{time.Now(), err}
+	return err
 }
 
 // Collect records connections without a lookup until ctx ends.
@@ -117,18 +163,20 @@ func (h *Helper) collect() {
 			continue // the box isn't running
 		} else if err != nil {
 			log.Printf("reading the connections of %s: %v", box, err)
-			found = h.recorded[box]
+			now[box] = h.recorded[box]
+			continue
 		}
-		now[box] = found
+		now[box] = map[Destination]time.Time{}
 		for d, first := range found {
 			// An entry that expired and came back is a new connection. The
 			// time is computed, so the same entry's can differ a little.
-			if old, ok := h.recorded[box][d]; ok && first.Sub(old) < time.Minute {
-				continue
+			if old, ok := h.recorded[box][d]; !ok || first.Sub(old) >= time.Minute {
+				if err := h.Log.unresolved(box, d, first); err != nil {
+					log.Printf("recording a connection of %s: %v", box, err)
+					continue // and try again next time
+				}
 			}
-			if err := h.Log.unresolved(box, d, first); err != nil {
-				log.Printf("recording a connection of %s: %v", box, err)
-			}
+			now[box][d] = first
 		}
 	}
 	h.recorded = now

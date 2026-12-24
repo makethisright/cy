@@ -104,7 +104,7 @@ func (l *Log) unresolved(box string, d Destination, first time.Time) error {
 func (l *Log) write(box string, line []byte) error {
 	path := filepath.Join(l.Dir, box+".jsonl")
 	info, err := os.Stat(path)
-	if err == nil && info.Size()+int64(len(line)) >= maxFile {
+	if err == nil && info.Size()+int64(len(line)+1) > maxFile {
 		err = os.Rename(path, path+".1")
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
