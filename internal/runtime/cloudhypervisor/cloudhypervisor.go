@@ -94,11 +94,17 @@ func (r Runtime) Start(m *driver.Machine) error {
 	cmdline := fmt.Sprintf("console=%s ip=%s::%s:%s:%s:eth0:off",
 		console, m.Addr.IP, gw, mask, m.Init.Hostname)
 
-	log, in, err := driver.OpenConsole(m)
+	log, err := os.OpenFile(m.ConsoleLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
+	// Read-write, so it never sees EOF while nobody is attached and the open
+	// never blocks.
+	in, err := os.OpenFile(m.ConsoleIn, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
 	defer in.Close()
 	// With --serial tty, Cloud Hypervisor's stdin and stdout are the guest
 	// serial console.

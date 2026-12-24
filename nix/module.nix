@@ -1,7 +1,7 @@
 # Host setup for cyac on NixOS. Import via the flake:
 #
 #   imports = [ cyacrt.nixosModules.default ];
-#   services.cyac = { enable = true; dataset = "rpool/cyac"; };
+#   services.cyac = { enable = true; buildGuestKernel = true; dataset = "rpool/cyac"; };
 self:
 {
   config,

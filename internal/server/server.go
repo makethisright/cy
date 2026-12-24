@@ -687,7 +687,7 @@ func (s *Server) console(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	if in == io.Discard {
-		fmt.Fprintf(conn, "[output only: %s is stopped, or its init doesn't read the console]\r\n", name)
+		fmt.Fprintf(conn, "[output only: %s is stopped]\r\n", name)
 	}
 	slog.Info("console attached", "box", name)
 	defer slog.Info("console detached", "box", name)

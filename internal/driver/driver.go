@@ -40,22 +40,6 @@ type Addr struct {
 	Gateway netip.Addr
 }
 
-// OpenConsole opens m's console for a runtime to hand to the init: the log
-// for appending output, and the input FIFO read-write, so it never sees EOF
-// while nobody is attached and never blocks on open.
-func OpenConsole(m *Machine) (log, in *os.File, err error) {
-	log, err = os.OpenFile(m.ConsoleLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, nil, err
-	}
-	in, err = os.OpenFile(m.ConsoleIn, os.O_RDWR, 0)
-	if err != nil {
-		log.Close()
-		return nil, nil, err
-	}
-	return log, in, nil
-}
-
 // Runtime boots and stops a box's disk.
 type Runtime interface {
 	// Available reports why this host can't use the runtime, or nil.

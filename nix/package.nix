@@ -54,7 +54,7 @@ buildGoModule {
     "cmd/cyac-inject"
     "cmd/cyac-wg"
   ];
-  # cyac-init runs in VMs and images, so it must be static.
+  # cyac-init runs before, and beside, any image, so it must be static.
   env.CGO_ENABLED = 0;
 
   nativeBuildInputs = [

@@ -1,6 +1,6 @@
-// Package agent is what the daemon shares with cyac-init, the PID 1 cyac
-// gives VMs and init-less boxes: the box's init config, the initramfs that
-// carries both into a VM, and the HTTP/WebSocket protocol over vsock.
+// Package agent is what the daemon shares with cyac-init, the first process
+// in every box: the box's init config, the initramfs that carries both into
+// the VM, and the HTTP/WebSocket protocol over vsock.
 package agent
 
 import (
