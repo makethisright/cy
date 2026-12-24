@@ -70,8 +70,8 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 | :--- | :--- | :--- |
 | `cybox@<box>` | each box | Runs the box. |
 | `cynetwork@<network>` | each network | Creates the bridge. |
-| `cyrouter@<tenant>` | each tenant with routes | Creates the router. |
-| `cydns@<tenant>`, `cymap@<tenant>` | each tenant with routes | Run the resolver and its helper. |
+| `cyrouter@<tenant>` | each tenant with routes or services | Creates the router. |
+| `cydns@<tenant>`, `cymap@<tenant>` | the same tenants | Run the resolver and its helper. |
 | `cyns@<service>` | each service with `Unit=` | Creates the service's network namespace. |
 | `cyattach@<service>` | each service with `Unit=` | Adds the routes to the service while its units run. |
 | `<unit>.d/50-cyac.conf` | each `Unit=` | Puts the unit in the service's namespace. |
@@ -80,11 +80,11 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 - A box starts its network, a network its tenant's router and the services its routes lead to, and a service those of its own routes. Boxes don't wait for services.
 - Stopping `cyac.target` stops all of these.
 - Restarting a network or router leaves boxes and services running. When it starts again, it reattaches their ports and links.
-- After changing a `Route=`, run `systemctl daemon-reload` and `systemctl restart cyrouter@<tenant>`. After adding the first route to a network or removing the last, also restart its boxes.
+- After changing a `Route=`, run `systemctl daemon-reload` and `systemctl restart cyrouter@<tenant>`. After adding the first route to a network or removing the last, also restart its boxes. If the tenant has no routes or services left, stop its router instead.
 - Networks and routers stay active (`Type=oneshot`, `RemainAfterExit=yes`) until stopped explicitly or via `cyac.target`.
-- Invalid files or broken references still generate a unit that runs `cyac-generator -check <kind> <name>` and fails with the error in `systemctl status`.
+- An invalid file or broken reference still generates a unit of its kind, such as `cyservice@<name>`, that runs `cyac-generator -check <kind> <name>` and fails with the error in `systemctl status`.
 
-All but `cydns@` and `cymap@` invoke `cyac run start|stop <kind> <name>`. On start, `cyac` renders up and down commands (`ip`, `nft`, and `sysctl`). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`.
+`cybox@`, `cynetwork@`, `cyrouter@`, `cyns@` and `cyattach@` invoke `cyac run start|stop <kind> <name>`. On start, `cyac` renders up and down commands (`ip`, `nft`, and `sysctl`). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`.
 
 ## Leases
 
@@ -96,7 +96,7 @@ Config files contain no IP addresses. On start, `cyac` assigns each object stick
 - Once an object is absent from the conf directory and stopped, its leases return to the pool.
 - New objects receive an unused number first, or the least recently freed number.
 
-## Workload States
+## Box States
 
 `cyac run start` supervises each box and reports state transitions to the daemon. It also serves current state on a socket in `/run/cyac-run` for daemon restarts. `cyac run stop` reports `stopping: cleaning up` and `stopped`. Only root processes (`uid == 0`) may report states.
 

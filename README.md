@@ -66,7 +66,7 @@ The pipeline from config file to running box uses one package per stage; the fir
 | `internal/conf` | Parses and validates INI config files. |
 | `internal/units`, `cmd/cyac-generator` | Generates systemd units from config files. |
 | `internal/render` | Renders `ip`, `nft`, `sysctl`, and `wg` plans. |
-| `internal/run` | Runs plans, manages disks, and supervises workloads. |
+| `internal/run` | Runs plans, manages disks, and supervises boxes. |
 | `internal/driver`, `internal/runtime/*` | Runtime interface (`cloudhypervisor`, `runc`/`runsc`). |
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and address leases. |
 | `internal/dns`, `internal/mapping` | Per-tenant `cyac dns` resolver (`cydns@`) and its helper (`cymap@`). |

@@ -308,7 +308,8 @@ func ServiceNetwork(c *conf.Config, s *conf.Service) Plan {
 // the virtual IPs it accepts connections on.
 func serviceLink(p *Plan, c *conf.Config, s *conf.Service) {
 	ns, l := ServiceNetns(s.Name), linkOf(s)
-	p.vethLink(ns, routerIf, l.far, RouterNetns(conf.TenantOf(s.Name)), l.ifname, l.router, ns, l.router.Addr())
+	p.veth(ns, routerIf, l.far, RouterNetns(conf.TenantOf(s.Name)), l.ifname, l.router)
+	p.ip(ns, "route", "add", "default", "via", l.router.Addr().String())
 	if s.IsExit() {
 		return
 	}

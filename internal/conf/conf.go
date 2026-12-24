@@ -343,6 +343,9 @@ func CheckNew(dir, kind, full string, data []byte) error {
 }
 
 func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
+	if kind == kindGateway {
+		return fmt.Errorf("%s is replaced by Route= and %s: see docs/networking-and-services.md", kindGateway, KindService)
+	}
 	sec, err := parseSection(r, sections[kind])
 	if err != nil {
 		return err
@@ -352,8 +355,6 @@ func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
 	switch kind {
 	case KindNetwork:
 		return c.parseNetwork(full, ref, sec)
-	case kindGateway:
-		return fmt.Errorf("%s is replaced by Route= and %s: see docs/networking-and-services.md", kindGateway, KindService)
 	case KindService:
 		return c.parseService(full, ref, sec)
 	case KindBox:

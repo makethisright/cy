@@ -200,7 +200,7 @@ The router must not translate source addresses between a network and a service. 
 
 ### Virtual IPs
 
-Each pair of a name and a service in a tenant has a virtual IP from **198.18.0.0/15**, leased like other addresses. Gateways already refuse to forward that range to the internet. Leasing per pair prevents collisions when two clients route one name to different services, or when two exits resolve it to different addresses.
+Each pair of a name and a service in a tenant has a virtual IP from **198.18.0.0/15**, leased like other addresses. The router never forwards that range to the internet. Leasing per pair prevents collisions when two clients route one name to different services, or when two exits resolve it to different addresses.
 
 | Route target | What the router does with the virtual IP |
 | :--- | :--- |

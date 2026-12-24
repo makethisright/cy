@@ -142,7 +142,7 @@ func (r *Runner) store() box.Store {
 		Images: box.Images{Dir: filepath.Join(r.State, "images"), Dataset: r.Dataset + "/images"}}
 }
 
-// PruneImages destroys the images no workload needs (see box.Images.Prune).
+// PruneImages destroys the images no box needs (see box.Images.Prune).
 func (r *Runner) PruneImages(before time.Time) ([]string, error) {
 	return r.store().Images.Prune(before)
 }

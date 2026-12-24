@@ -129,7 +129,8 @@ To enable it:
 1. Add `Route=nanogpt.cyac.internal service:nanogpt` to the target `.cynetwork` file.
 2. Run `systemctl daemon-reload`.
 3. Run `systemctl restart cyrouter@default`. Boxes and services keep running.
-4. Call `http://nanogpt.cyac.internal/...` from a box on that network.
+4. If the network had no routes before, restart its boxes.
+5. Call `http://nanogpt.cyac.internal/...` from a box on that network.
 
 `cyac-inject` reads `-value-file` once at start; restart its unit after updating the secret.
 
@@ -148,11 +149,11 @@ To enable it:
 
 ## Migrating from `cygateway`
 
-Before routes, networks attached gateways and container services. `cyac` rejects those files. Run `systemctl stop cyac.target` before you upgrade, then change the files:
+Before routes, networks attached gateways and container services. `cyac` rejects those files. Run `systemctl stop cyac.target` before you upgrade, change the files as in the table, and then run `systemctl daemon-reload` and `systemctl start cyac.target`:
 
 | Before | After |
 | :--- | :--- |
-| `cygateway` with `Kind=direct` | Nothing. `DNS=` and `Uplink=` go in `direct.cyservice`. |
+| `cygateway` with `Kind=direct` | Delete the file. `DNS=` and `Uplink=` go in `direct.cyservice`. |
 | `cygateway` with `Kind=wireguard` | A `cyservice` with `Unit=` and `Exit=wg0`, and [a unit](#wireguard) |
 | `Attach=gateway:<name>` | `Route=default service:<name>`, or `service:direct` |
 | `Attach=service:<name>` | `Route=<name>.cyac.internal service:<name>` |

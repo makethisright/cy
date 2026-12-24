@@ -58,11 +58,6 @@ func (p *Plan) attach(port, br string) {
 	p.ip("", "link", "set", port, "up")
 }
 
-func (p *Plan) vethLink(nsA, ifA string, pfxA netip.Prefix, nsB, ifB string, pfxB netip.Prefix, defaultNs string, via netip.Addr) {
-	p.veth(nsA, ifA, pfxA, nsB, ifB, pfxB)
-	p.ip(defaultNs, "route", "add", "default", "via", via.String())
-}
-
 func (p *Plan) veth(nsA, ifA string, pfxA netip.Prefix, nsB, ifB string, pfxB netip.Prefix) {
 	p.ip(nsA, "link", "add", ifA, "type", "veth", "peer", "name", ifB, "netns", nsB)
 	p.addrUp(nsA, ifA, pfxA)
