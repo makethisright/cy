@@ -1,6 +1,6 @@
 # Routes and Services
 
-Status: **in progress**. Configuration, address leases, the router's rules, the resolver and `cyac-wg` exist as code, but no unit uses them yet and `cyac` still rejects this configuration format.
+Status: **in progress**. Configuration, address leases, the router's rules, the resolver, `cyac-wg` and the units exist as code, but `cyac` still rejects this configuration format.
 
 This spec replaces `cygateway` and the container-based `cyservice` with one model:
 
@@ -114,14 +114,17 @@ The unit's author is responsible for its sandbox, with two limits:
 - `PrivateUsers=yes` removes the unit's capabilities in the service's namespace. A unit with `CAP_NET_ADMIN` must not use it.
 - A unit that configures interfaces needs `AF_NETLINK` in `RestrictAddressFamilies=`.
 
+Don't enable a service's unit yourself, such as with `WantedBy=`. The routes that lead to the service start it. If the `cyservice` file is gone or invalid, the unit has no drop-in, and starting it runs it in the host's namespace.
+
 A service must not depend on local state, so that a restart is always safe.
 
 ### Lifecycle
 
 | Unit | Does |
 | :--- | :--- |
-| `cyrouter@<tenant>` | Creates the tenant's router, with every policy rule and an `unreachable` route in every exit's table. |
+| `cyrouter@<tenant>` | Creates the tenant's router, with every policy rule and an `unreachable` route in every exit's table. `Wants=cyattach@` for every service that a route leads to, so a router that was stopped gets its routes back. |
 | `cydns@<tenant>` | Runs the tenant's resolver in the router. Active once it answers queries. |
+| `cymap@<tenant>` | Runs the helper that installs mappings (see [Resolver](#resolver)). |
 | `cyns@<service>` | Creates the namespace, its link to the router, its `resolv.conf` and its firewall. `Wants=` and `After=` the router. |
 | `<Unit=>` | Runs the service, or creates the exit interface and stays active (`RemainAfterExit=yes`). |
 | `cyattach@<service>` | Adds the route to the service in the router, and the route to the exit interface in the service's namespace. `BindsTo=` and `After=` every `Unit=` of the service. `PartOf=` and `After=` the router, so a router restart adds the routes again. |
@@ -130,7 +133,7 @@ A service must not depend on local state, so that a restart is always safe.
 
 **Start.** `cynetwork@` has `Wants=cyattach@<service>` for each of its routes, and that pulls in the service's units. A service's units have `Wants=` and `After=` on `cyattach@` of each next hop, so a tunnel can resolve its `Endpoint=` through its own routes. Boxes don't wait for services: until a service is attached, its traffic is dropped.
 
-**Stop.** When a unit of the service stops, systemd stops `cyattach@` first. The namespace stays, so the unit can start again without the router changing. A unit that creates an interface must therefore replace one that is left from a failed stop. Starting the unit again starts `cyattach@` again. Clients of the service don't restart.
+**Stop.** When any unit of the service stops, systemd stops `cyattach@` first. The namespace stays, so the unit can start again without the router changing. A unit that creates an interface must therefore replace one that is left from a failed stop. Starting the unit again starts `cyattach@` again. Clients of the service don't restart.
 
 A service that needs setup privileges uses two `Unit=` lines: a oneshot that creates the interface, and a confined daemon ordered after it. They must be separate units because every command of a unit can read all of its `LoadCredential=` secrets.
 
@@ -206,7 +209,7 @@ Each pair of a name and a service in a tenant has a virtual IP from **198.18.0.0
 
 The service's namespace must accept only its own virtual IPs. With the whole range as local, the service couldn't connect to names that its own routes resolve to a virtual IP. A new route to a running service adds a `/32` and doesn't restart it. A router restart also removes the addresses of routes that are gone.
 
-A mapping contains one real address, the first in the resolver's answer. The next lookup replaces it. A mapping doesn't expire, because the exit it uses never changes. A virtual IP with no mapping is dropped.
+A mapping contains one real address, the first in the resolver's answer. The next lookup replaces it. A mapping doesn't expire, because the exit it uses never changes. A virtual IP that leads to an exit but has no mapping is unreachable, and the router resets TCP connections to it. After a router restart, a client that reuses an open connection then connects again, instead of waiting for a timeout.
 
 Returning a virtual IP lets two names on one CDN address use different routes. It also ensures a box with a stale DNS cache hits a dropped address instead of its `default` route.
 

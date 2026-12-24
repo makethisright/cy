@@ -31,6 +31,9 @@ up:
     		type nat hook prerouting priority dstnat;
     		dnat ip to ip daddr map @mapping
     	}
+    	chain unmapped {
+    		type filter hook prerouting priority 0; policy accept;
+    	}
     	chain input {
     		type filter hook input priority 0; policy drop;
     		iifname "lo" accept
@@ -163,6 +166,11 @@ up:
     	chain translate {
     		type nat hook prerouting priority dstnat;
     		dnat ip to ip daddr map @mapping
+    	}
+    	chain unmapped {
+    		type filter hook prerouting priority 0; policy accept;
+    		ip daddr { 198.18.0.1 } meta l4proto tcp reject with tcp reset
+    		ip daddr { 198.18.0.2 } meta l4proto tcp reject with tcp reset
     	}
     	chain input {
     		type filter hook input priority 0; policy drop;
@@ -424,6 +432,7 @@ up:
   ip -n cyrt-default link set s0 up
   ip -n cysvc-mullvad route add default via 10.42.255.0
 down:
+  ip -n cysvc-mullvad link del router
   ip netns del cysvc-mullvad
 
 ==> cyattach mullvad <==
@@ -467,6 +476,7 @@ up:
   ip -n cyrt-acme link set s1 up
   ip -n cysvc-mullvad.acme route add default via 10.42.255.2
 down:
+  ip -n cysvc-mullvad.acme link del router
   ip netns del cysvc-mullvad.acme
 
 ==> cyattach mullvad.acme <==
@@ -498,6 +508,7 @@ up:
   ip -n cysvc-nanogpt addr flush dev lo to 198.18.0.0/15
   ip -n cysvc-nanogpt addr add 198.18.0.3/32 dev lo
 down:
+  ip -n cysvc-nanogpt link del router
   ip netns del cysvc-nanogpt
 
 ==> cyattach nanogpt <==

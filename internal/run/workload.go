@@ -69,7 +69,7 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		m.Data, m.Init.Volumes = st.DataPath(b.Name), vols
 	}
 	m.Addr = driver.Addr{IP: b.Address, Prefix: n.Prefix().Bits()}
-	if n.Gateway != "" {
+	if !n.Sealed() {
 		// The gateway's resolver listens on the router's address.
 		m.Addr.Gateway, m.Init.DNS = n.Router(), n.Router().String()
 	}

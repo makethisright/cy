@@ -41,6 +41,9 @@ func LoadRoutes(dir string) (*Config, []Problem, error) {
 	return loadInto(&Config{routed: true}, dir)
 }
 
+// Routed reports whether c came from LoadRoutes.
+func (c *Config) Routed() bool { return c.routed }
+
 var (
 	hostname = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\-]+(@[A-Za-z0-9:_.\\-]+)?\.service$`)
@@ -230,6 +233,11 @@ func (c *Config) addDirect(broken []Problem) {
 	}
 }
 
+// RoutesIn is every distinct route of tenant, sorted.
+func (c *Config) RoutesIn(tenant string) []Route {
+	return slices.DeleteFunc(c.routes(), func(r Route) bool { return TenantOf(r.Service) != tenant })
+}
+
 // routes is every distinct route, sorted.
 func (c *Config) routes() []Route {
 	seen := map[Route]bool{}
@@ -269,6 +277,18 @@ func (c *Config) VIPsOf(s string) []netip.Addr {
 // direct one that no route uses.
 func (c *Config) Linked(s *Service) bool {
 	return !s.Direct || slices.ContainsFunc(c.routes(), func(r Route) bool { return r.Service == s.Name })
+}
+
+// Attached lists the services with units that routes lead to, sorted. A
+// direct service has no units: its tenant's router has its uplink.
+func (c *Config) Attached(routes []Route) []string {
+	seen := map[string]bool{}
+	for _, r := range routes {
+		if !c.Services[r.Service].Direct {
+			seen[r.Service] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // RouterTenants lists the tenants that need a router, sorted.

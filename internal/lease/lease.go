@@ -20,6 +20,10 @@ import (
 	"github.com/makethisright/cy/internal/conf"
 )
 
+// VIP is the kind that owns the lease of a virtual IP. Its name is
+// <service>/<routed name>.
+const VIP = "vip"
+
 type slot struct {
 	owner string
 	mod   time.Time
@@ -89,7 +93,7 @@ func assign(dir string, c *conf.Config, live func(kind, name string) bool) error
 	}
 	c.VIPs = map[conf.Route]netip.Addr{}
 	for _, r := range c.NameRoutes() {
-		wants = append(wants, want{"vip", "vip/" + r.Service + "/" + r.Name, 1, conf.MaxVIPIndex,
+		wants = append(wants, want{"vip", VIP + "/" + r.Service + "/" + r.Name, 1, conf.MaxVIPIndex,
 			func(i int) { c.VIPs[r] = conf.VIPAddr(i) }})
 	}
 

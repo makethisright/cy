@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/makethisright/cy/internal/api"
@@ -64,7 +65,7 @@ func Command(log io.Writer) Exec {
 type Runner struct {
 	Conf string // conf dir to render from
 	Dir  string // where records go
-	DNS  string // where the gateways' zone files go (see package dns); "" writes none
+	DNS  string // where the resolvers' zone files go (see package dns); "" writes none
 	// Leases is where package lease keeps the numbers that pick
 	// networks', gateways', services' and boxes' addresses.
 	Leases string
@@ -79,13 +80,15 @@ type Runner struct {
 	// Report tells the daemon what a box or service is doing (see
 	// supervisor); nil tells no one.
 	Report func(kind, name string, st api.State) error
+
+	load func(dir string) (*conf.Config, []conf.Problem, error) // conf.Load if nil
 }
 
 // Start brings kind/name up. It first clears whatever an earlier run left
 // behind, so a start after a crash doesn't trip over its own objects, and
-// it undoes a half-finished Up before returning its error. A gateway or
-// network is done once its plan ran; a box or service runs in the
-// foreground until it exits or ctx ends, and is supervised meanwhile.
+// it undoes a half-finished Up before returning its error. A box or
+// service runs in the foreground until it exits or ctx ends, and is
+// supervised meanwhile; everything else is done once its plan ran.
 func (r *Runner) Start(ctx context.Context, kind, name string) error {
 	if !isWorkload(kind) {
 		return r.start(ctx, kind, name, nil)
@@ -107,22 +110,26 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 }
 
 func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) error {
-	c, probs, err := conf.Load(r.Conf)
+	load := r.load
+	if load == nil {
+		load = conf.Load
+	}
+	c, probs, err := load(r.Conf)
 	if err != nil {
 		return err
 	}
+	file := kind // the kind of file that kind comes from
+	if kind == conf.KindNetns || kind == conf.KindAttach {
+		file = conf.KindService
+	}
 	for _, p := range probs {
-		if p.Kind == kind && p.Name == name {
+		if p.Kind == file && p.Name == name {
 			return p.Err
 		}
 	}
 	// Every start gives new objects their numbers, and frees those of
 	// objects that are gone and no longer running.
-	running := func(kind, name string) bool {
-		_, err := os.Stat(r.path(kind, name))
-		return err == nil
-	}
-	if err := lease.Assign(r.Leases, c, running); err != nil {
+	if err := lease.Assign(r.Leases, c, r.running); err != nil {
 		return err
 	}
 	// Every start brings the resolvers' zones up to date with the conf.
@@ -154,10 +161,46 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 		if s := c.Services[name]; s != nil {
 			return r.service(ctx, c, s, sup)
 		}
+	case conf.KindRouter:
+		if c.Routed() && slices.Contains(c.RouterTenants(), name) {
+			return r.up(kind, name, render.Router(c, name))
+		}
+	case conf.KindNetns:
+		if s := c.Services[name]; c.Routed() && s != nil && !s.Direct {
+			if r.DNS != "" {
+				if err := dns.WriteResolvConf(r.DNS, s); err != nil {
+					return err
+				}
+			}
+			return r.up(kind, name, render.ServiceNetwork(c, s))
+		}
+	case conf.KindAttach:
+		if s := c.Services[name]; c.Routed() && s != nil && !s.Direct {
+			return r.up(kind, name, render.Attach(c, s))
+		}
 	default:
 		return fmt.Errorf("unknown kind %q", kind)
 	}
 	return fmt.Errorf("no %s %s in the conf", kind, name)
+}
+
+// running reports whether the owner of a lease still uses it. A tenant's
+// router has rules for the addresses of all its networks and services, so
+// those stay in use until it stops.
+func (r *Runner) running(kind, name string) bool {
+	exists := func(kind, name string) bool {
+		_, err := os.Stat(r.path(kind, name))
+		return err == nil
+	}
+	switch kind {
+	case conf.KindNetwork:
+		return exists(kind, name) || exists(conf.KindRouter, conf.TenantOf(name))
+	case conf.KindService, lease.VIP:
+		service, _, _ := strings.Cut(name, "/")
+		return exists(conf.KindService, service) || exists(conf.KindNetns, service) ||
+			exists(conf.KindRouter, conf.TenantOf(service))
+	}
+	return exists(kind, name)
 }
 
 // tunnel reads wireguard gateway g's wg-quick file from where its unit's
