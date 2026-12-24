@@ -127,6 +127,23 @@ func MAC(addr netip.Addr) string {
 const private = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, " +
 	"172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }"
 
+var privateRanges = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range strings.Split(strings.Trim(private, "{ }"), ", ") {
+		if !strings.Contains(s, "/") {
+			s += "/32"
+		}
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// Public reports whether addr is an IPv4 address that gateways and
+// routers forward to.
+func Public(addr netip.Addr) bool {
+	return addr.Is4() && !slices.ContainsFunc(privateRanges, func(p netip.Prefix) bool { return p.Contains(addr) })
+}
+
 // Gateway is the plan for cygateway@<g>: its netns, its uplink, and the
 // firewall that lets legs out through the uplink and nowhere else. If it
 // comes back while networks and services on it kept running, it puts

@@ -1,6 +1,6 @@
 # Routes and Services
 
-Status: **in progress**. Configuration, address leases and the router's rules exist as code, but `cyac` doesn't use them yet and still rejects this configuration format.
+Status: **in progress**. Configuration, address leases, the router's rules, the resolver and `cyac-wg` exist as code, but no unit uses them yet and `cyac` still rejects this configuration format.
 
 This spec replaces `cygateway` and the container-based `cyservice` with one model:
 
@@ -178,7 +178,7 @@ AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 ```
 
-`cyac-wg` is the current `wg-quick` parser as a small binary. It creates `wg0` inside the service's namespace, so the encrypted packets follow the service's own routes. WireGuard inside WireGuard is therefore one more route.
+`cyac-wg` is the current `wg-quick` parser as a small binary. It creates `wg0` inside the service's namespace, so the encrypted packets follow the service's own routes. WireGuard inside WireGuard is therefore one more route. It logs and ignores `DNS=` in the file: the resolver uses `DNS=` from the `cyservice`.
 
 Each tenant that uses WireGuard has its own service, unit and key. Two interfaces must not use the same key: the peer keeps one endpoint per key, so they would interrupt each other. `cyac` doesn't read the key and can't detect this.
 
@@ -218,7 +218,9 @@ The resolver identifies its client by source address and applies that client's r
 | :--- | :--- |
 | Name routed to a service that accepts connections | The virtual IP. |
 | Name routed to an exit | Look up the real address through that exit, install the mapping, then answer with the virtual IP. |
-| AAAA, HTTPS or SVCB for a routed name | No records. They could contain real addresses or ECH keys. |
+| AAAA, HTTPS, SVCB or ANY for a routed name | No records. They could contain real addresses or ECH keys. |
+| Other types for a name routed to a service that accepts connections | No records. |
+| Other types for a name routed to an exit | Forward it through that exit. |
 | `<box>.cyac.internal`, on the client's network | The box's address, as today. |
 | Any other name under `cyac.internal` | The name doesn't exist. It is never forwarded. |
 | Any other name, client has `default` | Forward it through the `default` exit. |
@@ -232,7 +234,9 @@ The resolver selects the exit by binding its socket to the router's address on t
 
 The router's output firewall allows the resolver to reach only port **53** at each exit's `DNS=`, from that exit's link address. This `DNS=` address may be private, for example Mullvad's **10.64.0.1**. The private-range drop for clients still applies.
 
-The resolver stays unprivileged. A separate helper installs mappings. It accepts only a virtual IP that a route defines, and an address that is not private.
+The resolver stays unprivileged. A separate helper installs mappings. It accepts only the virtual IP of a name routed to an exit, and an address that is not private. If it refuses or fails, the resolver answers with a server failure and not with the virtual IP.
+
+The helper listens on a Unix socket that only root can open. The resolver's unit uses `OpenFile=`, so systemd connects to it and passes the connection. The resolver exits if it loses the connection, so that systemd restarts it with a new one.
 
 ### Packet rules
 
@@ -251,6 +255,7 @@ These rules prevent traffic from leaving through the wrong exit:
 - **Isolation changes.** Services run under gVisor today. As units, they share the host kernel behind seccomp, capabilities and a dynamic user. This suits small programs we build ourselves. Untrusted code belongs in a box.
 - **Units are trusted configuration.** Whoever can write a unit is root on the host. An image or an imported box must not be able to create or select one.
 - **A name is not a tenant boundary.** Allowing a name on a shared CDN may allow other sites on that CDN through domain fronting.
+- **A name route is not enforced on a network with a `default`.** A client that gets the real address another way, such as from its own resolver, uses the `default` exit. To enforce a route, omit `default`, or make `default` the stricter exit.
 
 ## Migration
 

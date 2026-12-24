@@ -6,24 +6,25 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"time"
 )
 
 // udpTry is how long one UDP attempt waits for the upstream before retrying.
 var udpTry = 2 * time.Second
 
-// Upstream forwards query to upstreams (host IPs on port 53).
-func Upstream(ctx context.Context, upstreams []string, query []byte) ([]byte, error) {
-	addrs := make([]string, len(upstreams))
-	for i, ip := range upstreams {
+// Upstream forwards query to exit's upstreams (IPs, on port 53).
+func Upstream(ctx context.Context, exit Exit, query []byte) ([]byte, error) {
+	addrs := make([]string, len(exit.Upstreams))
+	for i, ip := range exit.Upstreams {
 		addrs[i] = net.JoinHostPort(ip, "53")
 	}
-	return forward(ctx, addrs, query)
+	return forward(ctx, exit.Source, addrs, query)
 }
 
 // forward tries up to two UDP attempts and falls back to TCP on truncation
 // (glibc treats a truncated UDP answer as empty rather than retrying over TCP).
-func forward(ctx context.Context, upstreams []string, query []byte) ([]byte, error) {
+func forward(ctx context.Context, source netip.Addr, upstreams []string, query []byte) ([]byte, error) {
 	var (
 		ans  []byte
 		err  error
@@ -31,7 +32,7 @@ func forward(ctx context.Context, upstreams []string, query []byte) ([]byte, err
 	)
 	for try := range 2 {
 		addr = upstreams[try%len(upstreams)]
-		if ans, err = exchange(ctx, "udp", addr, query); err == nil || ctx.Err() != nil {
+		if ans, err = exchange(ctx, "udp", source, addr, query); err == nil || ctx.Err() != nil {
 			break
 		}
 	}
@@ -39,13 +40,21 @@ func forward(ctx context.Context, upstreams []string, query []byte) ([]byte, err
 		return nil, err
 	}
 	if truncated(ans) {
-		return exchange(ctx, "tcp", addr, query)
+		return exchange(ctx, "tcp", source, addr, query)
 	}
 	return ans, nil
 }
 
-func exchange(ctx context.Context, network, addr string, query []byte) ([]byte, error) {
-	c, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, addr)
+func exchange(ctx context.Context, network string, source netip.Addr, addr string, query []byte) ([]byte, error) {
+	d := net.Dialer{Timeout: 3 * time.Second}
+	if source.IsValid() {
+		if network == "udp" {
+			d.LocalAddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(source, 0))
+		} else {
+			d.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(source, 0))
+		}
+	}
+	c, err := d.DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}

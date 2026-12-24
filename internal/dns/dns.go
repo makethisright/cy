@@ -44,24 +44,46 @@ var DefaultUpstreams = render.DefaultDNS
 
 // inFlight caps concurrent UDP queries and concurrent TCP connections
 // separately, so idle TCP connections cannot starve UDP resolution.
-// tcpPerClient caps concurrent TCP connections from one source address.
+// udpPerClient and tcpPerClient are how many of them one source address
+// can have.
 const (
 	inFlight     = 256
+	udpPerClient = 32
 	tcpPerClient = 16
 )
 
 // Zone is what one gateway's resolver knows.
 type Zone struct {
-	Upstreams []string `json:"upstreams"`
-	Clients   []Client `json:"clients"`
+	Upstreams []string        `json:"upstreams"` // a gateway's; a router has Exits
+	Clients   []Client        `json:"clients"`
+	Exits     map[string]Exit `json:"exits,omitempty"`
+}
+
+// Exit is a way out for queries: the resolvers to ask, in order, and the
+// address to ask them from, which picks the route. An invalid Source
+// leaves that to the kernel.
+type Exit struct {
+	Upstreams []string   `json:"upstreams"`
+	Source    netip.Addr `json:"source"`
 }
 
 // Client is who may ask, by source address (which the bridge pins), and
-// the names they see, fully qualified and lower case. Anyone else is
-// refused.
+// what they see. Anyone else is refused. Names are fully qualified and
+// lower case.
 type Client struct {
-	From  netip.Prefix          `json:"from"`
-	Names map[string]netip.Addr `json:"names"`
+	From   netip.Prefix          `json:"from"`
+	Names  map[string]netip.Addr `json:"names"`
+	Mapped map[string]Mapped     `json:"mapped,omitempty"`
+	// Default is the exit for every other name. Without one, a router
+	// refuses them.
+	Default string `json:"default,omitempty"`
+}
+
+// Mapped is a name routed to an exit. Its answer is always VIP, which the
+// router translates to the name's real address, as seen through Exit.
+type Mapped struct {
+	VIP  netip.Addr `json:"vip"`
+	Exit string     `json:"exit"`
 }
 
 // ZoneFor builds g's zone from the conf: every network behind g sees its
@@ -153,22 +175,41 @@ func publish(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-// Forward sends a raw query to the first of upstreams that answers and
-// returns the raw reply.
-type Forward func(ctx context.Context, upstreams []string, query []byte) ([]byte, error)
+// Forward sends a raw query to the first of exit's upstreams that answers
+// and returns the raw reply.
+type Forward func(ctx context.Context, exit Exit, query []byte) ([]byte, error)
 
-// Server answers for one gateway. It rereads the zone file at most once
-// a second.
+// Server answers for one gateway or router. It rereads the zone file at
+// most once a second.
 type Server struct {
 	File    string
 	Forward Forward
+	// Map makes a virtual IP lead to a real address (see package
+	// mapping). Only a router's zone needs it.
+	Map func(vip, addr netip.Addr) error
+
+	mapping sync.Mutex // held during Map, so the last answer wins
+	mapped  map[netip.Addr]netip.Addr
 
 	mu     sync.Mutex
 	loaded time.Time
 	zone   Zone
 
-	logged time.Time // last failure logged
-	cache  cache
+	logged time.Time         // last failure logged
+	caches map[string]*cache // by exit, so clients can't evict answers of exits they don't use
+}
+
+// cacheOf is the cache for exit, or for a gateway's upstreams if "".
+func (s *Server) cacheOf(exit string) *cache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.caches == nil {
+		s.caches = map[string]*cache{}
+	}
+	if s.caches[exit] == nil {
+		s.caches[exit] = &cache{}
+	}
+	return s.caches[exit]
 }
 
 // logf logs a failure to the journal, at most once a second, so a box
@@ -228,45 +269,67 @@ func (s *Server) Answer(ctx context.Context, from netip.Addr, query []byte) []by
 	client := &z.Clients[i]
 
 	name := strings.ToLower(q.Name.String())
-	if name == zone || strings.HasSuffix(name, "."+zone) {
-		addr, ok := client.Names[name]
-		switch {
-		case !ok:
-			return reply(h, &q, dnsmessage.RCodeNameError, nil)
-		case q.Type == dnsmessage.TypeA && q.Class == dnsmessage.ClassINET:
+	if addr, ok := client.Names[name]; ok {
+		if q.Type == dnsmessage.TypeA && q.Class == dnsmessage.ClassINET {
 			return reply(h, &q, dnsmessage.RCodeSuccess, &addr)
-		default: // the name exists, with no records of that type
+		}
+		return reply(h, &q, dnsmessage.RCodeSuccess, nil) // the name exists, with no records of that type
+	}
+	exit := client.Default
+	if m, ok := client.Mapped[name]; ok {
+		if q.Class != dnsmessage.ClassINET {
+			return reply(h, &q, dnsmessage.RCodeRefused, nil)
+		}
+		switch q.Type {
+		case dnsmessage.TypeA:
+			return s.answerMapped(ctx, z, m, h, &q)
+		case dnsmessage.TypeAAAA, typeSVCB, typeHTTPS, dnsmessage.TypeALL:
+			// These could contain real addresses.
 			return reply(h, &q, dnsmessage.RCodeSuccess, nil)
 		}
+		exit = m.Exit
+	} else if name == zone || strings.HasSuffix(name, "."+zone) {
+		return reply(h, &q, dnsmessage.RCodeNameError, nil)
 	}
-	if s.Forward == nil || len(z.Upstreams) == 0 {
-		return reply(h, &q, dnsmessage.RCodeRefused, nil)
+	return s.forward(ctx, z, exit, h, &q, query)
+}
+
+// forward returns the answer to query, which has header h and question q,
+// from exit's upstreams, or without an exit the zone's, or from the cache.
+func (s *Server) forward(ctx context.Context, z Zone, exit string, h dnsmessage.Header, q *dnsmessage.Question, query []byte) []byte {
+	e := z.Exits[exit]
+	if exit == "" {
+		e = Exit{Upstreams: z.Upstreams}
+	}
+	if s.Forward == nil || len(e.Upstreams) == 0 {
+		return reply(h, q, dnsmessage.RCodeRefused, nil)
 	}
 	// Bypass the shared cache for RD=0 and CD=1 queries so referrals or
 	// unvalidated answers cannot poison normal RD=1, CD=0 clients.
 	cacheable := h.RecursionDesired && !h.CheckingDisabled
 	if !cacheable {
-		ans, err := s.Forward(ctx, z.Upstreams, query)
+		ans, err := s.Forward(ctx, e, query)
 		if err != nil {
-			s.logf("%s %s via %v: %v", q.Name, q.Type, z.Upstreams, err)
-			return reply(h, &q, dnsmessage.RCodeServerFailure, nil)
+			s.logf("%s %s via %s %v: %v", q.Name, q.Type, exit, e.Upstreams, err)
+			return reply(h, q, dnsmessage.RCodeServerFailure, nil)
 		}
 		return ans
 	}
-	key := name + " " + q.Type.String() + " " + q.Class.String()
-	cached, fresh := s.cache.get(key, h.ID)
+	cache := s.cacheOf(exit)
+	key := strings.ToLower(q.Name.String()) + " " + q.Type.String() + " " + q.Class.String()
+	cached, fresh := cache.get(key, h.ID)
 	if fresh {
 		return cached
 	}
-	ans, err := s.Forward(ctx, z.Upstreams, query)
+	ans, err := s.Forward(ctx, e, query)
 	if err != nil {
-		s.logf("%s %s via %v: %v (stale answer: %v)", q.Name, q.Type, z.Upstreams, err, cached != nil)
+		s.logf("%s %s via %s %v: %v (stale answer: %v)", q.Name, q.Type, exit, e.Upstreams, err, cached != nil)
 		if cached != nil {
 			return cached
 		}
-		return reply(h, &q, dnsmessage.RCodeServerFailure, nil)
+		return reply(h, q, dnsmessage.RCodeServerFailure, nil)
 	}
-	s.cache.put(key, ans)
+	cache.put(key, ans)
 	return ans
 }
 
@@ -294,13 +357,44 @@ func reply(h dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, 
 	return msg
 }
 
+// slots limits what runs at once: inFlight in all, and perClient for one
+// source address.
+type slots struct {
+	perClient int
+
+	mu   sync.Mutex
+	used int
+	by   map[netip.Addr]int
+}
+
+func newSlots(perClient int) *slots {
+	return &slots{perClient: perClient, by: map[netip.Addr]int{}}
+}
+
+func (l *slots) take(ip netip.Addr) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.used >= inFlight || l.by[ip] >= l.perClient {
+		return false
+	}
+	l.used++
+	l.by[ip]++
+	return true
+}
+
+func (l *slots) release(ip netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.used--
+	if l.by[ip]--; l.by[ip] == 0 {
+		delete(l.by, ip)
+	}
+}
+
 // Serve answers UDP queries on pc and TCP queries on l until ctx ends.
 // Either may be nil.
 func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
-	udpSlots := make(chan struct{}, inFlight)
-	tcpSlots := make(chan struct{}, inFlight)
-	var tcpMu sync.Mutex
-	tcpByIP := map[netip.Addr]int{}
+	udpSlots, tcpSlots := newSlots(udpPerClient), newSlots(tcpPerClient)
 	if pc != nil {
 		defer pc.Close()
 		go func() {
@@ -314,19 +408,19 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 				if !ok {
 					continue
 				}
-				select {
-				case udpSlots <- struct{}{}:
-					query := append([]byte(nil), buf[:n]...)
-					go func() {
-						defer func() { <-udpSlots }()
-						ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-						defer cancel()
-						if ans := s.Answer(ctx, src.AddrPort().Addr(), query); ans != nil {
-							pc.WriteTo(ans, from)
-						}
-					}()
-				default:
+				ip := src.AddrPort().Addr().Unmap()
+				if !udpSlots.take(ip) {
+					continue
 				}
+				query := append([]byte(nil), buf[:n]...)
+				go func() {
+					defer udpSlots.release(ip)
+					ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					defer cancel()
+					if ans := s.Answer(ctx, ip, query); ans != nil {
+						pc.WriteTo(ans, from)
+					}
+				}()
 			}
 		}()
 	}
@@ -344,30 +438,12 @@ func (s *Server) Serve(ctx context.Context, pc net.PacketConn, l net.Listener) {
 					continue
 				}
 				ip := src.AddrPort().Addr().Unmap()
-				select {
-				case tcpSlots <- struct{}{}:
-				default:
+				if !tcpSlots.take(ip) {
 					c.Close()
 					continue
 				}
-				tcpMu.Lock()
-				if tcpByIP[ip] >= tcpPerClient {
-					tcpMu.Unlock()
-					<-tcpSlots
-					c.Close()
-					continue
-				}
-				tcpByIP[ip]++
-				tcpMu.Unlock()
 				go func() {
-					defer func() {
-						tcpMu.Lock()
-						if tcpByIP[ip]--; tcpByIP[ip] == 0 {
-							delete(tcpByIP, ip)
-						}
-						tcpMu.Unlock()
-						<-tcpSlots
-					}()
+					defer tcpSlots.release(ip)
 					s.serveTCP(ctx, c)
 				}()
 			}

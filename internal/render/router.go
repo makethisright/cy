@@ -55,6 +55,26 @@ func linkOf(s *conf.Service) link {
 	return link{fmt.Sprintf("s%d", s.Index), router, svc, strconv.Itoa(1000 + s.Index)}
 }
 
+// ExitSource is the router's address that queries to exit s's resolvers
+// must come from, which makes them leave through s.
+func ExitSource(s *conf.Service) netip.Addr { return linkOf(s).router.Addr() }
+
+// ExitDNS is the resolvers for lookups that leave through exit s.
+func ExitDNS(s *conf.Service) []string {
+	if s.DNS != "" {
+		return []string{s.DNS}
+	}
+	return DefaultDNS
+}
+
+// MapStep makes the virtual IP vip lead to addr, whatever it led to
+// before. It must run in the router's netns.
+func MapStep(vip, addr netip.Addr) Step {
+	return Step{Args: []string{"nft", "-f", "-"}, Stdin: fmt.Sprintf(
+		"destroy element inet %[1]s %[2]s { %[3]s }\nadd element inet %[1]s %[2]s { %[3]s : %[4]s }\n",
+		MappingTable, MappingMap, vip, addr)}
+}
+
 // linked lists tenant's services that have a link, sorted.
 func linked(c *conf.Config, tenant string) []*conf.Service {
 	var out []*conf.Service
@@ -177,12 +197,8 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		}
 		l := linkOf(s)
 		fmt.Fprintf(&forward, "\t\toifname %q meta mark %s accept\n", l.ifname, l.table)
-		dns := DefaultDNS
-		if s.DNS != "" {
-			dns = []string{s.DNS}
-		}
 		fmt.Fprintf(&output, "\t\toifname %q ip saddr %s ip daddr { %s } %s\n",
-			l.ifname, l.router.Addr(), strings.Join(dns, ", "), port53)
+			l.ifname, ExitSource(s), strings.Join(ExitDNS(s), ", "), port53)
 		if s.Direct {
 			fmt.Fprintf(&uplinks, "\t\toifname %q masquerade\n", l.ifname)
 		}

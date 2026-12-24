@@ -109,8 +109,8 @@ func parse(t *testing.T, msg []byte) (dnsmessage.RCode, []netip.Addr) {
 
 func TestZone(t *testing.T) {
 	var forwarded []string
-	s := server(t, func(_ context.Context, upstreams []string, q []byte) ([]byte, error) {
-		forwarded = upstreams
+	s := server(t, func(_ context.Context, exit Exit, q []byte) ([]byte, error) {
+		forwarded = exit.Upstreams
 		return q, nil
 	})
 	for _, tc := range []struct {
@@ -153,7 +153,7 @@ func TestZone(t *testing.T) {
 }
 
 func TestNoZoneFile(t *testing.T) {
-	s := &Server{File: filepath.Join(t.TempDir(), "none.json"), Forward: func(context.Context, []string, []byte) ([]byte, error) {
+	s := &Server{File: filepath.Join(t.TempDir(), "none.json"), Forward: func(context.Context, Exit, []byte) ([]byte, error) {
 		t.Error("forwarded without a zone")
 		return nil, nil
 	}}
@@ -163,7 +163,7 @@ func TestNoZoneFile(t *testing.T) {
 }
 
 func TestUpstreamFails(t *testing.T) {
-	s := server(t, func(context.Context, []string, []byte) ([]byte, error) { return nil, errors.New("down") })
+	s := server(t, func(context.Context, Exit, []byte) ([]byte, error) { return nil, errors.New("down") })
 	if rcode, _ := parse(t, s.Answer(context.Background(), boxA, query(t, "example.com.", dnsmessage.TypeA))); rcode != dnsmessage.RCodeServerFailure {
 		t.Errorf("rcode %v", rcode)
 	}
@@ -191,7 +191,7 @@ func TestServe(t *testing.T) {
 		{"udp", pc.LocalAddr().String()},
 		{"tcp", l.Addr().String()},
 	} {
-		ans, err := exchange(ctx, tc.net, tc.addr, q)
+		ans, err := exchange(ctx, tc.net, netip.Addr{}, tc.addr, q)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.net, err)
 		}
@@ -224,6 +224,9 @@ func TestForwardRetries(t *testing.T) {
 			if err != nil {
 				return
 			}
+			if ip := from.(*net.UDPAddr).IP.String(); ip != "127.0.0.2" {
+				t.Errorf("asked from %s", ip)
+			}
 			if udp.Add(1) > 1 { // first packet lost
 				pc.WriteTo(fakeAnswer(buf[:n], true), from)
 			}
@@ -244,7 +247,7 @@ func TestForwardRetries(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ans, err := forward(ctx, []string{pc.LocalAddr().String()}, query(t, "example.com.", dnsmessage.TypeA))
+	ans, err := forward(ctx, netip.MustParseAddr("127.0.0.2"), []string{pc.LocalAddr().String()}, query(t, "example.com.", dnsmessage.TypeA))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +258,7 @@ func TestForwardRetries(t *testing.T) {
 
 func TestCache(t *testing.T) {
 	calls, fail := 0, false
-	s := server(t, func(_ context.Context, _ []string, q []byte) ([]byte, error) {
+	s := server(t, func(_ context.Context, _ Exit, q []byte) ([]byte, error) {
 		calls++
 		if fail {
 			return nil, errors.New("down")
@@ -275,9 +278,10 @@ func TestCache(t *testing.T) {
 	if _, addrs := parse(t, ask(7)); len(addrs) != 1 || calls != 1 {
 		t.Fatalf("fresh: addrs %v, %d calls", addrs, calls)
 	}
-	for k, e := range s.cache.entries {
+	entries := s.cacheOf("").entries
+	for k, e := range entries {
 		e.fresh = time.Now().Add(-time.Second)
-		s.cache.entries[k] = e
+		entries[k] = e
 	}
 	fail = true
 	if rcode, addrs := parse(t, ask(7)); rcode != dnsmessage.RCodeSuccess || len(addrs) != 1 || calls != 2 {
@@ -308,7 +312,7 @@ func TestZoneTenant(t *testing.T) {
 
 func TestCacheBypassAndHeaderChecks(t *testing.T) {
 	calls := 0
-	s := server(t, func(_ context.Context, _ []string, q []byte) ([]byte, error) {
+	s := server(t, func(_ context.Context, _ Exit, q []byte) ([]byte, error) {
 		calls++
 		var p dnsmessage.Parser
 		h, _ := p.Start(q)
@@ -352,6 +356,23 @@ func TestCacheBypassAndHeaderChecks(t *testing.T) {
 	}
 }
 
+func TestSlots(t *testing.T) {
+	a, b := netip.MustParseAddr("10.42.0.3"), netip.MustParseAddr("10.42.0.4")
+	l := newSlots(2)
+	for i, want := range []bool{true, true, false} {
+		if got := l.take(a); got != want {
+			t.Errorf("take %d = %v, want %v", i+1, got, want)
+		}
+	}
+	if !l.take(b) {
+		t.Error("one client's share must not count for another")
+	}
+	l.release(a)
+	if !l.take(a) {
+		t.Error("a released slot should be free again")
+	}
+}
+
 func TestTCPCannotStarveUDP(t *testing.T) {
 	s := server(t, nil)
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -381,7 +402,7 @@ func TestTCPCannotStarveUDP(t *testing.T) {
 	}
 
 	q := query(t, "a.cyac.internal.", dnsmessage.TypeA)
-	ans, err := exchange(ctx, "udp", pc.LocalAddr().String(), q)
+	ans, err := exchange(ctx, "udp", netip.Addr{}, pc.LocalAddr().String(), q)
 	if err != nil {
 		t.Fatalf("udp starved by tcp connections: %v", err)
 	}

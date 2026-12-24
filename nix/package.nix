@@ -56,6 +56,7 @@ buildGoModule {
     "cmd/cyac"
     "cmd/cyac-generator"
     "cmd/cyac-init"
+    "cmd/cyac-wg"
   ];
   # cyac-init runs in VMs and images, so it must be static.
   env.CGO_ENABLED = 0;
@@ -82,6 +83,12 @@ buildGoModule {
     mv $out/bin/cyac-init $out/libexec/cyac/
     wrapProgram $out/bin/cyac --prefix PATH : ${lib.makeBinPath runtimeTools} \
       --set-default CYAC_INIT $out/libexec/cyac/cyac-init
+    wrapProgram $out/bin/cyac-wg --prefix PATH : ${
+      lib.makeBinPath [
+        iproute2
+        wireguard-tools
+      ]
+    }
   '';
 
   passthru = { inherit runtimeTools; };
