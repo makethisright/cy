@@ -555,6 +555,7 @@ up:
     	chain egress {
     		ip daddr { 10.42.1.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
     		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 accept
     		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
     		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
     	}
@@ -627,6 +628,7 @@ up:
     	chain egress {
     		ip daddr { 10.42.1.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
     		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 accept
     		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
     		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
     	}
@@ -815,6 +817,7 @@ up:
     	chain egress {
     		ip daddr { 10.42.3.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
     		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 drop
     		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
     		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
     		meta l4proto { tcp, udp } th dport { 53, 853 } accept
@@ -889,6 +892,7 @@ up:
     	chain egress {
     		ip daddr { 10.42.3.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
     		ip daddr @resolved update @resolved { ip daddr } accept
+    		ip frag-off & 0x1fff != 0 drop
     		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
     		meta l4proto != { tcp, udp } add @unresolved { ip daddr . meta l4proto . 0 }
     		meta l4proto { tcp, udp } th dport { 53, 853 } accept

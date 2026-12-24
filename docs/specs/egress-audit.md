@@ -35,7 +35,7 @@ For each IPv4 packet from the box, after the rules that pin its source address:
 
 1. Accept it if it is for the box's own network, a virtual IP, or multicast or broadcast. The router controls these, or they stay on the network.
 2. Accept it if its destination is in `resolved`, and restart that entry's 24 hours. An open connection therefore stays allowed.
-3. Add its destination to `unresolved`.
+3. Add its destination to `unresolved`. Only the first fragment of a packet counts, because the others have no ports. The router reassembles packets, so it never forwards the others alone.
 4. In `enforce` mode, drop it, except for ports **53** and **853**, which the router rejects.
 
 The sets belong to the box's port, so a box starts with empty sets. Restarting the router doesn't affect them.

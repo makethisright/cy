@@ -50,7 +50,7 @@ jq -c 'select(.address)' /var/log/cyac-egress/default/web.jsonl
 
 To drop these connections instead of only recording them, set `Egress=enforce` in the `cynetwork`, run `systemctl daemon-reload`, and restart the network's boxes. Check the records first: programs that contain fixed addresses, or that use DNS over HTTPS, stop working.
 
-Boxes can't use other resolvers on ports 53 and 853 in either mode. The router rejects them.
+In both modes, the router rejects ports 53 and 853 to anything but its own resolver and names that have a route.
 
 [The egress audit spec](specs/egress-audit.md) has the design and its limits.
 
