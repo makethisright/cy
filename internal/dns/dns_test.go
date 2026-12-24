@@ -359,8 +359,10 @@ func TestCacheBypassAndHeaderChecks(t *testing.T) {
 func TestSlots(t *testing.T) {
 	a, b := netip.MustParseAddr("10.42.0.3"), netip.MustParseAddr("10.42.0.4")
 	l := newSlots(2)
-	if !l.take(a) || !l.take(a) || l.take(a) {
-		t.Error("a client should get exactly its share")
+	for i, want := range []bool{true, true, false} {
+		if got := l.take(a); got != want {
+			t.Errorf("take %d = %v, want %v", i+1, got, want)
+		}
 	}
 	if !l.take(b) {
 		t.Error("one client's share must not count for another")
