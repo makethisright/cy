@@ -257,7 +257,8 @@ up:
   [if /run/netns/cysvc-nanogpt]  ip -n cyrt-default addr add 10.42.255.4/31 dev s2
   [if /run/netns/cysvc-nanogpt]  ip -n cyrt-default link set s2 up
   [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt route add default via 10.42.255.4
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt addr replace 198.18.0.3/32 dev lo
+  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt addr flush dev lo to 198.18.0.0/15
+  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt addr add 198.18.0.3/32 dev lo
 down:
   nft delete table inet cygw-direct
   ip link del cygw0
@@ -494,7 +495,8 @@ up:
   ip -n cyrt-default addr add 10.42.255.4/31 dev s2
   ip -n cyrt-default link set s2 up
   ip -n cysvc-nanogpt route add default via 10.42.255.4
-  ip -n cysvc-nanogpt addr replace 198.18.0.3/32 dev lo
+  ip -n cysvc-nanogpt addr flush dev lo to 198.18.0.0/15
+  ip -n cysvc-nanogpt addr add 198.18.0.3/32 dev lo
 down:
   ip netns del cysvc-nanogpt
 

@@ -285,8 +285,10 @@ func serviceLink(p *Plan, c *conf.Config, s *conf.Service) {
 	if s.IsExit() {
 		return
 	}
+	// A netns that outlived its router may have those of removed routes.
+	p.ip(ns, "addr", "flush", "dev", "lo", "to", conf.VIPRange.String())
 	for _, vip := range c.VIPsOf(s.Name) {
-		p.ip(ns, "addr", "replace", vip.String()+"/32", "dev", "lo")
+		p.ip(ns, "addr", "add", vip.String()+"/32", "dev", "lo")
 	}
 }
 
