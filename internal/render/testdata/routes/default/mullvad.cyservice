@@ -1,0 +1,5 @@
+[Service]
+Unit=mullvad.service
+Exit=wg0
+DNS=10.64.0.1
+Route=default service:direct

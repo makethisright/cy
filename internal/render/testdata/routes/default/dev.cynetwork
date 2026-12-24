@@ -1,0 +1,4 @@
+[Network]
+Route=nanogpt.cyac.internal service:nanogpt
+Route=github.com service:mullvad
+Route=default service:direct

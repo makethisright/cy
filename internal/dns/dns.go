@@ -40,7 +40,7 @@ const Dir = "/run/cyac-dns"
 
 // DefaultUpstreams are the resolvers for a gateway without DNS=, in the
 // order they are tried.
-var DefaultUpstreams = []string{"1.1.1.1", "1.0.0.1"}
+var DefaultUpstreams = render.DefaultDNS
 
 // inFlight caps concurrent UDP queries and concurrent TCP connections
 // separately, so idle TCP connections cannot starve UDP resolution.

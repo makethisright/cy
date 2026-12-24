@@ -60,6 +60,38 @@ func TestAssign(t *testing.T) {
 	}
 }
 
+// A virtual IP belongs to a name and a service: it is shared by the
+// networks with that route, and stays when others go.
+func TestVIPs(t *testing.T) {
+	dir := t.TempDir()
+	viaA, viaB := conf.Route{Name: "x.com", Service: "a"}, conf.Route{Name: "x.com", Service: "b"}
+	assign := func(networks map[string]*conf.Network) *conf.Config {
+		t.Helper()
+		c := &conf.Config{Networks: networks, Services: map[string]*conf.Service{
+			"direct": {Name: "direct", Direct: true}, // no route uses it
+		}}
+		if err := Assign(dir, c, none); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := assign(map[string]*conf.Network{
+		"one":   {Name: "one", Routes: []conf.Route{viaA}},
+		"two":   {Name: "two", Routes: []conf.Route{viaA}},
+		"three": {Name: "three", Routes: []conf.Route{viaB, {Service: "a"}}},
+	})
+	if len(c.VIPs) != 2 || c.VIPs[viaA].String() != "198.18.0.1" || c.VIPs[viaB].String() != "198.18.0.2" {
+		t.Errorf("VIPs = %v", c.VIPs)
+	}
+	c = assign(map[string]*conf.Network{"three": {Name: "three", Routes: []conf.Route{viaB}}})
+	if len(c.VIPs) != 1 || c.VIPs[viaB].String() != "198.18.0.2" {
+		t.Errorf("VIPs = %v", c.VIPs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "gateway")); !os.IsNotExist(err) {
+		t.Errorf("an unused direct service got an uplink lease: %v", err)
+	}
+}
+
 func TestFree(t *testing.T) {
 	dir := t.TempDir()
 	if err := Assign(dir, baseConf("a", "b"), none); err != nil {

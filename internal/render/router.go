@@ -1,0 +1,315 @@
+package render
+
+import (
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/makethisright/cy/internal/conf"
+)
+
+// The plans for docs/specs/routes.md. Nothing in cyac runs them yet.
+
+// RouterNetns is tenant's router.
+func RouterNetns(tenant string) string { return "cyrt-" + tenant }
+
+const (
+	routerIf = "router" // a service's end of its link to the router
+
+	// exitTable is the routing table in an exit's netns for traffic from
+	// the router.
+	exitTable = "100"
+
+	// lastMetric makes a route the last resort of its table.
+	lastMetric = "4294967295"
+)
+
+// MappingTable and MappingMap are the nftables table and map in a router
+// that hold the real address of each virtual IP that leads to an exit.
+const (
+	MappingTable = "router"
+	MappingMap   = "mapping"
+)
+
+// DefaultDNS is the resolvers of a gateway or exit without DNS=, in the
+// order they are tried.
+var DefaultDNS = []string{"1.1.1.1", "1.0.0.1"}
+
+// link is one service's link to its tenant's router.
+type link struct {
+	ifname string       // in the router
+	router netip.Prefix // the router's end
+	far    netip.Prefix // the other end: the service, or the host for a direct one
+	table  string       // routing table and mark of an exit, in the router
+}
+
+func linkOf(s *conf.Service) link {
+	if s.Direct {
+		host, router := (&conf.Gateway{Index: s.Index}).UplinkNet()
+		return link{fmt.Sprintf("u%d", s.Index), router, host, strconv.Itoa(2000 + s.Index)}
+	}
+	router, svc := s.Link()
+	return link{fmt.Sprintf("s%d", s.Index), router, svc, strconv.Itoa(1000 + s.Index)}
+}
+
+// linked lists tenant's services that have a link, sorted.
+func linked(c *conf.Config, tenant string) []*conf.Service {
+	var out []*conf.Service
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
+		if s := c.Services[name]; conf.TenantOf(name) == tenant && c.Linked(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Router is the plan for cyrouter@<tenant>: a netns that sends each new
+// connection of tenant's networks and services where their routes say, and
+// drops it if none does. Until Attach adds a service's routes, its traffic
+// is unreachable. If the router comes back while networks and services
+// kept running, it puts their links back.
+func Router(c *conf.Config, tenant string) Plan {
+	var p Plan
+	ns := RouterNetns(tenant)
+	services := linked(c, tenant)
+	var networks []*conf.Network
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
+		if n := c.Networks[name]; conf.TenantOf(name) == tenant && len(n.Routes) > 0 {
+			networks = append(networks, n)
+		}
+	}
+
+	p.ip("", "netns", "add", ns)
+	p.nftIn(ns, routerTable(c, networks, services))
+	p.forwarding(ns)
+	p.ip(ns, "link", "set", "lo", "up")
+	p.ip(ns, "rule", "add", "to", conf.VIPRange.String(), "lookup", "main", "priority", "100")
+	p.ip(ns, "rule", "add", "to", "10.42.0.0/16", "lookup", "main", "priority", "101")
+	p.ip(ns, "route", "add", "unreachable", "default", "metric", lastMetric)
+
+	for _, s := range services {
+		if !s.IsExit() {
+			continue
+		}
+		l := linkOf(s)
+		p.ip(ns, "rule", "add", "fwmark", l.table, "lookup", l.table, "priority", "1000")
+		p.ip(ns, "rule", "add", "from", l.router.Addr().String(), "lookup", l.table, "priority", "1001")
+		p.ip(ns, "route", "add", "unreachable", "default", "metric", lastMetric, "table", l.table)
+		if s.Direct {
+			hostIf := fmt.Sprintf("cygw%d", s.Index)
+			p.veth("", hostIf, l.far, ns, l.ifname, l.router)
+			hostUplink(&p, s.Name, hostIf, l.router.Addr(), s.DNS, s.Uplink)
+			p.ip(ns, "route", "add", "default", "via", l.far.Addr().String(), "table", l.table)
+		}
+	}
+	for _, n := range networks {
+		p.rejoin(linkPath(bridge(n)), func() { networkLeg(&p, n) })
+		p.down("ip", "link", "del", networkLegName(n))
+	}
+	for _, s := range services {
+		if !s.Direct {
+			p.rejoin(NetnsPath(ServiceNetns(s.Name)), func() { serviceLink(&p, c, s) })
+			// The kernel removes a deleted netns' links some time later,
+			// which would be in the way of the next router's.
+			p.down("ip", "-n", ns, "link", "del", linkOf(s).ifname)
+		}
+	}
+	p.down("ip", "netns", "del", ns)
+	return p
+}
+
+// forwarding makes ns forward IPv4 without the kernel's own source check,
+// which doesn't follow policy rules. It must run before ns has links, as
+// they copy the default.
+func (p *Plan) forwarding(ns string) {
+	p.up(in(ns, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1",
+		"net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0")...)
+}
+
+// routerTable is the router's firewall. classify picks the exit of a new
+// connection from its client's routes and keeps it in the connection's
+// mark, for packets in the original direction only: on replies, the mark
+// would send them back out of the exit.
+func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Service) string {
+	const port53 = "meta l4proto { tcp, udp } th dport 53 accept"
+	var clients, chains, forward, output, uplinks strings.Builder
+	var clientIfs []string
+
+	client := func(ifname string, from netip.Prefix, resolver netip.Addr, routes []conf.Route) {
+		clientIfs = append(clientIfs, strconv.Quote(ifname))
+		fmt.Fprintf(&clients, "\t\tiifname %q ip saddr %s goto from-%s\n", ifname, from, ifname)
+		fmt.Fprintf(&chains, "\tchain from-%s {\n\t\tip daddr %s %s\n", ifname, resolver, port53)
+		fallback := "drop"
+		for _, r := range routes {
+			verdict := "accept"
+			if s := c.Services[r.Service]; s.IsExit() {
+				verdict = fmt.Sprintf("ct mark set %[1]s meta mark set %[1]s accept", linkOf(s).table)
+			}
+			if r.Name == "" {
+				fallback = verdict
+			} else {
+				fmt.Fprintf(&chains, "\t\tip daddr %s %s comment %q\n", c.VIPs[r], verdict, shorten(r.Name))
+			}
+		}
+		fmt.Fprintf(&chains, "\t\tip daddr { 10.42.0.0/16, %s } drop\n\t\t%s\n\t}\n", conf.VIPRange, fallback)
+	}
+	for _, n := range networks {
+		client(fmt.Sprintf("n%d", n.Index), n.Prefix(), n.Router(), n.Routes)
+	}
+	for _, s := range services {
+		if l := linkOf(s); !s.Direct {
+			client(l.ifname, netip.PrefixFrom(l.far.Addr(), 32), l.router.Addr(), s.Routes)
+		}
+	}
+
+	for _, s := range services {
+		if vips := c.VIPsOf(s.Name); !s.IsExit() && len(vips) > 0 {
+			fmt.Fprintf(&forward, "\t\toifname %q ip daddr %s accept\n", linkOf(s).ifname, addrSet(vips))
+		}
+	}
+	fmt.Fprintf(&forward, "\t\tip daddr %s drop\n", private)
+	for _, s := range services {
+		if !s.IsExit() {
+			continue
+		}
+		l := linkOf(s)
+		fmt.Fprintf(&forward, "\t\toifname %q meta mark %s accept\n", l.ifname, l.table)
+		dns := DefaultDNS
+		if s.DNS != "" {
+			dns = []string{s.DNS}
+		}
+		fmt.Fprintf(&output, "\t\toifname %q ip saddr %s ip daddr { %s } %s\n",
+			l.ifname, l.router.Addr(), strings.Join(dns, ", "), port53)
+		if s.Direct {
+			fmt.Fprintf(&uplinks, "\t\toifname %q masquerade\n", l.ifname)
+		}
+	}
+
+	var input string
+	if len(clientIfs) > 0 {
+		input = fmt.Sprintf("\t\tiifname { %s } %s\n", strings.Join(clientIfs, ", "), port53)
+	}
+	return fmt.Sprintf(`table inet %s {
+	map %s {
+		type ipv4_addr : ipv4_addr
+	}
+%s	chain classify {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname "lo" accept
+		ct state invalid drop
+		ct direction reply accept
+		ct state != new meta mark set ct mark accept
+%s		drop
+	}
+	chain translate {
+		type nat hook prerouting priority dstnat;
+		dnat ip to ip daddr map @%[2]s
+	}
+	chain input {
+		type filter hook input priority 0; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+%[5]s	}
+	chain forward {
+		type filter hook forward priority 0; policy drop;
+		ct state established,related accept
+%s	}
+	chain output {
+		type filter hook output priority 0; policy drop;
+		oifname "lo" accept
+		ct state established,related accept
+%s	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat;
+%s	}
+}
+`, MappingTable, MappingMap, chains.String(), clients.String(), input, forward.String(), output.String(), uplinks.String())
+}
+
+// shorten cuts a name to what fits in an nftables comment.
+func shorten(name string) string { return name[:min(len(name), 120)] }
+
+func addrSet(addrs []netip.Addr) string {
+	s := make([]string, len(addrs))
+	for i, a := range addrs {
+		s[i] = a.String()
+	}
+	return "{ " + strings.Join(s, ", ") + " }"
+}
+
+// ServiceNetwork is the plan for cyns@<s>: the netns that s's units run
+// in, with one link to the tenant's router. An exit's netns forwards from
+// the router to the exit interface, which a unit creates later.
+func ServiceNetwork(c *conf.Config, s *conf.Service) Plan {
+	var p Plan
+	ns := ServiceNetns(s.Name)
+	p.ip("", "netns", "add", ns)
+	if s.IsExit() {
+		p.nftIn(ns, fmt.Sprintf(`table inet svc {
+	chain input {
+		type filter hook input priority 0; policy accept;
+		ct state established,related accept
+		iifname %[1]q drop
+	}
+	chain forward {
+		type filter hook forward priority 0; policy drop;
+		ct state established,related accept
+		iifname %[2]q oifname %[1]q accept
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat;
+		oifname %[1]q masquerade
+	}
+}
+`, s.Exit, routerIf))
+		p.forwarding(ns)
+		p.ip(ns, "rule", "add", "iif", routerIf, "lookup", exitTable, "priority", "1000")
+		p.ip(ns, "route", "add", "unreachable", "default", "metric", lastMetric, "table", exitTable)
+	} else {
+		p.nftIn(ns, "table inet svc {\n\tchain forward {\n\t\ttype filter hook forward priority 0; policy drop;\n\t}\n}\n")
+	}
+	p.ip(ns, "link", "set", "lo", "up")
+	serviceLink(&p, c, s)
+	p.down("ip", "netns", "del", ns)
+	return p
+}
+
+// serviceLink is service s's link to its router, its default route, and
+// the virtual IPs it accepts connections on.
+func serviceLink(p *Plan, c *conf.Config, s *conf.Service) {
+	ns, l := ServiceNetns(s.Name), linkOf(s)
+	p.vethLink(ns, routerIf, l.far, RouterNetns(conf.TenantOf(s.Name)), l.ifname, l.router, ns, l.router.Addr())
+	if s.IsExit() {
+		return
+	}
+	// A netns that outlived its router may have those of removed routes.
+	p.ip(ns, "addr", "flush", "dev", "lo", "to", conf.VIPRange.String())
+	for _, vip := range c.VIPsOf(s.Name) {
+		p.ip(ns, "addr", "add", vip.String()+"/32", "dev", "lo")
+	}
+}
+
+// Attach is the plan for cyattach@<s>: the routes that lead to s, for as
+// long as its units run. A direct service has none, as its router has
+// them.
+func Attach(c *conf.Config, s *conf.Service) Plan {
+	var p Plan
+	l := linkOf(s)
+	router := RouterNetns(conf.TenantOf(s.Name))
+	route := func(ns string, args ...string) {
+		p.ip(ns, append([]string{"route", "replace"}, args...)...)
+		p.down(append([]string{"ip", "-n", ns, "route", "del"}, args...)...)
+	}
+	if s.IsExit() {
+		route(ServiceNetns(s.Name), "default", "dev", s.Exit, "table", exitTable)
+		route(router, "default", "via", l.far.Addr().String(), "table", l.table)
+		return p
+	}
+	for _, vip := range c.VIPsOf(s.Name) {
+		route(router, vip.String()+"/32", "via", l.far.Addr().String())
+	}
+	return p
+}
