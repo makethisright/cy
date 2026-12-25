@@ -5,12 +5,27 @@
 // only by default, or root and the daemon's --group). Expect that to
 // change before the socket is ever exposed beyond the host.
 //
-// Boxes are defined by files in the conf dir (package conf); the API
-// only reads them.
+// Boxes, networks and services are objects: lists of settings that package
+// conf checks. {kind} is cybox, cynetwork or cyservice, and {name} is a full
+// name (<name>.<tenant>, or <name> in the default tenant). A change is
+// applied to the host before the daemon answers.
+//
+//	GET    /v1/tenants                     → []string
+//	POST   /v1/tenants/{name}
+//	DELETE /v1/tenants/{name}
+//	GET    /v1/objects/{kind}[?tenant=<t>] → []Object
+//	GET    /v1/objects/{kind}/{name}       → Object
+//	POST   /v1/objects/{kind}/{name}       []Setting → Changed; the object must be new
+//	PATCH  /v1/objects/{kind}/{name}       Patch → Changed
+//	DELETE /v1/objects/{kind}/{name}[?purge=yes]  → Changed; a box's disks, credentials and tokens stay unless purged
+//	PUT    /v1/objects/{kind}/{name}/routes  Attach → Changed
+//	DELETE /v1/objects/{kind}/{name}/routes?service=<s>[&name=<n>...]  → Changed; all routes to s if no n is given
+//	GET    /v1/units/{kind}/{name}         → conf.Config, for `cyac run` to start the unit with
 //
 //	GET    /v1/boxes                 → []Box
 //	POST   /v1/boxes/{name}/start    systemctl start cybox@<name>
 //	POST   /v1/boxes/{name}/stop     systemctl stop cybox@<name>
+//	POST   /v1/boxes/{name}/restart  systemctl restart cybox@<name>
 //	PUT    /v1/boxes/{name}/route    Expose → Exposed
 //	DELETE /v1/boxes/{name}/route
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
@@ -32,6 +47,42 @@ package api
 import "time"
 
 const DefaultSocket = "/run/cyac/cyac.sock"
+
+// Setting is one key of an object. Some keys can repeat, such as Env.
+type Setting struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// Object is a box, network or service as it was declared. Error is why it
+// can't be used, if it can't.
+type Object struct {
+	Kind     string    `json:"kind"`
+	Name     string    `json:"name"`
+	Settings []Setting `json:"settings"`
+	Error    string    `json:"error,omitempty"`
+}
+
+// Patch replaces the values of each key in it. An empty list removes the
+// key.
+type Patch map[string][]string
+
+// Attach adds a route to Service, which is in the same tenant, for each of
+// Names: DNS names, or "default" for everything else. Without Names, the
+// route to an exit is for "default", and to any other service for
+// <service>.cyac.internal. A route for "default" to another service is only
+// changed if Replace is set.
+type Attach struct {
+	Service string   `json:"service"`
+	Names   []string `json:"names,omitempty"`
+	Replace bool     `json:"replace,omitempty"`
+}
+
+// Changed answers a change of an object. Restart lists the running boxes
+// that only follow it once they restart.
+type Changed struct {
+	Restart []string `json:"restart,omitempty"`
+}
 
 type Box struct {
 	Name    string `json:"name"`

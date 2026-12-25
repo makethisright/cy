@@ -28,7 +28,6 @@ import (
 	"crypto/tls"
 	_ "embed"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,8 +37,6 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,7 +45,6 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
 	"github.com/makethisright/cy/internal/token"
 )
 
@@ -108,14 +104,20 @@ type Target struct {
 	Public bool // takes no token
 }
 
-// Table is the daemon's list of exposed hosts, from the routes, the conf
-// and the leases. The proxy only ever sees the hosts and the hashes of
-// the tokens, and reaches a box by asking the daemon for a host (see
-// ServeBroker), so it can't reach anything that isn't exposed.
+// Source is the daemon's state (see state.Store).
+type Source interface {
+	// Load returns the objects that can be used, with their addresses.
+	Load() (*conf.Config, []conf.Problem, error)
+	// Exposed returns the exposed ports of each box.
+	Exposed() (map[string]Route, error)
+}
+
+// Table is the daemon's list of exposed hosts. The proxy only ever sees
+// the hosts and the hashes of the tokens, and reaches a box by asking the
+// daemon for a host (see ServeBroker), so it can't reach anything that
+// isn't exposed.
 type Table struct {
-	Conf   string       // conf dir: where boxes come from
-	Leases string       // lease dir: where their addresses come from (see package lease)
-	Routes string       // route dir (see SaveRoute)
+	Source Source
 	Tokens *token.Store // what opens the hosts
 	// Domain is the root domain; port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
@@ -145,27 +147,24 @@ func (t *Table) hostFor(box, port string) (string, bool) {
 	return Host(port, box, t.Domain), true
 }
 
-// Reload rebuilds the table from the routes and the conf. A route whose
-// box is gone from the conf is kept on disk but not served.
+// Reload rebuilds the table. The ports of a box that can't be used are not
+// served.
 func (t *Table) Reload() error {
 	t.reloadMu.Lock()
 	defer t.reloadMu.Unlock()
-	c, _, err := conf.Load(t.Conf)
+	c, _, err := t.Source.Load()
 	if err != nil {
 		return err
 	}
-	if err := lease.Read(t.Leases, c); err != nil {
-		return err
-	}
-	saved, err := LoadRoutes(t.Routes)
+	exposed, err := t.Source.Exposed()
 	if err != nil {
 		return err
 	}
 	edge := t.edge()
 	hosts := map[string]Target{}
-	for name, r := range saved {
+	for name, r := range exposed {
 		b := c.Boxes[name]
-		if b == nil || !b.Address.IsValid() { // gone, or never started
+		if b == nil || !b.Address.IsValid() {
 			continue
 		}
 		for pname, port := range r.Ports {
@@ -331,49 +330,6 @@ func targetsChanged(old, cur map[string]HostRecord) bool {
 		}
 	}
 	return false
-}
-
-// LoadRoutes reads the routes in dir, one <box>.json each.
-func LoadRoutes(dir string) (map[string]Route, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil {
-		return nil, err
-	}
-	routes := map[string]Route{}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			return nil, err
-		}
-		var r Route
-		if err := json.Unmarshal(data, &r); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		routes[strings.TrimSuffix(filepath.Base(f), ".json")] = r
-	}
-	return routes, nil
-}
-
-// SaveRoute stores box name's route in dir, or removes it if r is nil.
-func SaveRoute(dir, name string, r *Route) error {
-	if !conf.ValidFullName(name) {
-		return fmt.Errorf("invalid box name %q", name)
-	}
-	path := filepath.Join(dir, name+".json")
-	if r == nil {
-		return os.Remove(path)
-	}
-	data, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
 }
 
 func hostname(host string) string {

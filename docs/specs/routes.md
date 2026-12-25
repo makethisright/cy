@@ -24,6 +24,8 @@ Services do not run from OCI images. Each service is built for this model, like 
 
 ## Configuration
 
+These are the settings of the objects, in the format that `cyac` stored them in when this was written. [State and Units in the Daemon](state.md) replaced the files with a database and commands, and `cyac-generator` with the daemon.
+
 ```ini
 # dev.cynetwork
 [Network]
@@ -51,7 +53,7 @@ Route=default service:direct
 | `cyservice` | `DNS=<address>` | The resolver for lookups that leave through this exit. Default **1.1.1.1** and **1.0.0.1**. |
 | `cyservice` | `Kind=direct`, `Uplink=<host interface>` | The built-in exit through the host. It has no `Unit=`. |
 
-`service:direct` exists in every tenant without a file. A `direct.cyservice` file changes its `Uplink=` or `DNS=`. A `direct` service gets its host link and address lease only if a route uses it.
+`service:direct` exists in every tenant. A `cyservice` called `direct` changes its `Uplink=` or `DNS=`. A `direct` service gets its host link and address lease only if a route uses it.
 
 `cyac` must reject:
 
@@ -91,7 +93,7 @@ A service that accepts connections ends the box's connection and opens a new one
 
 ### The unit
 
-The generator writes a drop-in for each `Unit=` that contains only what connects it to the network. For `mullvad`, whose next hop is `direct` in the default tenant:
+The daemon writes a drop-in for each `Unit=` that contains only what connects it to the network. For `mullvad`, whose next hop is `direct` in the default tenant:
 
 ```ini
 [Unit]
@@ -114,7 +116,7 @@ The unit's author is responsible for its sandbox, with two limits:
 - `PrivateUsers=yes` removes the unit's capabilities in the service's namespace. A unit with `CAP_NET_ADMIN` must not use it.
 - A unit that configures interfaces needs `AF_NETLINK` in `RestrictAddressFamilies=`.
 
-Don't enable a service's unit yourself, such as with `WantedBy=`. The routes that lead to the service start it. If the `cyservice` file is gone or invalid, the unit has no drop-in, and starting it runs it in the host's namespace.
+Don't enable a service's unit yourself, such as with `WantedBy=`. The routes that lead to the service start it. If the `cyservice` is gone or invalid, the unit has no drop-in, and starting it runs it in the host's namespace.
 
 A service must not depend on local state, so that a restart is always safe.
 

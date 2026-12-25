@@ -115,7 +115,11 @@ in
     confDir = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/cyac/conf";
-      description = "Where the box, network and service files live, one subdirectory per tenant (CYAC_CONF).";
+      description = ''
+        Where the box, network and service files were before cyac had a
+        database, one subdirectory per tenant (CYAC_CONF). The daemon imports
+        them on its first start, and never reads them again.
+      '';
     };
 
     dataset = lib.mkOption {
@@ -417,7 +421,6 @@ in
     })
 
     (lib.mkIf cfg.enable {
-      environment.variables.CYAC_CONF = cfg.confDir;
       environment.variables.CYAC_ZFS = cfg.dataset;
 
       # Disks are zvols. This needs networking.hostId, as any ZFS host does.
@@ -432,9 +435,6 @@ in
 
       systemd.tmpfiles.rules = [
         "d /var/lib/cyac 0700 root root -"
-        # Networking objects: one file per box, network or service.
-        "d ${cfg.confDir} 0700 root root -"
-        "d ${cfg.confDir}/default 0700 root root -"
       ]
       ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cyac/vmlinux - - - - ${cfg.guestKernel}";
       # The daemon owns /var/lib/cyac and serves the CLI's API on /run/cyac/cyac.sock
@@ -454,6 +454,8 @@ in
         environment.CYAC_CONF = cfg.confDir;
         environment.CYAC_ZFS = cfg.dataset;
         serviceConfig = {
+          # Up once the units of the boxes, networks and services are written.
+          Type = "notify";
           ExecStart = lib.escapeShellArgs (
             [
               (lib.getExe cfg.package)
@@ -477,13 +479,8 @@ in
         };
       };
 
-      # cyac-generator turns the files in confDir into units (cybox@,
-      # cynetwork@, cyrouter@, cyac.target and so on) at boot and
-      # on every `systemctl daemon-reload`. Generators get the manager's
-      # environment, so it reads CYAC_CONF there, and passes it on to the
-      # units it writes. The drop-in gives the box units the ZFS dataset.
-      systemd.generators.cyac = "${cfg.package}/bin/cyac-generator";
-      systemd.managerEnvironment.CYAC_CONF = cfg.confDir;
+      # The daemon writes the box units to /run/systemd/system. The drop-in
+      # gives them the ZFS dataset.
       systemd.services."cybox@" = boxDropin;
 
       warnings =

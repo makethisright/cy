@@ -3,7 +3,6 @@ package run
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,11 +13,10 @@ import (
 func routesRunner(t *testing.T) (*Runner, *fake) {
 	t.Helper()
 	r, f := runner(t, map[string]string{
-		"default/dev.cynetwork":     "[Network]\nRoute=api.cyac.internal service:api\n",
-		"default/api.cyservice":     "[Service]\nUnit=api.service\nRoute=default service:direct\n",
-		"default/old.cynetwork":     "[Network]\nRoute=default service:direct\n",
-		"default/broken.cyservice":  "[Service]\n",
-		"default/another.cyservice": "[Service]\nUnit=another.service\n",
+		"dev.cynetwork":     "[Network]\nRoute=api.cyac.internal service:api\n",
+		"api.cyservice":     "[Service]\nUnit=api.service\nRoute=default service:direct\n",
+		"old.cynetwork":     "[Network]\nRoute=default service:direct\n",
+		"another.cyservice": "[Service]\nUnit=another.service\n",
 	})
 	r.DNS = t.TempDir()
 	return r, f
@@ -54,8 +52,6 @@ func TestStartRoutesRefuses(t *testing.T) {
 		{"cyrouter", "other", "no cyrouter other"},
 		{"cyns", "direct", "no cyns direct"},
 		{"cyattach", "direct", "no cyattach direct"},
-		{"cyns", "broken", "Unit="},
-		{"cyattach", "broken", "Unit="},
 	} {
 		r, f := routesRunner(t)
 		err := r.Start(context.Background(), tt.kind, tt.name)
@@ -65,9 +61,8 @@ func TestStartRoutesRefuses(t *testing.T) {
 	}
 }
 
-// The unit's drop-in mounts the resolv.conf, and the resolver reads the
-// zone, so both exist once cyns@ is up.
-func TestNetnsWritesDNS(t *testing.T) {
+// The unit's drop-in mounts the resolv.conf, so it exists once cyns@ is up.
+func TestNetnsWritesResolvConf(t *testing.T) {
 	r, _ := routesRunner(t)
 	if err := r.Start(context.Background(), "cyns", "api"); err != nil {
 		t.Fatal(err)
@@ -76,56 +71,30 @@ func TestNetnsWritesDNS(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(b), "nameserver 10.") {
 		t.Errorf("resolv.conf %q, %v", b, err)
 	}
-	if _, err := os.Stat(dns.Path(r.DNS, "default")); err != nil {
-		t.Error(err)
-	}
 }
 
 // While a router runs, its rules contain the addresses of its networks and
-// services, so nothing else may get those of one that is gone.
-func TestRouterKeepsLeases(t *testing.T) {
+// services, so nothing else may get those.
+func TestInUse(t *testing.T) {
 	r, _ := routesRunner(t)
-	ctx := context.Background()
-	if err := r.Start(ctx, "cyrouter", "default"); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{"another.cyservice", "old.cynetwork"} {
-		if err := os.Remove(filepath.Join(r.Conf, "default", file)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	check := func(want bool) {
 		t.Helper()
-		if err := r.Start(ctx, "cynetwork", "dev"); err != nil {
-			t.Fatal(err)
-		}
-		for _, owner := range []string{"cyservice/another", "cynetwork/old"} {
-			if got := slices.Contains(owners(t, r), owner); got != want {
-				t.Errorf("%s has a lease: %v, want %v", owner, got, want)
+		for _, owner := range [][2]string{{"cynetwork", "old"}, {"cyservice", "another"}, {"vip", "api/api.cyac.internal"}} {
+			if got := r.InUse(owner[0], owner[1]); got != want {
+				t.Errorf("%s in use: %v, want %v", owner, got, want)
 			}
 		}
 	}
+	check(false)
+	if err := r.Start(context.Background(), "cyrouter", "default"); err != nil {
+		t.Fatal(err)
+	}
 	check(true)
+	if r.InUse("cybox", "a") || r.InUse("cynetwork", "old.acme") {
+		t.Error("a box, or another tenant's network, is in use")
+	}
 	if err := r.Stop("cyrouter", "default"); err != nil {
 		t.Fatal(err)
 	}
 	check(false)
-}
-
-// owners lists the holders of leases.
-func owners(t *testing.T, r *Runner) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(r.Leases, "*", "*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, string(b))
-	}
-	return out
 }

@@ -24,7 +24,7 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (s *Server) createToken(r *http.Request) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Routes first: a token made but not shown would be lost.
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}

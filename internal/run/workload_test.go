@@ -71,8 +71,8 @@ const sealed = "[Network]\n"
 
 func TestBox(t *testing.T) {
 	r, f, vm := workloadRunner(t, map[string]string{
-		"default/lab.cynetwork": sealed,
-		"default/a.cybox":       "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\nNetwork=lab\n",
+		"lab.cynetwork": sealed,
+		"a.cybox":       "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\nNetwork=lab\n",
 	})
 	zfs := fakeZFS(t, true)
 	seeded(t, r.State, "a", `{"init":["/sbin/init"],"env":["A=1"],"run_as":"app","cwd":"/srv"}`)
@@ -128,8 +128,8 @@ func TestBoxDataSize(t *testing.T) {
 		{"DiskSize=20G\nDataSize=30G\n", "32212254720"},
 	} {
 		r, _, _ := workloadRunner(t, map[string]string{
-			"default/lab.cynetwork": sealed,
-			"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
+			"lab.cynetwork": sealed,
+			"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
 		})
 		zfs := fakeZFS(t, true)
 		// The ext4 already fills the zvol, so only the zvol grows.
@@ -151,8 +151,8 @@ func TestBoxDataSize(t *testing.T) {
 // without one.
 func TestBoxNoImage(t *testing.T) {
 	r, _, _ := workloadRunner(t, map[string]string{
-		"default/lab.cynetwork": sealed,
-		"default/a.cybox":       "[Box]\nNetwork=lab\n",
+		"lab.cynetwork": sealed,
+		"a.cybox":       "[Box]\nNetwork=lab\n",
 	})
 	fakeZFS(t, false)
 	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "Image=") {
@@ -169,8 +169,8 @@ func TestBoxNoImage(t *testing.T) {
 // never destroyed and reseeded.
 func TestBoxKeepsUnknownDisk(t *testing.T) {
 	r, _, _ := workloadRunner(t, map[string]string{
-		"default/lab.cynetwork": sealed,
-		"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
+		"lab.cynetwork": sealed,
+		"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
 	})
 	zfs := fakeZFS(t, true)
 	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "exists but") {

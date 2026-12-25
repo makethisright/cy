@@ -234,6 +234,12 @@ func (s *Store) DropPorts(box string, keep []string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// DropBox deletes the tokens for box and for its ports.
+func (s *Store) DropBox(box string) error {
+	_, err := s.db.Exec(`DELETE FROM tokens WHERE box = ?`, box)
+	return err
+}
+
 // Delete removes token id.
 func (s *Store) Delete(id int64) error {
 	return one(s.db.Exec(`DELETE FROM tokens WHERE id = ?`, id))

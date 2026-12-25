@@ -40,12 +40,12 @@ type boxFileWrite struct {
 func (s *Server) SyncBoxFiles() {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	c, _, err := conf.Load(s.Conf)
+	c, _, err := s.State.Load()
 	if err != nil {
 		slog.Error("box files", "err", err)
 		return
 	}
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		slog.Error("box files", "err", err)
 		return

@@ -61,6 +61,9 @@ func boxCmds() []*cobra.Command {
 	stop := boxAction("stop", "Stop a box", func(a string) error {
 		return apiClient().Do("POST", boxPath(a, "/stop"), nil, nil)
 	})
+	restart := boxAction("restart", "Stop and start a box, which gives it its new settings", func(a string) error {
+		return apiClient().Do("POST", boxPath(a, "/restart"), nil, nil)
+	})
 	console := boxAction("console", "Attach to a box's console; Ctrl-] or Enter ~ . detaches", func(a string) error {
 		return apiClient().Console(boxName(a))
 	})
@@ -197,7 +200,7 @@ reseed. A box whose Image= was pruned unpacks it again.`,
 		},
 	}
 
-	return []*cobra.Command{ls, start, stop, execCmd, console, reseed, prune, expose, unexpose, routes}
+	return []*cobra.Command{ls, start, stop, restart, execCmd, console, reseed, prune, expose, unexpose, routes}
 }
 
 func percent(n, size uint64) string {
@@ -236,6 +239,10 @@ func listRoutes(q, box string) error {
 func listBoxes(q string, withTenant bool) error {
 	var boxes []api.Box
 	if err := apiClient().Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
+		return err
+	}
+	var objs []api.Object // boxes lacks those that can't be used
+	if err := apiClient().Do("GET", "/v1/objects/"+conf.KindBox+"?"+q, nil, &objs); err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -279,5 +286,6 @@ func listBoxes(q string, withTenant bool) error {
 			fmt.Printf("\n%s: its agent doesn't answer (%s): hung, or too busy\n", shortName(b.Name), last)
 		}
 	}
+	printUnusable(objs)
 	return nil
 }

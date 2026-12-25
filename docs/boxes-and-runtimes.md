@@ -62,7 +62,7 @@ Increasing `DiskSize=` grows the root zvol on the next start, and grows the data
 | Entry | What it is |
 | --- | --- |
 | `manifest.json` | The format (`cyac-box/1`), the box's full name, and the snapshot it was sent from. |
-| `box.cybox` | The box's file. |
+| `box.cybox` | The box's settings, as an INI file. |
 | `route.json` | Its exposed ports, if it has any. |
 | `credentials/<name>` | Its own credentials, unencrypted, only with `cyac export --credentials`. |
 | `box/00000000`, ... | Its dataset's own files (`image.json` and the rest) as `zfs send`, in chunks of 4 MiB. `cat box/*` puts the stream back together. |
@@ -70,7 +70,7 @@ Increasing `DiskSize=` grows the root zvol on the next start, and grows the data
 
 The box's tokens and address do not go in the file. An imported box gets an address on its first start, and its tokens are created again. A running box can be exported: its disks are snapshotted together, as if its power was cut at that moment. Every disk goes in the file in full, including one cloned from an image.
 
-`cyac import` names the box `--name`, or by default the name it was exported under. The name can be in any tenant that exists on the host. The import refuses a name that a box already uses, or that still has a route or credentials. It refuses a box file that would not load on this host, for example one whose `Network=` the tenant doesn't have, before it receives the disks. `--machine-id` and `--host-keys` take `keep` (the default) or `new`. `new` gives the box its own machine ID, or removes its SSH host keys from `/etc/ssh` so that sshd creates new ones on the next boot. If the box's `/etc/hostname` still holds its old name, the import removes it and `/etc/hosts`, and the next start writes both for the new name.
+`cyac import` names the box `--name`, or by default the name it was exported under. The name can be in any tenant that exists on the host. The import refuses a name that a box already uses, or that still has a route or credentials. It refuses settings that are not valid on this host, for example one whose `Network=` the tenant doesn't have, before it receives the disks. `--machine-id` and `--host-keys` take `keep` (the default) or `new`. `new` gives the box its own machine ID, or removes its SSH host keys from `/etc/ssh` so that sshd creates new ones on the next boot. If the box's `/etc/hostname` still holds its old name, the import removes it and `/etc/hosts`, and the next start writes both for the new name.
 
 `cyac clone <box> <name>` is an export piped into an import. It defaults to `new` for the machine ID and host keys, and copies credentials only with `--credentials`.
 
@@ -96,9 +96,9 @@ Boxes can no longer run in containers. They start as VMs from the same disks:
 
 1. Check that the host has `/dev/kvm`. Without it, no box starts after the upgrade.
 2. Run `systemctl stop 'cybox@*' cyac.target`. Stopping only the target doesn't wait for the boxes to stop.
-3. Remove `Runtime=` from the box files, **before** you upgrade. The new version rejects a file that has it, and a box whose file is rejected can lose its address.
+3. Remove `Runtime=` from the box files, **before** you upgrade. The upgrade imports the files, and a box that has the setting can't be used and can lose its address.
 4. On NixOS, remove `services.cyac.defaultRuntime`, and set `buildGuestKernel = true` or `guestKernel`. Elsewhere, install a [guest kernel](installation.md#guest-kernel-requirements) as `/var/lib/cyac/vmlinux`. `CYAC_RUNTIME` has no effect any more.
-5. Upgrade, then run `systemctl daemon-reload`, restart `cyac daemon` (NixOS does this for you), and run `systemctl start cyac.target`. Start boxes without `Autostart=yes` with `cyac start`.
+5. Upgrade, then restart `cyac daemon` (NixOS does this for you), and run `systemctl start cyac.target`. Start boxes without `Autostart=yes` with `cyac start`.
 
 If a container box still ran during the upgrade, its disk is mounted under `/var/lib/cyac/run/<name>`, and the box does not start as a VM. Do not delete that directory: this deletes the files on the disk. Do not unmount the disk by hand either: a container that still runs keeps writing to it, and a VM on the same disk then corrupts it. Instead, run `systemctl stop cybox@<name>`, which stops the container cleanly if its supervisor still runs, remove `Runtime=` from the box file, and then reboot the host.
 

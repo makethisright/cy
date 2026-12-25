@@ -62,6 +62,74 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+func objects(kind string) []api.Object {
+	var objs []api.Object
+	ask("/v1/objects/"+kind, &objs)
+	return objs
+}
+
+// objectNames lists the objects of kind, as the context names them.
+func objectNames(kind string) []string {
+	var out []string
+	for _, o := range objects(kind) {
+		out = append(out, shortName(o.Name))
+	}
+	return out
+}
+
+// completeObject completes the first argument with the objects of kind.
+func completeObject(kind string) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+		if len(args) > 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return objectNames(kind), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+// completeRoute completes <client> <service> [<dns name>...]. With
+// existing, it offers only what the client has routes for.
+func completeRoute(existing bool) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+		var out []string
+		if len(args) == 0 {
+			out = objectNames(conf.KindNetwork)
+			for _, s := range objectNames(conf.KindService) {
+				out = append(out, "service:"+s)
+			}
+			return out, cobra.ShellCompDirectiveNoFileComp
+		}
+		kind, name := routeClient(args[0])
+		if existing {
+			for _, o := range objects(kind) {
+				if o.Name != boxName(name) {
+					continue
+				}
+				for _, r := range values(o, "Route") {
+					dnsName, service, _ := strings.Cut(r, " service:")
+					switch {
+					case len(args) == 1 && !slices.Contains(out, service):
+						out = append(out, service)
+					case len(args) > 1 && service == args[1] && !slices.Contains(args[2:], dnsName):
+						out = append(out, dnsName)
+					}
+				}
+			}
+			return out, cobra.ShellCompDirectiveNoFileComp
+		}
+		if len(args) > 1 {
+			return []string{"default"}, cobra.ShellCompDirectiveNoFileComp
+		}
+		out = append(out, conf.DirectService)
+		for _, o := range objects(conf.KindService) {
+			if s := conf.NameOf(o.Name); s != conf.DirectService && conf.TenantOf(o.Name) == conf.TenantOf(boxName(name)) {
+				out = append(out, s)
+			}
+		}
+		return out, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
 // completeEdge completes --edge with registered endpoint names.
 func completeEdge(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 	var eps []api.EndpointStatus
@@ -77,15 +145,11 @@ func completeEdge(*cobra.Command, []string, string) ([]string, cobra.ShellCompDi
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-// completeTenant completes --tenant with the tenants that have boxes,
-// and the default one.
-func completeTenant(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-	out := []string{conf.DefaultTenant}
-	for _, b := range boxes() {
-		if _, t, ok := conf.SplitName(b.Name); ok && !slices.Contains(out, t) {
-			out = append(out, t)
-		}
-	}
+// completeTenant completes --tenant, or the first argument, with the
+// tenants.
+func completeTenant(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	var out []string
+	ask("/v1/tenants", &out)
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 

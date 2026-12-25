@@ -23,11 +23,14 @@ import (
 // A step with IfExists runs only if that path exists, and its failure
 // doesn't fail the plan but skips the rest of the steps with that path:
 // that is how a network or router that comes back puts the legs of what
-// kept running back in place (see rejoin), as far as they still fit.
+// kept running back in place (see rejoin), as far as they still fit. If the
+// path in Unless exists, it counts as a failure: that is how a reload adds
+// only the legs that are missing.
 type Step struct {
 	Args     []string
 	Stdin    string
 	IfExists string `json:",omitempty"`
+	Unless   string `json:",omitempty"`
 }
 
 // Plan is what a unit does. Up runs in order and stops at the first

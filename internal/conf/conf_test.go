@@ -10,32 +10,27 @@ import (
 	"testing"
 )
 
-// write puts files (name to content) into a fresh conf dir. A name
-// without a directory goes in default/.
-func write(t *testing.T, files map[string]string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for name, content := range files {
-		if !strings.Contains(name, "/") {
-			name = filepath.Join(DefaultTenant, name)
-		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
+// load builds the objects in files, from [<tenant>/]<name>.<kind> to
+// content. It returns the problems by <full name>.<kind>.
 func load(t *testing.T, files map[string]string) (*Config, map[string]string) {
 	t.Helper()
-	c, probs, err := Load(write(t, files))
-	if err != nil {
-		t.Fatal(err)
-	}
 	errs := map[string]string{}
+	var objs []Object
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		tenant, file, ok := strings.Cut(path, "/")
+		if !ok {
+			tenant, file = DefaultTenant, path
+		}
+		name, kind, _ := strings.Cut(file, ".")
+		full := FullName(name, tenant)
+		settings, err := Parse(kind, strings.NewReader(files[path]))
+		if err != nil {
+			errs[full+"."+kind] = err.Error()
+			continue
+		}
+		objs = append(objs, Object{kind, full, settings})
+	}
+	c, probs := Build(objs)
 	for _, p := range probs {
 		errs[p.Name+"."+p.Kind] = p.Err.Error()
 	}
@@ -50,14 +45,12 @@ const (
 	tunnel   = "[Service]\nUnit=mullvad@a.service\nExit=wg0\nDNS=10.64.0.1\nRoute=default service:direct\n"
 )
 
-func TestLoad(t *testing.T) {
+func TestBuild(t *testing.T) {
 	c, errs := load(t, map[string]string{
 		"dev.cynetwork":     dev,
 		"nanogpt.cyservice": injector,
 		"mullvad.cyservice": tunnel,
 		"a.cybox":           bx,
-		"README":            "not an object",
-		"notes.txt":         "neither",
 	})
 	if len(errs) != 0 {
 		t.Fatalf("problems: %v", errs)
@@ -102,7 +95,6 @@ func TestTenants(t *testing.T) {
 		"other/b.cybox":         "[Box]\nNetwork=dev\n", // other has no dev
 		"other/other.cynetwork": "[Network]\n",
 		"default/x.cybox":       "[Box]\nNetwork=dev\n",
-		"Bad/x.cybox":           "[Box]\nNetwork=dev\n", // skipped
 	})
 	want := map[string]string{
 		"b.acme.cybox":  "network other.acme: not usable",
@@ -119,29 +111,101 @@ func TestTenants(t *testing.T) {
 	}
 }
 
-// Files at the top of the conf dir belong to no tenant.
-func TestTopLevelIgnored(t *testing.T) {
-	dir := write(t, map[string]string{"dev.cynetwork": "[Network]\n"})
-	if err := os.WriteFile(filepath.Join(dir, "a.cybox"), []byte(bx), 0o644); err != nil {
+func writeDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// Files at the top of the conf dir, in directories that can't be tenants, or
+// that aren't objects are not read.
+func TestReadDir(t *testing.T) {
+	dir := writeDir(t, map[string]string{
+		"default/dev.cynetwork": "[Network]\nRoute=default service:gone\n",
+		"default/notes.txt":     "not an object",
+		"acme/README":           "neither",
+		"a.cybox":               bx,
+		"Bad/a.cybox":           bx,
+	})
+	tenants, objs, err := ReadDir(dir)
+	if err != nil || !slices.Equal(tenants, []string{"acme", "default"}) {
+		t.Fatalf("tenants %v, %v", tenants, err)
+	}
+	want := []Object{{KindNetwork, "dev", []Setting{{"Route", "default service:gone"}}}}
+	if !reflect.DeepEqual(objs, want) {
+		t.Errorf("objects %+v, want %+v", objs, want)
+	}
+	if tenants, objs, err := ReadDir(filepath.Join(dir, "nope")); err != nil || tenants != nil || objs != nil {
+		t.Errorf("missing dir: %v, %v, %v", tenants, objs, err)
+	}
+}
+
+func TestReadDirErrors(t *testing.T) {
+	_, _, err := ReadDir(writeDir(t, map[string]string{
+		"default/dev.cynetwork":    "[Network]\n",
+		"default/direct.cyservice": "Uplink=eth0\n",
+		"default/out.cygateway":    "[Gateway]\nKind=direct\n",
+		"default/Web.cybox":        bx,
+	}))
+	for _, want := range []string{"direct.cyservice: line 1: Uplink= outside a section", "replaced by Route=", "Web.cybox: invalid name"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+	}
+}
+
+// What String writes, Parse reads back.
+func TestObjectString(t *testing.T) {
+	settings, err := Parse(KindBox, strings.NewReader(bx))
+	if err != nil {
 		t.Fatal(err)
 	}
-	c, probs, err := Load(dir)
-	if err != nil || len(probs) != 0 || len(c.Boxes) != 0 || c.Networks["dev"] == nil {
-		t.Fatalf("got %+v, %v, %v", c, probs, err)
+	o := Object{KindBox, "a", settings}
+	if o.String() != bx {
+		t.Errorf("got %q, want %q", o, bx)
+	}
+	for _, value := range []string{"a\nNetwork=other", `a\`, " a"} {
+		if _, probs := Build([]Object{{KindBox, "a", []Setting{{"Env", "X=" + value}, {"WorkingDirectory", value}}}}); len(probs) != 1 || !strings.Contains(probs[0].Err.Error(), "want one line") {
+			t.Errorf("%q: %v", value, probs)
+		}
+	}
+}
+
+func TestObjectSet(t *testing.T) {
+	o := Object{Settings: []Setting{{"Image", "i"}, {"Env", "A=1"}, {"CPU", "2"}, {"Env", "B=2"}}}
+	before := slices.Clone(o.Settings)
+	settings := o.Settings
+	o.Set("Env", "C=3", "D=4")
+	o.Set("CPU")
+	o.Set("User", "app")
+	if want := []Setting{{"Image", "i"}, {"Env", "C=3"}, {"Env", "D=4"}, {"User", "app"}}; !slices.Equal(o.Settings, want) {
+		t.Errorf("got %v, want %v", o.Settings, want)
+	}
+	if !slices.Equal(settings, before) {
+		t.Errorf("Set changed the old settings: %v", settings)
 	}
 }
 
 func TestFullName(t *testing.T) {
 	for _, c := range []struct {
-		full, name, tenant, file string
-		ok                       bool
+		full, name, tenant string
+		ok                 bool
 	}{
-		{"web", "web", "default", "default/web.cybox", true},
-		{"web.acme", "web", "acme", "acme/web.cybox", true},
-		{"web.default", "web", "default", "", false}, // the default tenant has no suffix
-		{"web.acme.x", "web", "acme.x", "", false},
-		{"Web", "Web", "default", "", false},
-		{".acme", "", "acme", "", false},
+		{"web", "web", "default", true},
+		{"web.acme", "web", "acme", true},
+		{"web.default", "web", "default", false}, // the default tenant has no suffix
+		{"web.acme.x", "web", "acme.x", false},
+		{"Web", "Web", "default", false},
+		{".acme", "", "acme", false},
 	} {
 		name, tenant, ok := SplitName(c.full)
 		if name != c.name || tenant != c.tenant || ok != c.ok {
@@ -153,16 +217,6 @@ func TestFullName(t *testing.T) {
 		if got := FullName(name, tenant); got != c.full {
 			t.Errorf("FullName(%q, %q) = %q", name, tenant, got)
 		}
-		if got := file(KindBox, c.full); got != c.file {
-			t.Errorf("File(%q) = %q, want %q", c.full, got, c.file)
-		}
-	}
-}
-
-func TestLoadMissingDir(t *testing.T) {
-	c, probs, err := Load(filepath.Join(t.TempDir(), "nope"))
-	if err != nil || len(probs) != 0 || len(c.Boxes) != 0 {
-		t.Fatalf("got %v, %v, %v", c, probs, err)
 	}
 }
 
@@ -246,11 +300,8 @@ func TestSplitWords(t *testing.T) {
 }
 
 func TestINIContinuation(t *testing.T) {
-	f, err := parseSection(strings.NewReader("; comment\n[A]\nExec=one \\\n  two\n# c\n"), "A")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := f.one("Exec"); got != "one two" || f.done() != nil {
-		t.Fatalf("got %q, err %v", got, f.done())
+	got, err := parseSection(strings.NewReader("; comment\n[A]\nExec=one \\\n  two\n# c\n"), "A")
+	if err != nil || !slices.Equal(got, []Setting{{"Exec", "one two"}}) {
+		t.Fatalf("got %v, %v", got, err)
 	}
 }

@@ -15,15 +15,21 @@ Each `cynetwork` creates an IPv4-only bridge (`cyn<number>`) with a `/24` subnet
 
 ## Routes
 
-A `Route=` in a network or a service sends one DNS name, or everything else, to a service:
+A `Route=` in a network or a service sends one DNS name, or everything else, to a service. `cyac attach` adds routes, and `cyac detach` removes them:
 
-```ini
-# dev.cynetwork
-[Network]
-Route=nanogpt.cyac.internal service:nanogpt
-Route=github.com service:mullvad
-Route=default service:direct
+```sh
+cyac attach dev nanogpt               # Route=nanogpt.cyac.internal service:nanogpt
+cyac attach dev mullvad github.com    # Route=github.com service:mullvad
+cyac attach dev direct                # Route=default service:direct
+cyac attach service:mullvad direct    # a route of a service
+
+cyac detach dev mullvad github.com
+cyac detach dev mullvad               # all of dev's routes to mullvad
 ```
+
+A name has one route, so attaching it to another service moves it. To move the `default` route, add `--replace`.
+
+Changes apply to running boxes. Open connections stay open, except when an exit is added to or removed from the tenant's router, or `direct` changes. This includes the first and last route to `direct`. The router then restarts, and connections through it break. After the first or last route of a network, its boxes also need `cyac restart`; the command lists them.
 
 What no route allows is dropped. A network with only name routes has an allowlist: other names don't resolve, and other addresses are unreachable. If a service is down, traffic to it is dropped and never takes another route.
 
@@ -48,7 +54,7 @@ The second kind has no `name`. This lists all of them for a box:
 jq -c 'select(.address)' /var/log/cyac-egress/default/web.jsonl
 ```
 
-To drop these connections instead of only recording them, set `Egress=enforce` in the `cynetwork`, run `systemctl daemon-reload`, and restart the network's boxes. Check the records first: programs that contain fixed addresses, or that use DNS over HTTPS, stop working.
+To drop these connections instead of only recording them, run `cyac network set <network> --egress enforce`, and restart the network's boxes. Check the records first: programs that contain fixed addresses, or that use DNS over HTTPS, stop working.
 
 In both modes, the router rejects ports 53 and 853 to anything but its own resolver and names that have a route.
 
@@ -60,7 +66,7 @@ A `cyservice` is a network namespace (`cysvc-<name>`) for systemd units that you
 
 In the examples below, `cyac`'s binaries are in `/usr/bin`. On NixOS, use `${config.services.cyac.package}/bin`.
 
-Don't enable these units. The routes that lead to a service start it, and without its `cyservice` file a unit runs in the host's namespace.
+Don't enable these units. The routes that lead to a service start it, and without its `cyservice` a unit runs in the host's namespace.
 
 There are two kinds:
 
@@ -71,25 +77,19 @@ The services' own `Route=` lines say where their traffic goes, so services can b
 
 ### `direct`
 
-`service:direct` is the exit through the host. It exists in every tenant without a file. The host masquerades its traffic (`cygw*` interfaces in `10.42.254.0/24`) and drops the same private ranges as the router. A `direct.cyservice` file can limit it to one host interface or change its resolver:
+`service:direct` is the exit through the host. It exists in every tenant. The host masquerades its traffic (`cygw*` interfaces in `10.42.254.0/24`) and drops the same private ranges as the router. To limit it to one host interface or change its resolver, create a service called `direct`:
 
-```ini
-[Service]
-Uplink=eth0
-DNS=192.168.1.1
+```sh
+cyac service new direct --uplink eth0 --dns 192.168.1.1
 ```
 
 ### WireGuard
 
 `cyac-wg` creates a WireGuard interface from a `wg-quick` file. It adds no routes, because `cyac` does.
 
-```ini
-# mullvad.cyservice
-[Service]
-Unit=mullvad.service
-Exit=wg0
-DNS=10.64.0.1
-Route=default service:direct
+```sh
+cyac service new mullvad --unit mullvad.service --exit wg0 --dns 10.64.0.1
+cyac attach service:mullvad direct
 ```
 
 ```ini
@@ -106,7 +106,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 ```
 
 - IPv4 `Address=` and `MTU=` entries are applied; IPv6 addresses are skipped.
-- `DNS=` in the file is ignored. Set `DNS=` in the `cyservice`.
+- `DNS=` in the file is ignored. Set it with `cyac service set <service> --dns`.
 - Hooks (`PreUp=`, etc.), `Table=`, and `SaveConfig=` are rejected.
 - The encrypted packets follow the service's own routes. A public endpoint needs `Route=default service:direct`.
 - Two interfaces must not use the same key.
@@ -114,13 +114,6 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 ### `cyac-inject`
 
 `cyac-inject` is a reverse proxy that adds one header (default `Authorization`) from a file to each request. It strips `X-Forwarded-*` headers, replaces any box-supplied value for the target header, and streams responses (`FlushInterval: -1`). Defaults are `-listen :8080` and `ReadHeaderTimeout: 30s`.
-
-```ini
-# nanogpt.cyservice
-[Service]
-Unit=nanogpt.service
-Route=default service:direct
-```
 
 ```ini
 # nanogpt.service
@@ -149,11 +142,11 @@ MemoryMax=64M
 
 To enable it:
 
-1. Add `Route=nanogpt.cyac.internal service:nanogpt` to the target `.cynetwork` file.
-2. Run `systemctl daemon-reload`.
-3. Run `systemctl restart cyrouter@default`. Boxes and services keep running.
-4. If the network had no routes before, restart its boxes.
-5. Call `http://nanogpt.cyac.internal/...` from a box on that network.
+1. Write the unit as `/etc/systemd/system/nanogpt.service`, and run `systemctl daemon-reload`.
+2. Run `cyac service new nanogpt --unit nanogpt.service`.
+3. Run `cyac attach service:nanogpt direct`, so that it can reach its upstream.
+4. Run `cyac attach dev nanogpt`. This also starts the unit.
+5. Call `http://nanogpt.cyac.internal/...` from a box on `dev`.
 
 `cyac-inject` reads `-value-file` once at start; restart its unit after updating the secret.
 
@@ -161,7 +154,7 @@ To enable it:
 
 `cydns@<tenant>` runs `cyac dns <tenant>` unprivileged (`DynamicUser=yes`) in the router's network namespace, and serves port **53** over UDP and TCP on every leg. It has two helpers with `CAP_NET_ADMIN`: `cymap@<tenant>` sets the real address behind a virtual IP, and `cyegress@<tenant>` runs the [egress audit](#egress-audit).
 
-- `cyac run start` writes a zone file per tenant to `/run/cyac-dns/<tenant>.json`, which `cyac dns` rereads at most once per second.
+- The daemon writes a zone file per tenant to `/run/cyac-dns/<tenant>.json`, which `cyac dns` rereads at most once per second.
 - Answers depend on the client's source address. A client resolves the names it has routes for, and a box also `<name>.cyac.internal` for the boxes on its own network. Unknown sources are refused.
 - Other names go to the resolver of the client's `default` exit, through that exit. Without a `default`, they are refused.
 - An exit's resolver is its `DNS=` (defaults to **1.1.1.1** and **1.0.0.1**).
@@ -172,7 +165,7 @@ To enable it:
 
 ## Migrating from `cygateway`
 
-Before routes, networks attached gateways and container services. `cyac` rejects those files. Before you upgrade, run `systemctl stop 'cybox@*' 'cyservice@*' 'cynetwork@*' 'cygateway@*' cyac.target` and change the files as in the table. After the upgrade, run `systemctl daemon-reload`, restart `cyac daemon`, and run `systemctl start cyac.target`. If boxes ran under `runc` or `runsc`, also follow [those steps](boxes-and-runtimes.md#upgrading-from-runc-or-runsc). `systemctl --failed` lists the files that still have errors.
+Before routes, networks attached gateways and container services. `cyac` can't [import](configuration.md#upgrading-from-configuration-files) those files. Before you upgrade, run `systemctl stop 'cybox@*' 'cyservice@*' 'cynetwork@*' 'cygateway@*' cyac.target` and change the files as in the table. After the upgrade, restart `cyac daemon`, and run `systemctl start cyac.target`. If boxes ran under `runc` or `runsc`, also follow [those steps](boxes-and-runtimes.md#upgrading-from-runc-or-runsc). If a `cygateway` file is left, the daemon exits with an error. `systemctl --failed` lists the imported objects that still have errors.
 
 | Before | After |
 | :--- | :--- |

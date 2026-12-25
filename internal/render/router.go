@@ -73,6 +73,17 @@ func MapStep(vip, addr netip.Addr) Step {
 		MappingTable, MappingMap, vip, addr)}
 }
 
+// routed lists tenant's networks that have a leg in its router, sorted.
+func routed(c *conf.Config, tenant string) []*conf.Network {
+	var out []*conf.Network
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
+		if n := c.Networks[name]; conf.TenantOf(name) == tenant && !n.Sealed() {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // linked lists tenant's services that have a link, sorted.
 func linked(c *conf.Config, tenant string) []*conf.Service {
 	var out []*conf.Service
@@ -92,13 +103,7 @@ func linked(c *conf.Config, tenant string) []*conf.Service {
 func Router(c *conf.Config, tenant string) Plan {
 	var p Plan
 	ns := RouterNetns(tenant)
-	services := linked(c, tenant)
-	var networks []*conf.Network
-	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		if n := c.Networks[name]; conf.TenantOf(name) == tenant && len(n.Routes) > 0 {
-			networks = append(networks, n)
-		}
-	}
+	services, networks := linked(c, tenant), routed(c, tenant)
 
 	p.ip("", "netns", "add", ns)
 	p.nftIn(ns, routerTable(c, networks, services))
@@ -138,6 +143,61 @@ func Router(c *conf.Config, tenant string) Plan {
 		}
 	}
 	p.down("ip", "netns", "del", ns)
+	return p
+}
+
+// CanReload reports whether tenant's running router can go from before to
+// after with ReloadRouter: it has the same exits. Those have routing tables,
+// and the direct one a link to the host, that only Router makes.
+func CanReload(before, after *conf.Config, tenant string) bool {
+	exits := func(c *conf.Config) []string {
+		var out []string
+		for _, s := range linked(c, tenant) {
+			switch {
+			case s.Direct:
+				out = append(out, fmt.Sprintf("%s %+v dns=%s uplink=%s", s.Name, linkOf(s), s.DNS, s.Uplink))
+			case s.IsExit():
+				out = append(out, fmt.Sprintf("%s %+v", s.Name, linkOf(s)))
+			}
+		}
+		return out
+	}
+	return slices.Equal(exits(before), exits(after))
+}
+
+// ReloadRouter is the plan that gives tenant's running router the routes in
+// c, and a leg in each running network that has its first route or lost its
+// last. Open connections stay open, also those of routes that are gone. The
+// mapping map keeps its elements, which the resolver won't add again.
+func ReloadRouter(c *conf.Config, tenant string) Plan {
+	var p Plan
+	ns, services := RouterNetns(tenant), linked(c, tenant)
+	p.nftIn(ns, fmt.Sprintf("flush table inet %s\n%s", MappingTable, routerTable(c, routed(c, tenant), services)))
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
+		n := c.Networks[name]
+		if conf.TenantOf(name) != tenant {
+			continue
+		}
+		first, leg := len(p.Up), linkPath(networkLegName(n))
+		if n.Sealed() {
+			p.rejoin(leg, func() { p.ip("", "link", "del", networkLegName(n)) })
+			continue
+		}
+		p.rejoin(linkPath(bridge(n)), func() { networkLeg(&p, n) })
+		p.Up[first].Unless = leg
+	}
+	for _, s := range services {
+		if s.IsExit() {
+			continue
+		}
+		// In one batch, so that open connections miss a packet at most.
+		batch := fmt.Sprintf("addr flush dev lo to %s\n", conf.VIPRange)
+		for _, vip := range c.VIPsOf(s.Name) {
+			batch += fmt.Sprintf("addr add %s/32 dev lo\n", vip)
+		}
+		svc := ServiceNetns(s.Name)
+		p.Up = append(p.Up, Step{Args: []string{"ip", "-n", svc, "-batch", "-"}, Stdin: batch, IfExists: NetnsPath(svc)})
+	}
 	return p
 }
 
