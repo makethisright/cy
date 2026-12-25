@@ -1,5 +1,5 @@
 // Package edge implements the mTLS 1.3 + ML-KEM + ML-DSA-87 yamux backhaul
-// between an internal cyac host and a remote edge proxy.
+// between an internal cradle host and a remote edge proxy.
 package edge
 
 import (
@@ -85,7 +85,7 @@ func newIdentity(key crypto.Signer) (*Identity, error) {
 	now := time.Now().Add(-time.Hour)
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "cyac-edge"},
+		Subject:               pkix.Name{CommonName: "cradle-edge"},
 		NotBefore:             now,
 		NotAfter:              now.AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,

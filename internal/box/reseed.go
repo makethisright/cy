@@ -16,8 +16,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/name"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/sh"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/sh"
 )
 
 // Reseed replaces b's root disk with a new one seeded from b.Image, as

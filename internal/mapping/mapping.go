@@ -10,9 +10,9 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/makethisright/cy/internal/dns"
-	"github.com/makethisright/cy/internal/helper"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/helper"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Helper carries out requests.

@@ -1,22 +1,22 @@
-==> cyrouter acme <==
+==> router acme <==
 up:
-  ip netns add cyrt-acme
-  ip netns exec cyrt-acme nft -f -
+  ip netns add cradle-rt-acme
+  ip netns exec cradle-rt-acme nft -f -
     <<<
     table inet router {
     	map mapping {
     		type ipv4_addr : ipv4_addr
     	}
     	chain from-n3 {
-    		ip daddr 10.42.3.1 meta l4proto { tcp, udp } th dport 53 accept
-    		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		ip daddr 10.44.3.1 meta l4proto { tcp, udp } th dport 53 accept
+    		ip daddr { 10.44.0.0/16, 198.18.0.0/15 } drop
     		tcp dport { 53, 853 } reject with tcp reset
     		udp dport { 53, 853 } reject
     		ct mark set 1001 meta mark set 1001 accept
     	}
     	chain from-s1 {
-    		ip daddr 10.42.255.2 meta l4proto { tcp, udp } th dport 53 accept
-    		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		ip daddr 10.44.255.2 meta l4proto { tcp, udp } th dport 53 accept
+    		ip daddr { 10.44.0.0/16, 198.18.0.0/15 } drop
     		ct mark set 2001 meta mark set 2001 accept
     	}
     	chain classify {
@@ -25,8 +25,8 @@ up:
     		ct state invalid drop
     		ct direction reply accept
     		ct state != new meta mark set ct mark accept
-    		iifname "n3" ip saddr 10.42.3.0/24 goto from-n3
-    		iifname "s1" ip saddr 10.42.255.3/32 goto from-s1
+    		iifname "n3" ip saddr 10.44.3.0/24 goto from-n3
+    		iifname "s1" ip saddr 10.44.255.3/32 goto from-s1
     		drop
     	}
     	chain translate {
@@ -53,8 +53,8 @@ up:
     		type filter hook output priority 0; policy drop;
     		oifname "lo" accept
     		ct state established,related accept
-    		oifname "u1" ip saddr 10.42.254.3 ip daddr { 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 accept
-    		oifname "s1" ip saddr 10.42.255.2 ip daddr { 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 accept
+    		oifname "u1" ip saddr 10.44.254.3 ip daddr { 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 accept
+    		oifname "s1" ip saddr 10.44.255.2 ip daddr { 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 accept
     	}
     	chain postrouting {
     		type nat hook postrouting priority srcnat;
@@ -62,100 +62,100 @@ up:
     	}
     }
     >>>
-  ip netns exec cyrt-acme sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
-  ip netns exec cyrt-acme sysctl -q -w net.ipv4.icmp_ratelimit=0
-  ip -n cyrt-acme link set lo up
-  ip -n cyrt-acme rule add to 198.18.0.0/15 lookup main priority 100
-  ip -n cyrt-acme rule add to 10.42.0.0/16 lookup main priority 101
-  ip -n cyrt-acme route add unreachable default metric 4294967295
-  ip -n cyrt-acme rule add fwmark 2001 lookup 2001 priority 1000
-  ip -n cyrt-acme rule add from 10.42.254.3 lookup 2001 priority 1001
-  ip -n cyrt-acme route add unreachable default metric 4294967295 table 2001
-  ip link add cygw1 type veth peer name u1 netns cyrt-acme
-  ip addr add 10.42.254.2/31 dev cygw1
-  ip link set cygw1 up
-  ip -n cyrt-acme addr add 10.42.254.3/31 dev u1
-  ip -n cyrt-acme link set u1 up
+  ip netns exec cradle-rt-acme sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip netns exec cradle-rt-acme sysctl -q -w net.ipv4.icmp_ratelimit=0
+  ip -n cradle-rt-acme link set lo up
+  ip -n cradle-rt-acme rule add to 198.18.0.0/15 lookup main priority 100
+  ip -n cradle-rt-acme rule add to 10.44.0.0/16 lookup main priority 101
+  ip -n cradle-rt-acme route add unreachable default metric 4294967295
+  ip -n cradle-rt-acme rule add fwmark 2001 lookup 2001 priority 1000
+  ip -n cradle-rt-acme rule add from 10.44.254.3 lookup 2001 priority 1001
+  ip -n cradle-rt-acme route add unreachable default metric 4294967295 table 2001
+  ip link add crgw1 type veth peer name u1 netns cradle-rt-acme
+  ip addr add 10.44.254.2/31 dev crgw1
+  ip link set crgw1 up
+  ip -n cradle-rt-acme addr add 10.44.254.3/31 dev u1
+  ip -n cradle-rt-acme link set u1 up
   sysctl -q -w net.ipv4.ip_forward=1
   nft -f -
     <<<
-    table inet cygw-direct.acme
-    delete table inet cygw-direct.acme
-    table inet cygw-direct.acme {
+    table inet cradle-gw-direct.acme
+    delete table inet cradle-gw-direct.acme
+    table inet cradle-gw-direct.acme {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cygw1" ct state established,related accept
-    		iifname "cygw1" drop
+    		iifname "crgw1" ct state established,related accept
+    		iifname "crgw1" drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname "cygw1" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } drop
-    		iifname "cygw1" accept
-    		oifname "cygw1" ct state established,related accept
+    		iifname "crgw1" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } drop
+    		iifname "crgw1" accept
+    		oifname "crgw1" ct state established,related accept
     	}
     	chain postrouting {
     		type nat hook postrouting priority 100;
-    		ip saddr 10.42.254.3 oifname != "cygw1" masquerade
+    		ip saddr 10.44.254.3 oifname != "crgw1" masquerade
     	}
     }
     >>>
-  ip -n cyrt-acme route add default via 10.42.254.2 table 2001
-  ip -n cyrt-acme rule add fwmark 1001 lookup 1001 priority 1000
-  ip -n cyrt-acme rule add from 10.42.255.2 lookup 1001 priority 1001
-  ip -n cyrt-acme route add unreachable default metric 4294967295 table 1001
-  [if /sys/class/net/cyn3]  ip link add cynl3 type veth peer name n3 netns cyrt-acme
-  [if /sys/class/net/cyn3]  ip link set cynl3 master cyn3
-  [if /sys/class/net/cyn3]  ip link set cynl3 up
-  [if /sys/class/net/cyn3]  ip -n cyrt-acme link set n3 address 02:c7:ac:00:03:01
-  [if /sys/class/net/cyn3]  ip -n cyrt-acme addr add 10.42.3.1/24 dev n3
-  [if /sys/class/net/cyn3]  ip -n cyrt-acme link set n3 up
-  [if /run/netns/cysvc-mullvad.acme]  ip -n cysvc-mullvad.acme link add router type veth peer name s1 netns cyrt-acme
-  [if /run/netns/cysvc-mullvad.acme]  ip -n cysvc-mullvad.acme addr add 10.42.255.3/31 dev router
-  [if /run/netns/cysvc-mullvad.acme]  ip -n cysvc-mullvad.acme link set router up
-  [if /run/netns/cysvc-mullvad.acme]  ip -n cyrt-acme addr add 10.42.255.2/31 dev s1
-  [if /run/netns/cysvc-mullvad.acme]  ip -n cyrt-acme link set s1 up
-  [if /run/netns/cysvc-mullvad.acme]  ip -n cysvc-mullvad.acme route add default via 10.42.255.2
+  ip -n cradle-rt-acme route add default via 10.44.254.2 table 2001
+  ip -n cradle-rt-acme rule add fwmark 1001 lookup 1001 priority 1000
+  ip -n cradle-rt-acme rule add from 10.44.255.2 lookup 1001 priority 1001
+  ip -n cradle-rt-acme route add unreachable default metric 4294967295 table 1001
+  [if /sys/class/net/crn3]  ip link add crnl3 type veth peer name n3 netns cradle-rt-acme
+  [if /sys/class/net/crn3]  ip link set crnl3 master crn3
+  [if /sys/class/net/crn3]  ip link set crnl3 up
+  [if /sys/class/net/crn3]  ip -n cradle-rt-acme link set n3 address 02:c7:ac:00:03:01
+  [if /sys/class/net/crn3]  ip -n cradle-rt-acme addr add 10.44.3.1/24 dev n3
+  [if /sys/class/net/crn3]  ip -n cradle-rt-acme link set n3 up
+  [if /run/netns/cradle-svc-mullvad.acme]  ip -n cradle-svc-mullvad.acme link add router type veth peer name s1 netns cradle-rt-acme
+  [if /run/netns/cradle-svc-mullvad.acme]  ip -n cradle-svc-mullvad.acme addr add 10.44.255.3/31 dev router
+  [if /run/netns/cradle-svc-mullvad.acme]  ip -n cradle-svc-mullvad.acme link set router up
+  [if /run/netns/cradle-svc-mullvad.acme]  ip -n cradle-rt-acme addr add 10.44.255.2/31 dev s1
+  [if /run/netns/cradle-svc-mullvad.acme]  ip -n cradle-rt-acme link set s1 up
+  [if /run/netns/cradle-svc-mullvad.acme]  ip -n cradle-svc-mullvad.acme route add default via 10.44.255.2
 down:
-  nft delete table inet cygw-direct.acme
-  ip link del cygw1
-  ip link del cynl3
-  ip -n cyrt-acme link del s1
-  ip netns del cyrt-acme
+  nft delete table inet cradle-gw-direct.acme
+  ip link del crgw1
+  ip link del crnl3
+  ip -n cradle-rt-acme link del s1
+  ip netns del cradle-rt-acme
 
-==> cyrouter default <==
+==> router default <==
 up:
-  ip netns add cyrt-default
-  ip netns exec cyrt-default nft -f -
+  ip netns add cradle-rt-default
+  ip netns exec cradle-rt-default nft -f -
     <<<
     table inet router {
     	map mapping {
     		type ipv4_addr : ipv4_addr
     	}
     	chain from-n0 {
-    		ip daddr 10.42.0.1 meta l4proto { tcp, udp } th dport 53 accept
+    		ip daddr 10.44.0.1 meta l4proto { tcp, udp } th dport 53 accept
     		ip daddr 198.18.0.1 ct mark set 2000 meta mark set 2000 accept comment "github.com"
-    		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		ip daddr { 10.44.0.0/16, 198.18.0.0/15 } drop
     		tcp dport { 53, 853 } reject with tcp reset
     		udp dport { 53, 853 } reject
     		drop
     	}
     	chain from-n1 {
-    		ip daddr 10.42.1.1 meta l4proto { tcp, udp } th dport 53 accept
+    		ip daddr 10.44.1.1 meta l4proto { tcp, udp } th dport 53 accept
     		ip daddr 198.18.0.3 accept comment "nanogpt.cyac.internal"
     		ip daddr 198.18.0.2 ct mark set 1000 meta mark set 1000 accept comment "github.com"
-    		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		ip daddr { 10.44.0.0/16, 198.18.0.0/15 } drop
     		tcp dport { 53, 853 } reject with tcp reset
     		udp dport { 53, 853 } reject
     		ct mark set 2000 meta mark set 2000 accept
     	}
     	chain from-s0 {
-    		ip daddr 10.42.255.0 meta l4proto { tcp, udp } th dport 53 accept
-    		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		ip daddr 10.44.255.0 meta l4proto { tcp, udp } th dport 53 accept
+    		ip daddr { 10.44.0.0/16, 198.18.0.0/15 } drop
     		ct mark set 2000 meta mark set 2000 accept
     	}
     	chain from-s2 {
-    		ip daddr 10.42.255.4 meta l4proto { tcp, udp } th dport 53 accept
-    		ip daddr { 10.42.0.0/16, 198.18.0.0/15 } drop
+    		ip daddr 10.44.255.4 meta l4proto { tcp, udp } th dport 53 accept
+    		ip daddr { 10.44.0.0/16, 198.18.0.0/15 } drop
     		ct mark set 1000 meta mark set 1000 accept
     	}
     	chain classify {
@@ -164,10 +164,10 @@ up:
     		ct state invalid drop
     		ct direction reply accept
     		ct state != new meta mark set ct mark accept
-    		iifname "n0" ip saddr 10.42.0.0/24 goto from-n0
-    		iifname "n1" ip saddr 10.42.1.0/24 goto from-n1
-    		iifname "s0" ip saddr 10.42.255.1/32 goto from-s0
-    		iifname "s2" ip saddr 10.42.255.5/32 goto from-s2
+    		iifname "n0" ip saddr 10.44.0.0/24 goto from-n0
+    		iifname "n1" ip saddr 10.44.1.0/24 goto from-n1
+    		iifname "s0" ip saddr 10.44.255.1/32 goto from-s0
+    		iifname "s2" ip saddr 10.44.255.5/32 goto from-s2
     		drop
     	}
     	chain translate {
@@ -197,8 +197,8 @@ up:
     		type filter hook output priority 0; policy drop;
     		oifname "lo" accept
     		ct state established,related accept
-    		oifname "u0" ip saddr 10.42.254.1 ip daddr { 192.168.1.1 } meta l4proto { tcp, udp } th dport 53 accept
-    		oifname "s0" ip saddr 10.42.255.0 ip daddr { 10.64.0.1 } meta l4proto { tcp, udp } th dport 53 accept
+    		oifname "u0" ip saddr 10.44.254.1 ip daddr { 192.168.1.1 } meta l4proto { tcp, udp } th dport 53 accept
+    		oifname "s0" ip saddr 10.44.255.0 ip daddr { 10.64.0.1 } meta l4proto { tcp, udp } th dport 53 accept
     	}
     	chain postrouting {
     		type nat hook postrouting priority srcnat;
@@ -206,220 +206,220 @@ up:
     	}
     }
     >>>
-  ip netns exec cyrt-default sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
-  ip netns exec cyrt-default sysctl -q -w net.ipv4.icmp_ratelimit=0
-  ip -n cyrt-default link set lo up
-  ip -n cyrt-default rule add to 198.18.0.0/15 lookup main priority 100
-  ip -n cyrt-default rule add to 10.42.0.0/16 lookup main priority 101
-  ip -n cyrt-default route add unreachable default metric 4294967295
-  ip -n cyrt-default rule add fwmark 2000 lookup 2000 priority 1000
-  ip -n cyrt-default rule add from 10.42.254.1 lookup 2000 priority 1001
-  ip -n cyrt-default route add unreachable default metric 4294967295 table 2000
-  ip link add cygw0 type veth peer name u0 netns cyrt-default
-  ip addr add 10.42.254.0/31 dev cygw0
-  ip link set cygw0 up
-  ip -n cyrt-default addr add 10.42.254.1/31 dev u0
-  ip -n cyrt-default link set u0 up
+  ip netns exec cradle-rt-default sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip netns exec cradle-rt-default sysctl -q -w net.ipv4.icmp_ratelimit=0
+  ip -n cradle-rt-default link set lo up
+  ip -n cradle-rt-default rule add to 198.18.0.0/15 lookup main priority 100
+  ip -n cradle-rt-default rule add to 10.44.0.0/16 lookup main priority 101
+  ip -n cradle-rt-default route add unreachable default metric 4294967295
+  ip -n cradle-rt-default rule add fwmark 2000 lookup 2000 priority 1000
+  ip -n cradle-rt-default rule add from 10.44.254.1 lookup 2000 priority 1001
+  ip -n cradle-rt-default route add unreachable default metric 4294967295 table 2000
+  ip link add crgw0 type veth peer name u0 netns cradle-rt-default
+  ip addr add 10.44.254.0/31 dev crgw0
+  ip link set crgw0 up
+  ip -n cradle-rt-default addr add 10.44.254.1/31 dev u0
+  ip -n cradle-rt-default link set u0 up
   sysctl -q -w net.ipv4.ip_forward=1
   nft -f -
     <<<
-    table inet cygw-direct
-    delete table inet cygw-direct
-    table inet cygw-direct {
+    table inet cradle-gw-direct
+    delete table inet cradle-gw-direct
+    table inet cradle-gw-direct {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cygw0" ct state established,related accept
-    		iifname "cygw0" drop
+    		iifname "crgw0" ct state established,related accept
+    		iifname "crgw0" drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname "cygw0" ip daddr 192.168.1.1 meta l4proto { tcp, udp } th dport 53 accept
-    		iifname "cygw0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } drop
-    		iifname "cygw0" oifname != "eth0" drop
-    		iifname "cygw0" accept
-    		oifname "cygw0" ct state established,related accept
+    		iifname "crgw0" ip daddr 192.168.1.1 meta l4proto { tcp, udp } th dport 53 accept
+    		iifname "crgw0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } drop
+    		iifname "crgw0" oifname != "eth0" drop
+    		iifname "crgw0" accept
+    		oifname "crgw0" ct state established,related accept
     	}
     	chain postrouting {
     		type nat hook postrouting priority 100;
-    		ip saddr 10.42.254.1 oifname != "cygw0" masquerade
+    		ip saddr 10.44.254.1 oifname != "crgw0" masquerade
     	}
     }
     >>>
-  ip -n cyrt-default route add default via 10.42.254.0 table 2000
-  ip -n cyrt-default rule add fwmark 1000 lookup 1000 priority 1000
-  ip -n cyrt-default rule add from 10.42.255.0 lookup 1000 priority 1001
-  ip -n cyrt-default route add unreachable default metric 4294967295 table 1000
-  [if /sys/class/net/cyn0]  ip link add cynl0 type veth peer name n0 netns cyrt-default
-  [if /sys/class/net/cyn0]  ip link set cynl0 master cyn0
-  [if /sys/class/net/cyn0]  ip link set cynl0 up
-  [if /sys/class/net/cyn0]  ip -n cyrt-default link set n0 address 02:c7:ac:00:00:01
-  [if /sys/class/net/cyn0]  ip -n cyrt-default addr add 10.42.0.1/24 dev n0
-  [if /sys/class/net/cyn0]  ip -n cyrt-default link set n0 up
-  [if /sys/class/net/cyn1]  ip link add cynl1 type veth peer name n1 netns cyrt-default
-  [if /sys/class/net/cyn1]  ip link set cynl1 master cyn1
-  [if /sys/class/net/cyn1]  ip link set cynl1 up
-  [if /sys/class/net/cyn1]  ip -n cyrt-default link set n1 address 02:c7:ac:00:01:01
-  [if /sys/class/net/cyn1]  ip -n cyrt-default addr add 10.42.1.1/24 dev n1
-  [if /sys/class/net/cyn1]  ip -n cyrt-default link set n1 up
-  [if /run/netns/cysvc-mullvad]  ip -n cysvc-mullvad link add router type veth peer name s0 netns cyrt-default
-  [if /run/netns/cysvc-mullvad]  ip -n cysvc-mullvad addr add 10.42.255.1/31 dev router
-  [if /run/netns/cysvc-mullvad]  ip -n cysvc-mullvad link set router up
-  [if /run/netns/cysvc-mullvad]  ip -n cyrt-default addr add 10.42.255.0/31 dev s0
-  [if /run/netns/cysvc-mullvad]  ip -n cyrt-default link set s0 up
-  [if /run/netns/cysvc-mullvad]  ip -n cysvc-mullvad route add default via 10.42.255.0
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt link add router type veth peer name s2 netns cyrt-default
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt addr add 10.42.255.5/31 dev router
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt link set router up
-  [if /run/netns/cysvc-nanogpt]  ip -n cyrt-default addr add 10.42.255.4/31 dev s2
-  [if /run/netns/cysvc-nanogpt]  ip -n cyrt-default link set s2 up
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt route add default via 10.42.255.4
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt addr flush dev lo to 198.18.0.0/15
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt addr add 198.18.0.3/32 dev lo
+  ip -n cradle-rt-default route add default via 10.44.254.0 table 2000
+  ip -n cradle-rt-default rule add fwmark 1000 lookup 1000 priority 1000
+  ip -n cradle-rt-default rule add from 10.44.255.0 lookup 1000 priority 1001
+  ip -n cradle-rt-default route add unreachable default metric 4294967295 table 1000
+  [if /sys/class/net/crn0]  ip link add crnl0 type veth peer name n0 netns cradle-rt-default
+  [if /sys/class/net/crn0]  ip link set crnl0 master crn0
+  [if /sys/class/net/crn0]  ip link set crnl0 up
+  [if /sys/class/net/crn0]  ip -n cradle-rt-default link set n0 address 02:c7:ac:00:00:01
+  [if /sys/class/net/crn0]  ip -n cradle-rt-default addr add 10.44.0.1/24 dev n0
+  [if /sys/class/net/crn0]  ip -n cradle-rt-default link set n0 up
+  [if /sys/class/net/crn1]  ip link add crnl1 type veth peer name n1 netns cradle-rt-default
+  [if /sys/class/net/crn1]  ip link set crnl1 master crn1
+  [if /sys/class/net/crn1]  ip link set crnl1 up
+  [if /sys/class/net/crn1]  ip -n cradle-rt-default link set n1 address 02:c7:ac:00:01:01
+  [if /sys/class/net/crn1]  ip -n cradle-rt-default addr add 10.44.1.1/24 dev n1
+  [if /sys/class/net/crn1]  ip -n cradle-rt-default link set n1 up
+  [if /run/netns/cradle-svc-mullvad]  ip -n cradle-svc-mullvad link add router type veth peer name s0 netns cradle-rt-default
+  [if /run/netns/cradle-svc-mullvad]  ip -n cradle-svc-mullvad addr add 10.44.255.1/31 dev router
+  [if /run/netns/cradle-svc-mullvad]  ip -n cradle-svc-mullvad link set router up
+  [if /run/netns/cradle-svc-mullvad]  ip -n cradle-rt-default addr add 10.44.255.0/31 dev s0
+  [if /run/netns/cradle-svc-mullvad]  ip -n cradle-rt-default link set s0 up
+  [if /run/netns/cradle-svc-mullvad]  ip -n cradle-svc-mullvad route add default via 10.44.255.0
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt link add router type veth peer name s2 netns cradle-rt-default
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt addr add 10.44.255.5/31 dev router
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt link set router up
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-rt-default addr add 10.44.255.4/31 dev s2
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-rt-default link set s2 up
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt route add default via 10.44.255.4
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt addr flush dev lo to 198.18.0.0/15
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt addr add 198.18.0.3/32 dev lo
 down:
-  nft delete table inet cygw-direct
-  ip link del cygw0
-  ip link del cynl0
-  ip link del cynl1
-  ip -n cyrt-default link del s0
-  ip -n cyrt-default link del s2
-  ip netns del cyrt-default
+  nft delete table inet cradle-gw-direct
+  ip link del crgw0
+  ip link del crnl0
+  ip link del crnl1
+  ip -n cradle-rt-default link del s0
+  ip -n cradle-rt-default link del s2
+  ip netns del cradle-rt-default
 
-==> cynetwork ci <==
+==> network ci <==
 up:
-  ip link add cyn0 type bridge
-  ip link set cyn0 addrgenmode none
-  ip link set cyn0 up
+  ip link add crn0 type bridge
+  ip link set crn0 addrgenmode none
+  ip link set crn0 up
   nft -f -
     <<<
-    table inet cyn-ci
-    delete table inet cyn-ci
-    table inet cyn-ci {
+    table inet cradle-net-ci
+    delete table inet cradle-net-ci
+    table inet cradle-net-ci {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cyn0" drop
+    		iifname "crn0" drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname "cyn0" oifname "cyn0" accept
-    		iifname "cyn0" drop
-    		oifname "cyn0" drop
+    		iifname "crn0" oifname "crn0" accept
+    		iifname "crn0" drop
+    		oifname "crn0" drop
     	}
     }
     >>>
-  ip link add cynl0 type veth peer name n0 netns cyrt-default
-  ip link set cynl0 master cyn0
-  ip link set cynl0 up
-  ip -n cyrt-default link set n0 address 02:c7:ac:00:00:01
-  ip -n cyrt-default addr add 10.42.0.1/24 dev n0
-  ip -n cyrt-default link set n0 up
+  ip link add crnl0 type veth peer name n0 netns cradle-rt-default
+  ip link set crnl0 master crn0
+  ip link set crnl0 up
+  ip -n cradle-rt-default link set n0 address 02:c7:ac:00:00:01
+  ip -n cradle-rt-default addr add 10.44.0.1/24 dev n0
+  ip -n cradle-rt-default link set n0 up
 down:
-  ip link del cyn0
-  nft delete table inet cyn-ci
-  ip link del cynl0
+  ip link del crn0
+  nft delete table inet cradle-net-ci
+  ip link del crnl0
 
-==> cynetwork dev <==
+==> network dev <==
 up:
-  ip link add cyn1 type bridge
-  ip link set cyn1 addrgenmode none
-  ip link set cyn1 up
+  ip link add crn1 type bridge
+  ip link set crn1 addrgenmode none
+  ip link set crn1 up
   nft -f -
     <<<
-    table inet cyn-dev
-    delete table inet cyn-dev
-    table inet cyn-dev {
+    table inet cradle-net-dev
+    delete table inet cradle-net-dev
+    table inet cradle-net-dev {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cyn1" drop
+    		iifname "crn1" drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname "cyn1" oifname "cyn1" accept
-    		iifname "cyn1" drop
-    		oifname "cyn1" drop
+    		iifname "crn1" oifname "crn1" accept
+    		iifname "crn1" drop
+    		oifname "crn1" drop
     	}
     }
     >>>
-  ip link add cynl1 type veth peer name n1 netns cyrt-default
-  ip link set cynl1 master cyn1
-  ip link set cynl1 up
-  ip -n cyrt-default link set n1 address 02:c7:ac:00:01:01
-  ip -n cyrt-default addr add 10.42.1.1/24 dev n1
-  ip -n cyrt-default link set n1 up
-  [if /sys/class/net/cyb1-3]  ip link set cyb1-3 master cyn1
-  [if /sys/class/net/cyb1-3]  ip link set cyb1-3 up
+  ip link add crnl1 type veth peer name n1 netns cradle-rt-default
+  ip link set crnl1 master crn1
+  ip link set crnl1 up
+  ip -n cradle-rt-default link set n1 address 02:c7:ac:00:01:01
+  ip -n cradle-rt-default addr add 10.44.1.1/24 dev n1
+  ip -n cradle-rt-default link set n1 up
+  [if /sys/class/net/crb1-3]  ip link set crb1-3 master crn1
+  [if /sys/class/net/crb1-3]  ip link set crb1-3 up
 down:
-  ip link del cyn1
-  nft delete table inet cyn-dev
-  ip link del cynl1
+  ip link del crn1
+  nft delete table inet cradle-net-dev
+  ip link del crnl1
 
-==> cynetwork lab <==
+==> network lab <==
 up:
-  ip link add cyn2 type bridge
-  ip link set cyn2 addrgenmode none
-  ip link set cyn2 up
+  ip link add crn2 type bridge
+  ip link set crn2 addrgenmode none
+  ip link set crn2 up
   nft -f -
     <<<
-    table inet cyn-lab
-    delete table inet cyn-lab
-    table inet cyn-lab {
+    table inet cradle-net-lab
+    delete table inet cradle-net-lab
+    table inet cradle-net-lab {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cyn2" drop
+    		iifname "crn2" drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname "cyn2" oifname "cyn2" accept
-    		iifname "cyn2" drop
-    		oifname "cyn2" drop
+    		iifname "crn2" oifname "crn2" accept
+    		iifname "crn2" drop
+    		oifname "crn2" drop
     	}
     }
     >>>
-  [if /sys/class/net/cyb2-3]  ip link set cyb2-3 master cyn2
-  [if /sys/class/net/cyb2-3]  ip link set cyb2-3 up
+  [if /sys/class/net/crb2-3]  ip link set crb2-3 master crn2
+  [if /sys/class/net/crb2-3]  ip link set crb2-3 up
 down:
-  ip link del cyn2
-  nft delete table inet cyn-lab
-  ip link del cynl2
+  ip link del crn2
+  nft delete table inet cradle-net-lab
+  ip link del crnl2
 
-==> cynetwork web.acme <==
+==> network web.acme <==
 up:
-  ip link add cyn3 type bridge
-  ip link set cyn3 addrgenmode none
-  ip link set cyn3 up
+  ip link add crn3 type bridge
+  ip link set crn3 addrgenmode none
+  ip link set crn3 up
   nft -f -
     <<<
-    table inet cyn-web.acme
-    delete table inet cyn-web.acme
-    table inet cyn-web.acme {
+    table inet cradle-net-web.acme
+    delete table inet cradle-net-web.acme
+    table inet cradle-net-web.acme {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname "cyn3" drop
+    		iifname "crn3" drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname "cyn3" oifname "cyn3" accept
-    		iifname "cyn3" drop
-    		oifname "cyn3" drop
+    		iifname "crn3" oifname "crn3" accept
+    		iifname "crn3" drop
+    		oifname "crn3" drop
     	}
     }
     >>>
-  ip link add cynl3 type veth peer name n3 netns cyrt-acme
-  ip link set cynl3 master cyn3
-  ip link set cynl3 up
-  ip -n cyrt-acme link set n3 address 02:c7:ac:00:03:01
-  ip -n cyrt-acme addr add 10.42.3.1/24 dev n3
-  ip -n cyrt-acme link set n3 up
-  [if /sys/class/net/cyb3-3]  ip link set cyb3-3 master cyn3
-  [if /sys/class/net/cyb3-3]  ip link set cyb3-3 up
+  ip link add crnl3 type veth peer name n3 netns cradle-rt-acme
+  ip link set crnl3 master crn3
+  ip link set crnl3 up
+  ip -n cradle-rt-acme link set n3 address 02:c7:ac:00:03:01
+  ip -n cradle-rt-acme addr add 10.44.3.1/24 dev n3
+  ip -n cradle-rt-acme link set n3 up
+  [if /sys/class/net/crb3-3]  ip link set crb3-3 master crn3
+  [if /sys/class/net/crb3-3]  ip link set crb3-3 up
 down:
-  ip link del cyn3
-  nft delete table inet cyn-web.acme
-  ip link del cynl3
+  ip link del crn3
+  nft delete table inet cradle-net-web.acme
+  ip link del crnl3
 
-==> cyns mullvad <==
+==> netns mullvad <==
 up:
-  ip netns add cysvc-mullvad
-  ip netns exec cysvc-mullvad nft -f -
+  ip netns add cradle-svc-mullvad
+  ip netns exec cradle-svc-mullvad nft -f -
     <<<
     table inet svc {
     	chain input {
@@ -438,32 +438,32 @@ up:
     	}
     }
     >>>
-  ip netns exec cysvc-mullvad sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
-  ip -n cysvc-mullvad rule add iif router lookup 100 priority 1000
-  ip -n cysvc-mullvad route add unreachable default metric 4294967295 table 100
-  ip -n cysvc-mullvad link set lo up
-  ip -n cysvc-mullvad link add router type veth peer name s0 netns cyrt-default
-  ip -n cysvc-mullvad addr add 10.42.255.1/31 dev router
-  ip -n cysvc-mullvad link set router up
-  ip -n cyrt-default addr add 10.42.255.0/31 dev s0
-  ip -n cyrt-default link set s0 up
-  ip -n cysvc-mullvad route add default via 10.42.255.0
+  ip netns exec cradle-svc-mullvad sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip -n cradle-svc-mullvad rule add iif router lookup 100 priority 1000
+  ip -n cradle-svc-mullvad route add unreachable default metric 4294967295 table 100
+  ip -n cradle-svc-mullvad link set lo up
+  ip -n cradle-svc-mullvad link add router type veth peer name s0 netns cradle-rt-default
+  ip -n cradle-svc-mullvad addr add 10.44.255.1/31 dev router
+  ip -n cradle-svc-mullvad link set router up
+  ip -n cradle-rt-default addr add 10.44.255.0/31 dev s0
+  ip -n cradle-rt-default link set s0 up
+  ip -n cradle-svc-mullvad route add default via 10.44.255.0
 down:
-  ip -n cysvc-mullvad link del router
-  ip netns del cysvc-mullvad
+  ip -n cradle-svc-mullvad link del router
+  ip netns del cradle-svc-mullvad
 
-==> cyattach mullvad <==
+==> attach mullvad <==
 up:
-  ip -n cysvc-mullvad route replace default dev wg0 table 100
-  ip -n cyrt-default route replace default via 10.42.255.1 table 1000
+  ip -n cradle-svc-mullvad route replace default dev wg0 table 100
+  ip -n cradle-rt-default route replace default via 10.44.255.1 table 1000
 down:
-  ip -n cysvc-mullvad route del default dev wg0 table 100
-  ip -n cyrt-default route del default via 10.42.255.1 table 1000
+  ip -n cradle-svc-mullvad route del default dev wg0 table 100
+  ip -n cradle-rt-default route del default via 10.44.255.1 table 1000
 
-==> cyns mullvad.acme <==
+==> netns mullvad.acme <==
 up:
-  ip netns add cysvc-mullvad.acme
-  ip netns exec cysvc-mullvad.acme nft -f -
+  ip netns add cradle-svc-mullvad.acme
+  ip netns exec cradle-svc-mullvad.acme nft -f -
     <<<
     table inet svc {
     	chain input {
@@ -482,32 +482,32 @@ up:
     	}
     }
     >>>
-  ip netns exec cysvc-mullvad.acme sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
-  ip -n cysvc-mullvad.acme rule add iif router lookup 100 priority 1000
-  ip -n cysvc-mullvad.acme route add unreachable default metric 4294967295 table 100
-  ip -n cysvc-mullvad.acme link set lo up
-  ip -n cysvc-mullvad.acme link add router type veth peer name s1 netns cyrt-acme
-  ip -n cysvc-mullvad.acme addr add 10.42.255.3/31 dev router
-  ip -n cysvc-mullvad.acme link set router up
-  ip -n cyrt-acme addr add 10.42.255.2/31 dev s1
-  ip -n cyrt-acme link set s1 up
-  ip -n cysvc-mullvad.acme route add default via 10.42.255.2
+  ip netns exec cradle-svc-mullvad.acme sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ip -n cradle-svc-mullvad.acme rule add iif router lookup 100 priority 1000
+  ip -n cradle-svc-mullvad.acme route add unreachable default metric 4294967295 table 100
+  ip -n cradle-svc-mullvad.acme link set lo up
+  ip -n cradle-svc-mullvad.acme link add router type veth peer name s1 netns cradle-rt-acme
+  ip -n cradle-svc-mullvad.acme addr add 10.44.255.3/31 dev router
+  ip -n cradle-svc-mullvad.acme link set router up
+  ip -n cradle-rt-acme addr add 10.44.255.2/31 dev s1
+  ip -n cradle-rt-acme link set s1 up
+  ip -n cradle-svc-mullvad.acme route add default via 10.44.255.2
 down:
-  ip -n cysvc-mullvad.acme link del router
-  ip netns del cysvc-mullvad.acme
+  ip -n cradle-svc-mullvad.acme link del router
+  ip netns del cradle-svc-mullvad.acme
 
-==> cyattach mullvad.acme <==
+==> attach mullvad.acme <==
 up:
-  ip -n cysvc-mullvad.acme route replace default dev wg0 table 100
-  ip -n cyrt-acme route replace default via 10.42.255.3 table 1001
+  ip -n cradle-svc-mullvad.acme route replace default dev wg0 table 100
+  ip -n cradle-rt-acme route replace default via 10.44.255.3 table 1001
 down:
-  ip -n cysvc-mullvad.acme route del default dev wg0 table 100
-  ip -n cyrt-acme route del default via 10.42.255.3 table 1001
+  ip -n cradle-svc-mullvad.acme route del default dev wg0 table 100
+  ip -n cradle-rt-acme route del default via 10.44.255.3 table 1001
 
-==> cyns nanogpt <==
+==> netns nanogpt <==
 up:
-  ip netns add cysvc-nanogpt
-  ip netns exec cysvc-nanogpt nft -f -
+  ip netns add cradle-svc-nanogpt
+  ip netns exec cradle-svc-nanogpt nft -f -
     <<<
     table inet svc {
     	chain forward {
@@ -515,35 +515,35 @@ up:
     	}
     }
     >>>
-  ip -n cysvc-nanogpt link set lo up
-  ip -n cysvc-nanogpt link add router type veth peer name s2 netns cyrt-default
-  ip -n cysvc-nanogpt addr add 10.42.255.5/31 dev router
-  ip -n cysvc-nanogpt link set router up
-  ip -n cyrt-default addr add 10.42.255.4/31 dev s2
-  ip -n cyrt-default link set s2 up
-  ip -n cysvc-nanogpt route add default via 10.42.255.4
-  ip -n cysvc-nanogpt addr flush dev lo to 198.18.0.0/15
-  ip -n cysvc-nanogpt addr add 198.18.0.3/32 dev lo
+  ip -n cradle-svc-nanogpt link set lo up
+  ip -n cradle-svc-nanogpt link add router type veth peer name s2 netns cradle-rt-default
+  ip -n cradle-svc-nanogpt addr add 10.44.255.5/31 dev router
+  ip -n cradle-svc-nanogpt link set router up
+  ip -n cradle-rt-default addr add 10.44.255.4/31 dev s2
+  ip -n cradle-rt-default link set s2 up
+  ip -n cradle-svc-nanogpt route add default via 10.44.255.4
+  ip -n cradle-svc-nanogpt addr flush dev lo to 198.18.0.0/15
+  ip -n cradle-svc-nanogpt addr add 198.18.0.3/32 dev lo
 down:
-  ip -n cysvc-nanogpt link del router
-  ip netns del cysvc-nanogpt
+  ip -n cradle-svc-nanogpt link del router
+  ip netns del cradle-svc-nanogpt
 
-==> cyattach nanogpt <==
+==> attach nanogpt <==
 up:
-  ip -n cyrt-default route replace 198.18.0.3/32 via 10.42.255.5
+  ip -n cradle-rt-default route replace 198.18.0.3/32 via 10.44.255.5
 down:
-  ip -n cyrt-default route del 198.18.0.3/32 via 10.42.255.5
+  ip -n cradle-rt-default route del 198.18.0.3/32 via 10.44.255.5
 
-==> cybox a <==
+==> box a <==
 up:
-  ip tuntap add dev cyb1-3 mode tap
-  ip link set cyb1-3 master cyn1
-  ip link set cyb1-3 up
+  ip tuntap add dev crb1-3 mode tap
+  ip link set crb1-3 master crn1
+  ip link set crb1-3 up
   nft -f -
     <<<
-    table bridge cyb-a
-    delete table bridge cyb-a
-    table bridge cyb-a {
+    table bridge cradle-box-a
+    delete table bridge cradle-box-a
+    table bridge cradle-box-a {
     	set resolved {
     		type ipv4_addr
     		flags dynamic,timeout
@@ -557,7 +557,7 @@ up:
     		size 1024
     	}
     	chain egress {
-    		ip daddr { 10.42.1.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
+    		ip daddr { 10.44.1.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
     		ip daddr @resolved update @resolved { ip daddr } accept
     		ip frag-off & 0x1fff != 0 accept
     		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
@@ -565,120 +565,120 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority filter; policy accept;
-    		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
-    		iifname "cyb1-3" ether type != { ip, arp } drop
-    		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type ip jump egress
+    		iifname "crb1-3" ether saddr != 02:c7:ac:00:01:03 drop
+    		iifname "crb1-3" ether type != { ip, arp } drop
+    		iifname "crb1-3" ether type ip ip saddr != 10.44.1.3 drop
+    		iifname "crb1-3" ether type arp arp saddr ip != 10.44.1.3 drop
+    		iifname "crb1-3" ether type ip jump egress
     	}
     	chain input {
     		type filter hook input priority filter; policy accept;
-    		iifname "cyb1-3" ether saddr != 02:c7:ac:00:01:03 drop
-    		iifname "cyb1-3" ether type != { ip, arp } drop
-    		iifname "cyb1-3" ether type ip ip saddr != 10.42.1.3 drop
-    		iifname "cyb1-3" ether type arp arp saddr ip != 10.42.1.3 drop
+    		iifname "crb1-3" ether saddr != 02:c7:ac:00:01:03 drop
+    		iifname "crb1-3" ether type != { ip, arp } drop
+    		iifname "crb1-3" ether type ip ip saddr != 10.44.1.3 drop
+    		iifname "crb1-3" ether type arp arp saddr ip != 10.44.1.3 drop
     	}
     }
     >>>
   nft -f -
     <<<
-    table inet cyb-a
-    delete table inet cyb-a
-    table inet cyb-a {
+    table inet cradle-box-a
+    delete table inet cradle-box-a
+    table inet cradle-box-a {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname { "cyb1-3" } drop
+    		iifname { "crb1-3" } drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname { "cyb1-3" } drop
+    		iifname { "crb1-3" } drop
     	}
     }
     >>>
 down:
-  nft delete table bridge cyb-a
-  nft delete table inet cyb-a
-  ip link del cyb1-3
+  nft delete table bridge cradle-box-a
+  nft delete table inet cradle-box-a
+  ip link del crb1-3
 
-==> cybox a networkd <==
-# written by cyac on every start
+==> box a networkd <==
+# written by cradle on every start
 [Match]
 Name=eth0
 
 [Network]
-Address=10.42.1.3/24
-Gateway=10.42.1.1
-DNS=10.42.1.1
+Address=10.44.1.3/24
+Gateway=10.44.1.1
+DNS=10.44.1.1
 Domains=cyac.internal
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 
-==> cybox b <==
+==> box b <==
 up:
-  ip tuntap add dev cyb2-3 mode tap
-  ip link set cyb2-3 master cyn2
-  ip link set cyb2-3 up
+  ip tuntap add dev crb2-3 mode tap
+  ip link set crb2-3 master crn2
+  ip link set crb2-3 up
   nft -f -
     <<<
-    table bridge cyb-b
-    delete table bridge cyb-b
-    table bridge cyb-b {
+    table bridge cradle-box-b
+    delete table bridge cradle-box-b
+    table bridge cradle-box-b {
     	chain forward {
     		type filter hook forward priority filter; policy accept;
-    		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
-    		iifname "cyb2-3" ether type != { ip, arp } drop
-    		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
-    		iifname "cyb2-3" ether type arp arp saddr ip != 10.42.2.3 drop
+    		iifname "crb2-3" ether saddr != 02:c7:ac:00:02:03 drop
+    		iifname "crb2-3" ether type != { ip, arp } drop
+    		iifname "crb2-3" ether type ip ip saddr != 10.44.2.3 drop
+    		iifname "crb2-3" ether type arp arp saddr ip != 10.44.2.3 drop
     	}
     	chain input {
     		type filter hook input priority filter; policy accept;
-    		iifname "cyb2-3" ether saddr != 02:c7:ac:00:02:03 drop
-    		iifname "cyb2-3" ether type != { ip, arp } drop
-    		iifname "cyb2-3" ether type ip ip saddr != 10.42.2.3 drop
-    		iifname "cyb2-3" ether type arp arp saddr ip != 10.42.2.3 drop
+    		iifname "crb2-3" ether saddr != 02:c7:ac:00:02:03 drop
+    		iifname "crb2-3" ether type != { ip, arp } drop
+    		iifname "crb2-3" ether type ip ip saddr != 10.44.2.3 drop
+    		iifname "crb2-3" ether type arp arp saddr ip != 10.44.2.3 drop
     	}
     }
     >>>
   nft -f -
     <<<
-    table inet cyb-b
-    delete table inet cyb-b
-    table inet cyb-b {
+    table inet cradle-box-b
+    delete table inet cradle-box-b
+    table inet cradle-box-b {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname { "cyb2-3" } drop
+    		iifname { "crb2-3" } drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname { "cyb2-3" } drop
+    		iifname { "crb2-3" } drop
     	}
     }
     >>>
 down:
-  nft delete table bridge cyb-b
-  nft delete table inet cyb-b
-  ip link del cyb2-3
+  nft delete table bridge cradle-box-b
+  nft delete table inet cradle-box-b
+  ip link del crb2-3
 
-==> cybox b networkd <==
-# written by cyac on every start
+==> box b networkd <==
+# written by cradle on every start
 [Match]
 Name=eth0
 
 [Network]
-Address=10.42.2.3/24
+Address=10.44.2.3/24
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 
-==> cybox c.acme <==
+==> box c.acme <==
 up:
-  ip tuntap add dev cyb3-3 mode tap
-  ip link set cyb3-3 master cyn3
-  ip link set cyb3-3 up
+  ip tuntap add dev crb3-3 mode tap
+  ip link set crb3-3 master crn3
+  ip link set crb3-3 up
   nft -f -
     <<<
-    table bridge cyb-c.acme
-    delete table bridge cyb-c.acme
-    table bridge cyb-c.acme {
+    table bridge cradle-box-c.acme
+    delete table bridge cradle-box-c.acme
+    table bridge cradle-box-c.acme {
     	set resolved {
     		type ipv4_addr
     		flags dynamic,timeout
@@ -692,7 +692,7 @@ up:
     		size 1024
     	}
     	chain egress {
-    		ip daddr { 10.42.3.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
+    		ip daddr { 10.44.3.0/24, 198.18.0.0/15, 224.0.0.0/4, 255.255.255.255 } accept
     		ip daddr @resolved update @resolved { ip daddr } accept
     		ip frag-off & 0x1fff != 0 drop
     		meta l4proto { tcp, udp } add @unresolved { ip daddr . meta l4proto . th dport }
@@ -702,50 +702,50 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority filter; policy accept;
-    		iifname "cyb3-3" ether saddr != 02:c7:ac:00:03:03 drop
-    		iifname "cyb3-3" ether type != { ip, arp } drop
-    		iifname "cyb3-3" ether type ip ip saddr != 10.42.3.3 drop
-    		iifname "cyb3-3" ether type arp arp saddr ip != 10.42.3.3 drop
-    		iifname "cyb3-3" ether type ip jump egress
+    		iifname "crb3-3" ether saddr != 02:c7:ac:00:03:03 drop
+    		iifname "crb3-3" ether type != { ip, arp } drop
+    		iifname "crb3-3" ether type ip ip saddr != 10.44.3.3 drop
+    		iifname "crb3-3" ether type arp arp saddr ip != 10.44.3.3 drop
+    		iifname "crb3-3" ether type ip jump egress
     	}
     	chain input {
     		type filter hook input priority filter; policy accept;
-    		iifname "cyb3-3" ether saddr != 02:c7:ac:00:03:03 drop
-    		iifname "cyb3-3" ether type != { ip, arp } drop
-    		iifname "cyb3-3" ether type ip ip saddr != 10.42.3.3 drop
-    		iifname "cyb3-3" ether type arp arp saddr ip != 10.42.3.3 drop
+    		iifname "crb3-3" ether saddr != 02:c7:ac:00:03:03 drop
+    		iifname "crb3-3" ether type != { ip, arp } drop
+    		iifname "crb3-3" ether type ip ip saddr != 10.44.3.3 drop
+    		iifname "crb3-3" ether type arp arp saddr ip != 10.44.3.3 drop
     	}
     }
     >>>
   nft -f -
     <<<
-    table inet cyb-c.acme
-    delete table inet cyb-c.acme
-    table inet cyb-c.acme {
+    table inet cradle-box-c.acme
+    delete table inet cradle-box-c.acme
+    table inet cradle-box-c.acme {
     	chain input {
     		type filter hook input priority 0; policy accept;
-    		iifname { "cyb3-3" } drop
+    		iifname { "crb3-3" } drop
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
-    		iifname { "cyb3-3" } drop
+    		iifname { "crb3-3" } drop
     	}
     }
     >>>
 down:
-  nft delete table bridge cyb-c.acme
-  nft delete table inet cyb-c.acme
-  ip link del cyb3-3
+  nft delete table bridge cradle-box-c.acme
+  nft delete table inet cradle-box-c.acme
+  ip link del crb3-3
 
-==> cybox c.acme networkd <==
-# written by cyac on every start
+==> box c.acme networkd <==
+# written by cradle on every start
 [Match]
 Name=eth0
 
 [Network]
-Address=10.42.3.3/24
-Gateway=10.42.3.1
-DNS=10.42.3.1
+Address=10.44.3.3/24
+Gateway=10.44.3.1
+DNS=10.44.3.1
 Domains=cyac.internal
 LinkLocalAddressing=no
 IPv6AcceptRA=no

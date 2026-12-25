@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/lease"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // fake records the commands it is asked to run, and fails the ones that
@@ -28,95 +30,134 @@ func (f *fake) exec(s render.Step) error {
 	return nil
 }
 
-func runner(t *testing.T, conf map[string]string) (*Runner, *fake) {
+// runner has the objects in files, from <name>.<kind> to content, in the
+// default tenant.
+func runner(t *testing.T, files map[string]string) (*Runner, *fake) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range conf {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+	var objs []conf.Object
+	for file, content := range files {
+		name, kind, _ := strings.Cut(file, ".")
+		settings, err := conf.Parse(kind, strings.NewReader(content))
+		if err != nil {
 			t.Fatal(err)
 		}
+		objs = append(objs, conf.Object{Kind: kind, Name: name, Settings: settings})
+	}
+	c, probs := conf.Build(objs)
+	if len(probs) > 0 {
+		t.Fatal(probs)
+	}
+	if err := (lease.Pools{}).Assign(c, nil); err != nil {
+		t.Fatal(err)
 	}
 	f := &fake{}
-	return &Runner{Conf: dir, Dir: filepath.Join(t.TempDir(), "run"), Leases: filepath.Join(t.TempDir(), "leases"), Exec: f.exec}, f
+	return &Runner{
+		Load: func(context.Context, string, string) (*conf.Config, error) { return c, nil },
+		Dir:  filepath.Join(t.TempDir(), "run"), Exec: f.exec,
+	}, f
 }
 
 const direct = "[Network]\nRoute=default service:direct\n"
 
-// Stop runs what Start recorded, even after the file is gone.
+// Stop runs what Start recorded, without the daemon.
 func TestStartStop(t *testing.T) {
-	r, f := runner(t, map[string]string{"default/dev.cynetwork": direct})
-	if err := r.Start(context.Background(), "cynetwork", "dev"); err != nil {
+	r, f := runner(t, map[string]string{"dev.network": direct})
+	if err := r.Start(context.Background(), "network", "dev"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.ran) == 0 || f.ran[0] != "ip link add cyn0 type bridge" {
+	if len(f.ran) == 0 || f.ran[0] != "ip link add crn0 type bridge" {
 		t.Fatalf("Up ran %q", f.ran)
 	}
-	if err := os.Remove(filepath.Join(r.Conf, "default/dev.cynetwork")); err != nil {
+	r.Load, f.ran = nil, nil
+	if err := r.Stop("network", "dev"); err != nil {
 		t.Fatal(err)
 	}
-	f.ran = nil
-	if err := r.Stop("cynetwork", "dev"); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"ip link del cyn0", "nft delete table inet cyn-dev", "ip link del cynl0"}
+	want := []string{"ip link del crn0", "nft delete table inet cradle-net-dev", "ip link del crnl0"}
 	if strings.Join(f.ran, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Down ran %q, want %q", f.ran, want)
 	}
 	f.ran = nil
-	if err := r.Stop("cynetwork", "dev"); err != nil || len(f.ran) != 0 {
+	if err := r.Stop("network", "dev"); err != nil || len(f.ran) != 0 {
 		t.Errorf("second Stop ran %q, %v", f.ran, err)
 	}
 }
 
 // A failed Up is undone, and the record goes with it.
 func TestStartFails(t *testing.T) {
-	r, f := runner(t, map[string]string{"default/dev.cynetwork": direct})
-	f.fail = "ip -n cyrt-default route add"
-	err := r.Start(context.Background(), "cyrouter", "default")
+	r, f := runner(t, map[string]string{"dev.network": direct})
+	f.fail = "ip -n cradle-rt-default route add"
+	err := r.Start(context.Background(), "router", "default")
 	if err == nil || !strings.Contains(err.Error(), "route add unreachable default") {
 		t.Fatalf("err = %v", err)
 	}
-	if last := f.ran[len(f.ran)-1]; last != "ip netns del cyrt-default" {
+	if last := f.ran[len(f.ran)-1]; last != "ip netns del cradle-rt-default" {
 		t.Errorf("last step %q, want the netns removed", last)
 	}
-	if _, err := os.Stat(r.path("cyrouter", "default")); !os.IsNotExist(err) {
+	if _, err := os.Stat(r.path("router", "default")); !os.IsNotExist(err) {
 		t.Errorf("record left behind: %v", err)
 	}
 }
 
 // A start after a crash first clears what the crashed run left.
 func TestStartClearsOld(t *testing.T) {
-	r, f := runner(t, map[string]string{"default/dev.cynetwork": direct})
-	if err := r.Start(context.Background(), "cyrouter", "default"); err != nil {
+	r, f := runner(t, map[string]string{"dev.network": direct})
+	if err := r.Start(context.Background(), "router", "default"); err != nil {
 		t.Fatal(err)
 	}
 	f.ran = nil
-	if err := r.Start(context.Background(), "cyrouter", "default"); err != nil {
+	if err := r.Start(context.Background(), "router", "default"); err != nil {
 		t.Fatal(err)
 	}
-	if add, del := slices.Index(f.ran, "ip netns add cyrt-default"), slices.Index(f.ran, "ip netns del cyrt-default"); del < 0 || add < del {
+	if add, del := slices.Index(f.ran, "ip netns add cradle-rt-default"), slices.Index(f.ran, "ip netns del cradle-rt-default"); del < 0 || add < del {
 		t.Errorf("ran %q", f.ran)
 	}
 }
 
-func TestStartRefuses(t *testing.T) {
-	r, f := runner(t, map[string]string{
-		"default/bad.cynetwork": "[Network]\nRoute=default service:gone\n",
-	})
-	for _, tc := range []struct{ kind, name, want string }{
-		{"cynetwork", "bad", "gone"},
-		{"cynetwork", "nope", "no cynetwork nope"},
-		{"cybox", "a", "no cybox a"},
-		{"cyfoo", "a", "unknown kind"},
-	} {
-		if err := r.Start(context.Background(), tc.kind, tc.name); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("Start(%s, %s) = %v, want %q", tc.kind, tc.name, err, tc.want)
+// A reload replaces the rules of a running router, and leaves the router up
+// if that fails.
+func TestReload(t *testing.T) {
+	ctx := context.Background()
+	r, f := runner(t, map[string]string{"dev.network": direct})
+	if err := r.Reload(ctx, "router", "default"); err == nil || !strings.Contains(err.Error(), "isn't running") {
+		t.Errorf("reload of a stopped router: %v", err)
+	}
+	for _, kind := range []string{"router", "network"} {
+		name := map[string]string{"router": "default", "network": "dev"}[kind]
+		if err := r.Start(ctx, kind, name); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if err := r.Stop("cynetwork", "../x"); err == nil {
+	if err := r.Reload(ctx, "network", "dev"); err == nil {
+		t.Error("reloaded a network")
+	}
+	f.ran = nil
+	if err := r.Reload(ctx, "router", "default"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ip netns exec cradle-rt-default nft -f -"}
+	if !slices.Equal(f.ran, want) {
+		t.Errorf("ran %q, want %q", f.ran, want)
+	}
+	f.fail = "ip netns exec cradle-rt-default nft"
+	if err := r.Reload(ctx, "router", "default"); err == nil || !r.Started("router", "default") {
+		t.Errorf("after a failed reload: %v, started %v", err, r.Started("router", "default"))
+	}
+}
+
+func TestStartRefuses(t *testing.T) {
+	r, f := runner(t, nil)
+	refuses := func(kind, name, want string) {
+		t.Helper()
+		if err := r.Start(context.Background(), kind, name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Start(%s, %s) = %v, want %q", kind, name, err, want)
+		}
+	}
+	refuses("network", "nope", "no network nope")
+	refuses("box", "a", "no box a")
+	refuses("cyfoo", "a", "unknown kind")
+	r.Load = func(context.Context, string, string) (*conf.Config, error) { return nil, errors.New("it is invalid") }
+	refuses("network", "bad", "it is invalid")
+	if err := r.Stop("network", "../x"); err == nil {
 		t.Error("Stop took a path as a name")
 	}
 	if len(f.ran) != 0 {
@@ -124,8 +165,9 @@ func TestStartRefuses(t *testing.T) {
 	}
 }
 
-// A rejoin runs only if its path exists, and one that fails skips the
-// rest of its steps without failing the plan.
+// A rejoin runs only if its IfExists path exists and its Unless path
+// doesn't, and one that fails skips the rest of its steps without failing
+// the plan.
 func TestRejoin(t *testing.T) {
 	r, f := runner(t, nil)
 	here, gone := t.TempDir(), filepath.Join(t.TempDir(), "gone")
@@ -135,11 +177,14 @@ func TestRejoin(t *testing.T) {
 		{Args: []string{"addr", "a"}, IfExists: here},
 		{Args: []string{"set", "b"}, IfExists: gone},
 		{Args: []string{"set", "c"}},
+		{Args: []string{"set", "d"}, IfExists: r.Dir, Unless: here},
+		{Args: []string{"set", "e"}, IfExists: r.Dir},
+		{Args: []string{"set", "f"}, IfExists: here, Unless: gone},
 	}}
-	if err := r.up("cynetwork", "x", p); err != nil {
+	if err := r.up("network", "x", p); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(f.ran, "; "); got != "add a; set c" {
+	if got := strings.Join(f.ran, "; "); got != "add a; set c; set f" {
 		t.Fatalf("ran %q", got)
 	}
 }

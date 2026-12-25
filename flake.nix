@@ -1,5 +1,5 @@
 {
-  description = "cyacrt, the cyac runtime";
+  description = "cradle";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
@@ -25,7 +25,7 @@
           f (
             import nixpkgs {
               inherit system;
-              # GHSA-v7p5-939x-236r affects QCOW2; cyac only uses raw ZFS zvols.
+              # GHSA-v7p5-939x-236r affects QCOW2; cradle only uses raw ZFS zvols.
               config.permittedInsecurePackages = [ "cloud-hypervisor-53.1" ];
             }
           ) nixpkgs-tools.legacyPackages.${system}
@@ -44,19 +44,19 @@
       '';
     in
     {
-      # The cyac binary, wrapped so every tool it shells out to is on its PATH.
+      # The cradle binary, wrapped so every tool it shells out to is on its PATH.
       packages = forAllSystems (
         pkgs: _toolsPkgs: rec {
-          cyac = pkgs.callPackage ./nix/package.nix {
+          cradle = pkgs.callPackage ./nix/package.nix {
             inherit pages;
             buildGoModule = pkgs.buildGo127Module;
           };
-          default = cyac;
-          # The proxy's HTML pages in each theme. cyac embeds one; for the
-          # neutral one, cyac.override { theme = "cy"; }.
+          default = cradle;
+          # The proxy's HTML pages in each theme. cradle embeds one; for the
+          # neutral one, cradle.override { theme = "cy"; }.
           pages = pkgs.callPackage ./nix/pages.nix { inherit cy-design-system; };
           # A Cloud Hypervisor guest vmlinux from nixpkgs' default kernel. On NixOS,
-          # services.cyac.buildGuestKernel builds one from the host's kernel.
+          # services.cradle.buildGuestKernel builds one from the host's kernel.
           guest-kernel = pkgs.callPackage ./nix/guest-kernel.nix { inherit (pkgs.linux) src version; };
         }
       );
@@ -67,27 +67,27 @@
           go = pkgs.go_1_27;
         in
         {
-          gofmt = mkApp pkgs "cyac-gofmt" [ go ] ''
+          gofmt = mkApp pkgs "cradle-gofmt" [ go ] ''
             unformatted=$(gofmt -l .)
             [ -z "$unformatted" ] || { echo "$unformatted"; exit 1; }
           '';
-          pages = mkApp pkgs "cyac-pages" [ ] (installPages pkgs);
-          vet = mkApp pkgs "cyac-vet" [ go ] ''
+          pages = mkApp pkgs "cradle-pages" [ ] (installPages pkgs);
+          vet = mkApp pkgs "cradle-vet" [ go ] ''
             ${installPages pkgs}
             if [ "$#" -eq 0 ]; then set -- ./...; fi
             exec go vet "$@"
           '';
-          test = mkApp pkgs "cyac-test" [ go pkgs.nftables pkgs.util-linux ] ''
+          test = mkApp pkgs "cradle-test" [ go pkgs.nftables pkgs.util-linux ] ''
             ${installPages pkgs}
             if [ "$#" -eq 0 ]; then set -- ./...; fi
             exec go test "$@"
           '';
-          staticcheck = mkApp pkgs "cyac-staticcheck" [ go toolsPkgs.go-tools ] ''
+          staticcheck = mkApp pkgs "cradle-staticcheck" [ go toolsPkgs.go-tools ] ''
             ${installPages pkgs}
             if [ "$#" -eq 0 ]; then set -- ./...; fi
             exec staticcheck "$@"
           '';
-          deadcode = mkApp pkgs "cyac-deadcode" [ go toolsPkgs.gotools pkgs.gnused ] ''
+          deadcode = mkApp pkgs "cradle-deadcode" [ go toolsPkgs.gotools pkgs.gnused ] ''
             ${installPages pkgs}
             if [ -n "''${GITHUB_ACTIONS:-}" ]; then
               deadcode -test \
@@ -104,17 +104,17 @@
       devShells = forAllSystems (
         pkgs: toolsPkgs: {
           default = pkgs.mkShell {
-            inputsFrom = [ self.packages.${pkgs.system}.cyac ];
+            inputsFrom = [ self.packages.${pkgs.system}.cradle ];
             packages = [
               pkgs.gopls
               toolsPkgs.go-tools
               toolsPkgs.gotools
-            ] ++ self.packages.${pkgs.system}.cyac.runtimeTools;
+            ] ++ self.packages.${pkgs.system}.cradle.runtimeTools;
           };
         }
       );
 
-      # Host setup for NixOS: `imports = [ cyacrt.nixosModules.default ];`
+      # Host setup for NixOS: `imports = [ cradle.nixosModules.default ];`
       nixosModules.default = import ./nix/module.nix self;
     };
 }

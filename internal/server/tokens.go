@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 func (s *Server) listTokens(r *http.Request) (any, error) {
@@ -24,13 +23,13 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}
 	out := []api.Token{}
 	for _, t := range toks {
-		if box == "" || (t.Tenant == conf.TenantOf(box) && (t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port))) {
+		if box == "" || (!t.Approve && t.Tenant == conf.TenantOf(box) && (t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port))) {
 			out = append(out, s.apiToken(t, routes))
 		}
 	}
@@ -42,35 +41,38 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Token {
 	v := api.Token{
 		ID: t.ID, Tenant: t.Tenant, Box: t.Box, Port: t.Port, Edges: t.Edges, Secret: t.Secret, Note: t.Note,
-		Created: t.Created, Expires: t.Expires, Hosts: []string{},
+		Created: t.Created, Expires: t.Expires, Hosts: []string{}, Approve: t.Approve,
 	}
-	var fallbackDomain, hostDomain string
+	if t.Approve {
+		v.Login = proxy.ApproverURL(proxy.AddPort(s.Domain, s.HTTPSPort), t.Secret)
+		return v
+	}
+	var login endpoint // the first with a host that t opens, or else the first
+	var host string    // the first host that t opens
 	for _, ep := range s.activeEndpoints() {
 		if !t.ForEdge(ep.Name) {
 			continue
 		}
-		if fallbackDomain == "" {
-			fallbackDomain = ep.Domain
+		if login.Domain == "" {
+			login = ep
 		}
 		for _, box := range slices.Sorted(maps.Keys(routes)) {
 			forRouteHosts(ep, box, routes[box], func(n, h string) {
 				if t.Covers(conf.TenantOf(box), box, n) {
-					if hostDomain == "" {
-						hostDomain = ep.Domain
+					if host == "" {
+						login, host = ep, h
 					}
-					v.Hosts = append(v.Hosts, "https://"+h)
+					v.Hosts = append(v.Hosts, ep.url(h))
 				}
 			})
 		}
 	}
-	if loginDomain := cmp.Or(hostDomain, fallbackDomain); loginDomain != "" {
+	if login.Domain != "" {
 		to := ""
-		if len(v.Hosts) == 1 {
-			if h := strings.TrimPrefix(v.Hosts[0], "https://"); strings.HasSuffix(h, "."+loginDomain) {
-				to = h
-			}
+		if len(v.Hosts) == 1 && strings.HasSuffix(host, "."+login.Domain) {
+			to = host
 		}
-		v.Login = proxy.LoginURL(loginDomain, t.Secret, to)
+		v.Login = proxy.LoginURL(proxy.AddPort(login.Domain, login.port), t.Secret, to)
 	}
 	return v
 }
@@ -83,7 +85,7 @@ func (s *Server) createToken(r *http.Request) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Routes first: a token made but not shown would be lost.
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}
@@ -96,8 +98,10 @@ func (s *Server) createToken(r *http.Request) (any, error) {
 			return nil, fmt.Errorf("unsupported edge name %q", e)
 		}
 	}
-	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges)}
+	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges), Approve: req.Approve}
 	switch {
+	case sc.Approve && (sc.Box != "" || sc.Port != "" || len(sc.Edges) > 0):
+		return nil, errors.New("a token for approving is for a tenant, and takes no box, port or edge")
 	case sc.Port != "" && sc.Box == "":
 		return nil, errors.New("a port needs its box")
 	case sc.Port != "" && !conf.ValidName(sc.Port):

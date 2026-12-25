@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -9,11 +10,11 @@ import (
 	"strings"
 )
 
-// Domain is the DNS zone for names that only exist inside cyac.
+// Domain is the DNS zone for names that only exist inside cradle.
 const Domain = "cyac.internal"
 
-// DirectService is the exit through the host that every tenant has, with
-// or without a file.
+// DirectService is the exit through the host that every tenant has,
+// declared or not.
 const DirectService = "direct"
 
 // What Egress= does with connections to addresses that a box didn't look
@@ -29,6 +30,17 @@ const (
 type Route struct {
 	Name    string // lower case, no trailing dot; "" for default
 	Service string // full name (see FullName)
+}
+
+// MarshalText is <service>/<name>, so that a Route can be a key in JSON.
+func (r Route) MarshalText() ([]byte, error) { return []byte(r.Service + "/" + r.Name), nil }
+
+func (r *Route) UnmarshalText(b []byte) error {
+	var ok bool
+	if r.Service, r.Name, ok = strings.Cut(string(b), "/"); !ok {
+		return fmt.Errorf("route %q: want <service>/<name>", b)
+	}
+	return nil
 }
 
 // VIPRange is where virtual IPs are leased from.
@@ -49,33 +61,132 @@ var (
 	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\-]+(@[A-Za-z0-9:_.\\-]+)?\.service$`)
 )
 
+// defaultRoute is what a Route= for everything else has as its name.
+const defaultRoute = "default"
+
+// parseRoute reads a Route=. Its Service is a name in the client's tenant.
+func parseRoute(v string) (Route, error) {
+	words := strings.Fields(v)
+	if len(words) != 2 {
+		return Route{}, bad("Route", v, "want <name>|default service:<name>")
+	}
+	service, ok := strings.CutPrefix(words[1], "service:")
+	if !ok || !ValidName(service) {
+		return Route{}, bad("Route", v, "want <name>|default service:<name>")
+	}
+	if strings.EqualFold(strings.TrimSuffix(words[0], "."), defaultRoute) {
+		return Route{"", service}, nil
+	}
+	name, ok := DNSName(words[0])
+	if !ok {
+		return Route{}, bad("Route", v, "want a full DNS name or default")
+	}
+	return Route{name, service}, nil
+}
+
+// DNSName is s the way a Route has it, if it is a full DNS name.
+func DNSName(s string) (name string, ok bool) {
+	name = strings.TrimSuffix(strings.ToLower(s), ".")
+	return name, len(name) <= 253 && hostname.MatchString(name)
+}
+
 func parseRoutes(f *fields, ref func(string) string) []Route {
 	var routes []Route
 	for _, v := range f.all("Route") {
-		words := strings.Fields(v)
-		if len(words) != 2 {
-			f.fail(bad("Route", v, "want <name>|default service:<name>"))
+		r, err := parseRoute(v)
+		if err == nil && slices.ContainsFunc(routes, func(old Route) bool { return old.Name == r.Name }) {
+			err = bad("Route", v, "that name is given twice")
+		}
+		if err != nil {
+			f.fail(err)
 			continue
 		}
-		service, ok := strings.CutPrefix(words[1], "service:")
-		if !ok || !ValidName(service) {
-			f.fail(bad("Route", v, "want <name>|default service:<name>"))
-			continue
-		}
-		name := strings.TrimSuffix(strings.ToLower(words[0]), ".")
-		if name == "default" {
-			name = ""
-		} else if len(name) > 253 || !hostname.MatchString(name) {
-			f.fail(bad("Route", v, "want a full DNS name or default"))
-			continue
-		}
-		if slices.ContainsFunc(routes, func(r Route) bool { return r.Name == name }) {
-			f.fail(bad("Route", v, words[0]+" given twice"))
-			continue
-		}
-		routes = append(routes, Route{name, ref(service)})
+		routes = append(routes, Route{r.Name, ref(r.Service)})
 	}
 	return routes
+}
+
+// setting is r as a Route=, if r.Service is a name in the client's tenant.
+func (r Route) setting() string { return cmp.Or(r.Name, defaultRoute) + " service:" + r.Service }
+
+// RouteName is what a route to service o is for unless it says: "default" for
+// an exit, and <name>.cyac.internal for any other service.
+func (o Object) RouteName() string {
+	if NameOf(o.Name) == DirectService || len(o.Get("Exit")) > 0 || slices.Contains(o.Get("Kind"), "direct") {
+		return defaultRoute
+	}
+	return NameOf(o.Name) + "." + Domain
+}
+
+// RouteTo is the service, by its name in o's tenant, that o's route for name
+// leads to, if it has one.
+func (o Object) RouteTo(name string) (service string, ok bool) {
+	for _, v := range o.Get("Route") {
+		if r, err := parseRoute(v); err == nil && r.Name == name {
+			return r.Service, true
+		}
+	}
+	return "", false
+}
+
+// Attach adds a route to service, which is in o's tenant, for each of names,
+// or changes the one that o has. It changes a route for "default", which
+// moves all other traffic, only if replace is set.
+func (o *Object) Attach(service string, names []string, replace bool) error {
+	values := o.Get("Route")
+	for _, name := range names {
+		r, err := parseRoute(name + " service:" + service)
+		if err != nil {
+			return err
+		}
+		at := slices.IndexFunc(values, func(v string) bool {
+			old, err := parseRoute(v)
+			return err == nil && old.Name == r.Name
+		})
+		if at < 0 {
+			values = append(values, r.setting())
+			continue
+		}
+		if r.Name == "" && values[at] != r.setting() && !replace {
+			return fmt.Errorf("%s already has the route %s", Label(o.Kind, o.Name), values[at])
+		}
+		values[at] = r.setting()
+	}
+	o.Set("Route", values...)
+	return nil
+}
+
+// Detach removes o's routes to service for names, all of which must exist,
+// or all of its routes to service if names is empty.
+func (o *Object) Detach(service string, names []string) error {
+	remove := map[string]bool{}
+	for _, name := range names {
+		r, err := parseRoute(name + " service:" + service)
+		if err != nil {
+			return err
+		}
+		remove[r.Name] = true
+	}
+	var kept []string
+	removed := map[string]bool{}
+	for _, v := range o.Get("Route") {
+		r, err := parseRoute(v)
+		if err == nil && r.Service == service && (len(names) == 0 || remove[r.Name]) {
+			removed[r.Name] = true
+		} else {
+			kept = append(kept, v)
+		}
+	}
+	for name := range remove {
+		if !removed[name] {
+			return fmt.Errorf("%s has no route %s", Label(o.Kind, o.Name), Route{name, service}.setting())
+		}
+	}
+	if len(removed) == 0 {
+		return fmt.Errorf("%s has no route to service %s", Label(o.Kind, o.Name), service)
+	}
+	o.Set("Route", kept...)
+	return nil
 }
 
 func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) error {
@@ -87,7 +198,7 @@ func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) e
 	case n.Egress != "" && n.Egress != Audit && n.Egress != Enforce:
 		return bad("Egress", n.Egress, "want audit or enforce")
 	case n.Egress != "" && n.Sealed():
-		return fmt.Errorf("[Network] Egress= needs a Route=")
+		return bad("Egress", n.Egress, "needs a Route=")
 	case n.Egress == "" && !n.Sealed():
 		n.Egress = Audit
 	}
@@ -122,13 +233,13 @@ func (c *Config) parseService(name string, ref func(string) string, f *fields) e
 	}
 	switch {
 	case s.Direct && (len(s.Units) > 0 || s.Exit != "" || len(s.Routes) > 0):
-		return fmt.Errorf("[Service] a direct service has no Unit=, Exit= or Route=")
+		return fmt.Errorf("a direct service has no Unit=, Exit= or Route=")
 	case !s.Direct && len(s.Units) == 0:
-		return fmt.Errorf("[Service] needs Unit=")
+		return fmt.Errorf("needs Unit=")
 	case !s.Direct && s.Uplink != "":
-		return fmt.Errorf("[Service] Uplink= only applies to Kind=direct")
+		return bad("Uplink", s.Uplink, "only applies to Kind=direct")
 	case !s.IsExit() && s.DNS != "":
-		return fmt.Errorf("[Service] DNS= only applies to an exit")
+		return fmt.Errorf("DNS= only applies to an exit")
 	case s.Uplink != "" && !ifname.MatchString(s.Uplink):
 		return bad("Uplink", s.Uplink, "want a host interface name")
 	case s.Exit != "" && (!ifname.MatchString(s.Exit) || s.Exit == "lo" || s.Exit == "router"):
@@ -144,7 +255,7 @@ func (c *Config) parseService(name string, ref func(string) string, f *fields) e
 }
 
 // check drops every object whose routes can't work, and every box on
-// a dropped network. broken is what didn't parse.
+// a dropped network. broken is what was dropped before.
 func (c *Config) check(broken []Problem) []Problem {
 	c.addDirect(broken)
 
@@ -227,7 +338,7 @@ func (c *Config) checkTargets(routes []Route, visit func(string) error) error {
 }
 
 // addDirect adds the direct service of each tenant that routes to it and
-// has no file for it. A broken file is not replaced: that would ignore its
+// doesn't declare it. A broken one is not replaced: that would ignore its
 // Uplink=.
 func (c *Config) addDirect(broken []Problem) {
 	for _, r := range c.routes() {

@@ -1,6 +1,6 @@
-# Remote Edge Proxy (`cyac edge`)
+# Remote Edge Proxy (`cradle edge`)
 
-`cyac edge` serves selected ports of boxes running on an internal host through a `cyac` proxy on a remote VPS. The internal host dials out to the VPS over a mutually authenticated, post-quantum TLS 1.3 + `yamux` tunnel; the VPS cannot reach anything on the internal host except ports explicitly assigned to the edge.
+`cradle edge` serves selected ports of boxes running on an internal host through a `cradle` proxy on a remote VPS. The internal host dials out to the VPS over a mutually authenticated, post-quantum TLS 1.3 + `yamux` tunnel; the VPS cannot reach anything on the internal host except ports explicitly assigned to the edge.
 
 ## Cryptographic Policy (2026-12)
 
@@ -20,15 +20,17 @@ Baseline: **NIST Level 3+ / 192-bit+ floor**, **ML-DSA-87 (Level 5) identity def
 Ports and tokens remain local-only by default. Passing `--edge <name>` exposes the ports **only** on the named edge(s); repeat `--edge` (including `--edge local`) to serve on more than one endpoint.
 
 ```sh
-cyac expose --edge perimeter web app=8000                 # perimeter only
-cyac expose --edge local --edge perimeter web app=8000    # both local and perimeter
-cyac unexpose --edge perimeter web app                    # remove from perimeter only
-cyac token create --edge perimeter web --note phone       # perimeter-scoped token and login URL
-cyac routes                                               # live URLs across active endpoints
-cyac edge status                                          # endpoint state, sessions, RTT
+cradle expose --edge perimeter web app=8000                 # perimeter only
+cradle expose --edge local --edge perimeter web app=8000    # both local and perimeter
+cradle unexpose --edge perimeter web app                    # remove from perimeter only
+cradle token create --edge perimeter web --note phone       # perimeter-scoped token and login URL
+cradle routes                                               # live URLs across active endpoints
+cradle edge status                                          # endpoint state, sessions, RTT
 ```
 
-The daemon serves a per-edge filtered broker socket at `/run/cyac/edge.sock` containing only ports assigned to each named edge and tokens scoped to it. On a combined node running both local boxes and an edge server, `HostRecord.Edge` and `Scope.ForEdge` keep local tokens and edge tokens isolated. In `/run/cyac/box.json`, each exposed port's primary `host` and `url` prefer non-`.internal` hosts over `.internal`, and remote edges over `local` on ties.
+The daemon serves a per-edge filtered broker socket at `/run/cradle/edge.sock` containing only ports assigned to each named edge and tokens scoped to it. On a combined node running both local boxes and an edge server, `HostRecord.Edge` and `Scope.ForEdge` keep local tokens and edge tokens isolated. In `/run/cyac/box.json`, each exposed port's primary `host` and `url` prefer non-`.internal` hosts over `.internal`, and remote edges over `local` on ties.
+
+The links that an internal host prints for an edge have no port, so clients must reach the edge on **443**.
 
 ## Key Generation and CLI
 
@@ -36,27 +38,27 @@ Generate a keypair on each side and configure the peer's SPKI pin:
 
 ```sh
 # Edge server (VPS)
-cyac edge keygen --out /var/lib/cyac-edge/server.key    # prints sha256/...
+cradle edge keygen --out /var/lib/cradle-edge/server.key    # prints sha256/...
 
 # Internal host
-cyac edge keygen --out /etc/cyac/edge.key               # prints sha256/...
+cradle edge keygen --out /etc/cradle/edge.key               # prints sha256/...
 ```
 
-Print the pin of an existing key with `cyac edge pin <key-file>`.
+Print the pin of an existing key with `cradle edge pin <key-file>`.
 
 ## NixOS Configuration
 
-Serving examples use Let's Encrypt by default, which requires `security.acme.acceptTerms = true` (or `services.cyac.proxy.localCA.enable = true` for a local CA). Set `keyFile` to the path where you generated or provisioned the key (for example `/var/lib/cyac-edge/server.key`, `/etc/cyac/edge.key`, or a secrets manager path such as `/run/secrets/cyac-edge.key`).
+Serving examples use Let's Encrypt by default, which requires `security.acme.acceptTerms = true` (or `services.cradle.proxy.localCA.enable = true` for a local CA). Set `keyFile` to the path where you generated or provisioned the key (for example `/var/lib/cradle-edge/server.key`, `/etc/cradle/edge.key`, or a secrets manager path such as `/run/secrets/cradle-edge.key`).
 
 ### Standalone Edge Server (no ZFS / no daemon)
 
 ```nix
 security.acme.acceptTerms = true;
-services.cyac.edge.serve = {
+services.cradle.edge.serve = {
   enable = true;
   domain = "edge.example.com";
   tunnelName = "tunnel.edge.example.com";
-  keyFile = "/var/lib/cyac-edge/server.key";
+  keyFile = "/var/lib/cradle-edge/server.key";
   peers.home = "sha256/...";
   openFirewall = true;
 };
@@ -64,13 +66,13 @@ services.cyac.edge.serve = {
 
 ### Combined Node (local boxes + remote edge server)
 
-When both `services.cyac.enable = true` and `services.cyac.edge.serve.enable = true` are set, `cyac-proxy.service` serves both local boxes (from `/run/cyac/proxy.sock`) and tunneled peers on `:80`/`:443` under `services.cyac.proxy.domain`:
+When both `services.cradle.enable = true` and `services.cradle.edge.serve.enable = true` are set, `cradle-proxy.service` serves both local boxes (from `/run/cradle/proxy.sock`) and tunneled peers on `:80`/`:443` under `services.cradle.proxy.domain`:
 
 ```nix
 security.acme.acceptTerms = true;
-services.cyac = {
+services.cradle = {
   enable = true;
-  dataset = "rpool/cyac";
+  dataset = "rpool/cradle";
   buildGuestKernel = true;
   proxy = {
     domain = "perimeter.example.com";
@@ -79,21 +81,21 @@ services.cyac = {
   edge.serve = {
     enable = true;
     tunnelName = "tunnel.perimeter.example.com";
-    keyFile = "/var/lib/cyac-edge/server.key";
+    keyFile = "/var/lib/cradle-edge/server.key";
     peers.home = "sha256/...";
   };
 };
 ```
 
-### Internal Host Connector (`cyedge-<name>.service`)
+### Internal Host Connector (`cradle-edge-<name>.service`)
 
-Each attribute under `services.cyac.edge.connect` defines a named endpoint (for example `perimeter`, usable as `cyac expose --edge perimeter ...`) and spawns a `cyedge-<name>.service` unit:
+Each attribute under `services.cradle.edge.connect` defines a named endpoint (for example `perimeter`, usable as `cradle expose --edge perimeter ...`) and spawns a `cradle-edge-<name>.service` unit:
 
 ```nix
-services.cyac.edge.connect.perimeter = {
+services.cradle.edge.connect.perimeter = {
   server = "tls://perimeter.example.com:443";
   serverName = "tunnel.perimeter.example.com";
   serverPin = "sha256/...";
-  keyFile = "/etc/cyac/edge.key";
+  keyFile = "/etc/cradle/edge.key";
 };
 ```

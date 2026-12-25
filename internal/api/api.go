@@ -1,16 +1,31 @@
-// Package api is the wire format between the cyac CLI and the daemon:
+// Package api is the wire format between the cradle CLI and the daemon:
 // JSON over HTTP on a unix socket.
 //
 // There is no authentication beyond the socket's file permissions (root
 // only by default, or root and the daemon's --group). Expect that to
 // change before the socket is ever exposed beyond the host.
 //
-// Boxes are defined by files in the conf dir (package conf); the API
-// only reads them.
+// Boxes, networks and services are objects: lists of settings that package
+// conf checks. {kind} is box, network or service, and {name} is a full
+// name (<name>.<tenant>, or <name> in the default tenant). A change is
+// applied to the host before the daemon answers.
+//
+//	GET    /v1/tenants                     → []string
+//	POST   /v1/tenants/{name}
+//	DELETE /v1/tenants/{name}
+//	GET    /v1/objects/{kind}[?tenant=<t>] → []Object
+//	GET    /v1/objects/{kind}/{name}       → Object
+//	POST   /v1/objects/{kind}/{name}       []Setting → Changed; the object must be new
+//	PATCH  /v1/objects/{kind}/{name}       Patch → Changed
+//	DELETE /v1/objects/{kind}/{name}[?purge=yes]  → Changed; a box's disks, credentials and tokens stay unless purged
+//	PUT    /v1/objects/{kind}/{name}/routes  Attach → Changed
+//	DELETE /v1/objects/{kind}/{name}/routes?service=<s>[&name=<n>...]  → Changed; all routes to s if no n is given
+//	GET    /v1/units/{kind}/{name}         → conf.Config, for `cradle run` to start the unit with
 //
 //	GET    /v1/boxes                 → []Box
-//	POST   /v1/boxes/{name}/start    systemctl start cybox@<name>
-//	POST   /v1/boxes/{name}/stop     systemctl stop cybox@<name>
+//	POST   /v1/boxes/{name}/start    systemctl start cradle-box@<name>
+//	POST   /v1/boxes/{name}/stop     systemctl stop cradle-box@<name>
+//	POST   /v1/boxes/{name}/restart  systemctl restart cradle-box@<name>
 //	PUT    /v1/boxes/{name}/route    Expose → Exposed
 //	DELETE /v1/boxes/{name}/route
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
@@ -25,13 +40,56 @@
 //	POST   /v1/tokens/{id}/expire    Expire
 //	DELETE /v1/tokens/{id}
 //
+//	GET    /v1/requests[?tenant=<t>]    → []Request, newest first
+//	POST   /v1/requests/{id}/approve    → Request
+//	POST   /v1/requests/{id}/deny       → Request
+//	GET    /v1/policies/{tenant}        → Policy
+//	PUT    /v1/policies/{tenant}        Policy
+//	DELETE /v1/policies/{tenant}
+//
 // Errors come back as a non-2xx status with an Error body, except inside
 // the exec and console streams.
 package api
 
 import "time"
 
-const DefaultSocket = "/run/cyac/cyac.sock"
+const DefaultSocket = "/run/cradle/cradle.sock"
+
+// Setting is one key of an object. Some keys can repeat, such as Env.
+type Setting struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// Object is a box, network or service as it was declared. Error is why it
+// can't be used, if it can't.
+type Object struct {
+	Kind     string    `json:"kind"`
+	Name     string    `json:"name"`
+	Settings []Setting `json:"settings"`
+	Error    string    `json:"error,omitempty"`
+}
+
+// Patch replaces the values of each key in it. An empty list removes the
+// key.
+type Patch map[string][]string
+
+// Attach adds a route to Service, which is in the same tenant, for each of
+// Names: DNS names, or "default" for everything else. Without Names, the
+// route to an exit is for "default", and to any other service for
+// <service>.cyac.internal. A route for "default" to another service is only
+// changed if Replace is set.
+type Attach struct {
+	Service string   `json:"service"`
+	Names   []string `json:"names,omitempty"`
+	Replace bool     `json:"replace,omitempty"`
+}
+
+// Changed answers a change of an object. Restart lists the running boxes
+// that only follow it once they restart.
+type Changed struct {
+	Restart []string `json:"restart,omitempty"`
+}
 
 type Box struct {
 	Name    string `json:"name"`
@@ -50,7 +108,7 @@ type Box struct {
 }
 
 // State is what a box is doing, as its supervisor (the
-// `cyac run` its unit runs) last said. Phase is one of the phases below;
+// `cradle run` its unit runs) last said. Phase is one of the phases below;
 // while it is Starting or Stopping, Op says what with, if anything takes
 // long enough to say. A workload no supervisor has spoken for is Stopped,
 // or Running if its runtime says so.
@@ -120,7 +178,7 @@ type BoxInfo struct {
 	Name     string             `json:"name"` // within its tenant
 	Tenant   string             `json:"tenant"`
 	Domain   string             `json:"domain"`   // the root domain
-	Internal string             `json:"internal"` // its name in cyac's DNS
+	Internal string             `json:"internal"` // its name in cradle's DNS
 	Ports    map[string]BoxPort `json:"ports"`    // by name; none until exposed
 }
 
@@ -155,9 +213,10 @@ type Exposed struct {
 	Hosts map[string]Host `json:"hosts"`
 }
 
-// Host is one exposed host: the port in the box, how many live tokens
-// open it, whether it takes none, and which endpoint serves it.
+// Host is one exposed host: its URL, the port in the box, how many live
+// tokens open it, whether it takes none, and which endpoint serves it.
 type Host struct {
+	URL      string `json:"url"`
 	Port     int    `json:"port"`
 	Tokens   int    `json:"tokens"`
 	Public   bool   `json:"public,omitempty"`
@@ -172,6 +231,7 @@ type Token struct {
 	Box     string    `json:"box,omitempty"`
 	Port    string    `json:"port,omitempty"`
 	Edges   []string  `json:"edges,omitempty"`
+	Approve bool      `json:"approve,omitempty"` // approves access requests, and opens nothing
 	Secret  string    `json:"secret"`
 	Note    string    `json:"note,omitempty"`
 	Created time.Time `json:"created"`
@@ -183,12 +243,14 @@ type Token struct {
 }
 
 // NewToken makes a token: for every box of Tenant, or for Box (a full
-// name, which says the tenant), or for one named port of it.
+// name, which says the tenant), or for one named port of it. With Approve,
+// it approves the access requests of Tenant instead.
 type NewToken struct {
 	Tenant  string    `json:"tenant,omitempty"`
 	Box     string    `json:"box,omitempty"`
 	Port    string    `json:"port,omitempty"`
 	Edges   []string  `json:"edges,omitempty"`
+	Approve bool      `json:"approve,omitempty"`
 	Note    string    `json:"note,omitempty"`
 	Expires time.Time `json:"expires,omitzero"` // zero: never
 }
@@ -235,10 +297,10 @@ type Exec struct {
 }
 
 // ExecUpgrade is the Upgrade token for the exec stream.
-const ExecUpgrade = "cyac-exec"
+const ExecUpgrade = "cradle-exec"
 
 // ConsoleUpgrade is the Upgrade token for the console stream.
-const ConsoleUpgrade = "cyac-console"
+const ConsoleUpgrade = "cradle-console"
 
 type Error struct {
 	Error string `json:"error"`

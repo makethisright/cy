@@ -16,7 +16,7 @@ const local = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
 
 globalThis.window = { React };
 await import(pathToFileURL(join(cy, "components/bundle.js")));
-const { Button, Field, PageHead, Registration, RuleStack, SequenceLog, TickStrip } = window.Cy;
+const { Button, Field, Heading, Notice, PageHead, Registration, RuleStack, SequenceLog, TickStrip } = window.Cy;
 
 // What the pages say, unless a theme has its own words.
 const plain = {
@@ -102,6 +102,54 @@ ${html(h(Button, { type: "submit", variant: "primary" }, "Connect"))}
 const log = `${html(h(SequenceLog, { lines: [{ label: "Route" }, { label: "Token" }, { label: "Box", status: "fail", value: "No answer" }] }))}
 <div class="actions"><a class="cy-btn cy-btn--primary" href="">Reconnect</a>${when(".Retry", '<span class="cy-mark">Retrying every 10s</span>')}</div>`;
 
+// The page for approving access requests. Everything a box wrote (names and
+// reason) is template output, so html/template escapes it.
+const button = (label, action, variant) => html(h(Button, { type: "submit", name: "do", value: action, variant, size: "s" }, label));
+const decide = `<form class="decide" method="post" action="{{$.Action}}"><input type="hidden" name="id" value="{{.ID}}">
+${button("Approve", "approve", "primary")}${button("Deny", "deny")}</form>`;
+const utc = (field) => `{{${field}.UTC.Format "2006-01-02 15:04 UTC"}}`;
+const param = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+const list = (field) => `<ul class="names">{{range ${field}}}<li><code>{{.}}</code></li>{{end}}</ul>`;
+const requested = `{{with .Access.Request}}<section>
+${html(h(Heading, null, "Request {{.ID}}"))}
+<dl class="cy-params">
+${param("Box", "<code>{{.Box}}</code>")}
+${param("DNS names", list(".Names"))}
+${param("Through service", "<code>{{.Service}}</code>")}
+${param("Reason given by the box", '<p class="words">{{.Reason}}</p>')}
+${param("Requested", utc(".Created"))}
+${param("Status", `{{.Status}}{{with .By}} by {{.}}{{end}}{{if not .Decided.IsZero}}, ${utc(".Decided")}{{end}}{{with .Note}}<p class="words">{{.}}</p>{{end}}`)}
+</dl>
+{{if eq .Status "pending"}}
+${html(h(Notice, { tone: "caution", label: "Applies to" }, h("div", { dangerouslySetInnerHTML: { __html:
+  `<p>Approving gives the names to <strong>every box</strong> of network <code>{{.Network}}</code>:</p>${list("$.Access.Boxes")}` } })))}
+${decide}
+{{end}}
+</section>{{end}}`;
+const pending = `<section>
+${html(h(Heading, null, "{{if .Access.Request}}Other pending requests{{else}}Pending requests{{end}}"))}
+{{if .Access.Pending}}<div class="cy-tablewrap"><table class="cy-table"><thead><tr><th>Request</th><th>Box</th><th>DNS names</th><th>Service</th></tr></thead><tbody>
+{{range .Access.Pending}}<tr><td><a href="{{.URL}}">{{.ID}}</a></td><td class="cy-table__code">{{.Box}}</td><td>${list(".Names")}</td><td class="cy-table__code">{{.Service}}</td></tr>
+{{end}}</tbody></table></div>{{else}}<p>None.</p>{{end}}
+</section>`;
+const access = `<section>
+${html(h(Heading, null, "Existing access"))}
+{{if .Access.Access}}<div class="cy-tablewrap"><table class="cy-table"><thead><tr><th>Network</th><th>DNS name</th><th>Service</th><th>Approved</th><th></th></tr></thead><tbody>
+{{range .Access.Access}}<tr><td class="cy-table__code">{{.Network}}</td><td><code>{{.Name}}</code></td><td class="cy-table__code">{{.Service}}</td>
+{{if .Approved.IsZero}}<td>set on the host</td><td></td>
+{{else}}<td>by {{.By}} for {{.Box}}, ${utc(".Approved")}</td><td><form method="post" action="{{$.Action}}"><input type="hidden" name="network" value="{{.Network}}"><input type="hidden" name="service" value="{{.Service}}"><input type="hidden" name="name" value="{{.Name}}">${button("Revoke", "revoke", "danger")}</form></td>{{end}}</tr>
+{{end}}</tbody></table></div>
+<p>Revoking removes the route. Connections that are open stay open.</p>{{else}}<p>None.</p>{{end}}
+</section>`;
+const requests = `<main class="doc">
+<p class="cy-mark host">{{.Host}}</p>
+${html(h(PageHead, { title: "Access requests" }))}
+{{with .Error}}${html(h(Notice, { tone: "alert", label: "Failed" }, "{{.}}"))}{{end}}
+${requested}
+${pending}
+${access}
+</main>`;
+
 for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   const { token, unavailable } = wording[theme.id] ?? plain;
   const tokens = theme.tokens.map((file) => read(file)).join("\n");
@@ -116,8 +164,9 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
       css,
       body: frame(theme, unavailable, h("div"), log),
     }),
+    requests: page({ title: "Access requests", css, body: requests }),
     splash: page({
-      title: "cyacrt",
+      title: "cradle",
       css: [tokens, ...faces(theme).filter((f) => f.includes(`font-family: ${mono};`) && f.includes("font-weight: 400;")), local("splash.css")],
       body: html(h("p", null, `[ ${theme.claim ?? theme.wordmark} ]`)),
     }),

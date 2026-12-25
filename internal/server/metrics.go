@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 const (
@@ -46,7 +46,7 @@ func (w *watch) unresponsive(now time.Time) bool {
 // answers for listing. A box whose agent stays silent is logged, and
 // listed, as unresponsive: a watchdog that only tells, for now.
 func (s *Server) PollMetrics() {
-	c, _, err := conf.Load(s.Conf)
+	c, _, err := s.State.Load()
 	if err != nil {
 		slog.Error("metrics", "err", err)
 		return

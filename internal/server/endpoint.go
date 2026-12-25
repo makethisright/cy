@@ -9,14 +9,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 type endpoint struct {
 	api.EndpointStatus
+	port int // of its URLs (see proxy.AddPort)
 }
+
+func (e endpoint) url(host string) string { return "https://" + proxy.AddPort(host, e.port) }
 
 func (e endpoint) hostFor(box, port string) (string, bool) {
 	if !e.Active || e.Domain == "" {
@@ -27,7 +30,7 @@ func (e endpoint) hostFor(box, port string) (string, bool) {
 
 func (s *Server) localEndpoint() endpoint {
 	d := strings.TrimSuffix(strings.ToLower(s.Domain), ".")
-	return endpoint{api.EndpointStatus{Name: proxy.LocalEdge, Domain: d, Active: d != ""}}
+	return endpoint{api.EndpointStatus{Name: proxy.LocalEdge, Domain: d, Active: d != ""}, s.HTTPSPort}
 }
 
 func (s *Server) activeEndpoints() []endpoint {
@@ -87,7 +90,7 @@ func (s *Server) attachEndpoint(r *http.Request) (any, error) {
 	if s.remotes == nil {
 		s.remotes = map[string]endpoint{}
 	}
-	s.remotes[name] = endpoint{api.EndpointStatus{
+	s.remotes[name] = endpoint{EndpointStatus: api.EndpointStatus{
 		Name: name, Domain: domain, Active: true, Sessions: req.Sessions, RTT: req.RTT,
 	}}
 	s.endpointMu.Unlock()

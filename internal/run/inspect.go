@@ -5,8 +5,8 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 // What the daemon needs to see of a box that a unit runs: whether it

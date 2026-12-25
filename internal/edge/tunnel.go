@@ -20,8 +20,8 @@ import (
 
 	"github.com/hashicorp/yamux"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 const staleAfter = 15 * time.Second

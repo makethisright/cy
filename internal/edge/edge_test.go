@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 func tlsHandshake(t *testing.T, srvCfg, cliCfg *tls.Config) (*tls.Conn, error, error) {

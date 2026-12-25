@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func TestEndpointRegistryAndAPI(t *testing.T) {
@@ -87,18 +87,15 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	var localTok, edgeTok api.Token
 	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a"}, &localTok)
 	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Edges: []string{"perimeter"}}, &edgeTok)
-	if localTok.Login != "https://x.test/__cyac/login?to=web.a.x.test&token="+localTok.Secret || !slices.Equal(localTok.Hosts, []string{"https://web.a.x.test"}) {
+	if localTok.Login != "https://x.test/__cradle/login?to=web.a.x.test&token="+localTok.Secret || !slices.Equal(localTok.Hosts, []string{"https://web.a.x.test"}) {
 		t.Errorf("local token: %+v", localTok)
 	}
-	if edgeTok.Login != "https://perimeter.test/__cyac/login?token="+edgeTok.Secret ||
+	if edgeTok.Login != "https://perimeter.test/__cradle/login?token="+edgeTok.Secret ||
 		!slices.Equal(edgeTok.Hosts, []string{"https://api.a.perimeter.test", "https://web.a.perimeter.test"}) {
 		t.Errorf("edge token: %+v", edgeTok)
 	}
 
-	routes, err := proxy.LoadRoutes(s.Routes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	routes := exposed(t, s)
 	info := boxInfoForEndpoints("a", s.Domain, s.activeEndpoints(), routes["a"])
 	if info.Ports["web"].Host != "web.a.perimeter.test" || !reflect.DeepEqual(info.Ports["web"].Hosts, []string{"web.a.perimeter.test", "web.a.x.test"}) {
 		t.Errorf("boxInfo web: %+v", info.Ports["web"])
@@ -112,12 +109,12 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	}
 
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=web&edge=perimeter", nil, nil)
-	routes, _ = proxy.LoadRoutes(s.Routes)
+	routes = exposed(t, s)
 	if !routes["a"].OnEdge("web", "local") || routes["a"].OnEdge("web", "perimeter") {
 		t.Errorf("web edges after unexpose --edge perimeter: %+v", routes["a"].Edges)
 	}
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=api&edge=perimeter", nil, nil)
-	routes, _ = proxy.LoadRoutes(s.Routes)
+	routes = exposed(t, s)
 	if _, ok := routes["a"].Ports["api"]; ok {
 		t.Errorf("perimeter-only api still present: %+v", routes["a"])
 	}
@@ -158,7 +155,7 @@ func TestEdgeValidationLoginAndPortNames(t *testing.T) {
 
 	var tok api.Token
 	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Edges: []string{"local", "west"}}, &tok)
-	wantLogin := "https://west.test/__cyac/login?to=api.a.west.test&token=" + tok.Secret
+	wantLogin := "https://west.test/__cradle/login?to=api.a.west.test&token=" + tok.Secret
 	if tok.Login != wantLogin || !slices.Equal(tok.Hosts, []string{"https://api.a.west.test"}) {
 		t.Errorf("multi-edge token = %+v, want login %q", tok, wantLogin)
 	}
@@ -184,12 +181,33 @@ func TestBoxInfoPreferredHost(t *testing.T) {
 			[]string{"web.a.perimeter.internal", "web.a.cryo.internal"}},
 	} {
 		eps := []endpoint{
-			{api.EndpointStatus{Name: proxy.LocalEdge, Domain: tc.localDomain, Active: true}},
-			{api.EndpointStatus{Name: "perimeter", Domain: tc.edgeDomain, Active: true}},
+			{EndpointStatus: api.EndpointStatus{Name: proxy.LocalEdge, Domain: tc.localDomain, Active: true}},
+			{EndpointStatus: api.EndpointStatus{Name: "perimeter", Domain: tc.edgeDomain, Active: true}},
 		}
 		got := boxInfoForEndpoints("a", tc.localDomain, eps, route).Ports["web"]
 		if got.Host != tc.wantHost || !reflect.DeepEqual(got.Hosts, tc.wantHosts) {
 			t.Errorf("%s: got %+v", tc.name, got)
 		}
+	}
+}
+
+// The local proxy's port is in its links, and not in those of an edge.
+func TestHTTPSPort(t *testing.T) {
+	s := testServer(t)
+	s.HTTPSPort = 8443
+	h := s.Handler()
+	mustCall(t, h, "PUT", "/v1/endpoints/west", api.EdgeAttach{Domain: "west.test"}, nil)
+	var e api.Exposed
+	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}, Edges: []string{"local", "west"}}, &e)
+	if got := e.Hosts["web.a.x.test"].URL; got != "https://web.a.x.test:8443" {
+		t.Errorf("local URL %q", got)
+	}
+	if got := e.Hosts["web.a.west.test"].URL; got != "https://web.a.west.test" {
+		t.Errorf("edge URL %q", got)
+	}
+	var tok api.Token
+	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a"}, &tok)
+	if want := "https://x.test:8443/__cradle/login?to=web.a.x.test&token=" + tok.Secret; tok.Login != want || !slices.Equal(tok.Hosts, []string{"https://web.a.x.test:8443"}) {
+		t.Errorf("token %+v, want login %s", tok, want)
 	}
 }

@@ -27,11 +27,15 @@ const DefaultEdge = "local"
 // Scope is what a token opens: every exposed port of the tenant's boxes,
 // or of one box (Box), or one named port of it (Box and Port).
 // Edges restricts which endpoints accept the token; empty means ["local"].
+//
+// With Approve, it opens nothing, and approves the access requests of the
+// tenant's boxes instead (see docs/specs/access-requests.md).
 type Scope struct {
-	Tenant string   `json:"tenant"`
-	Box    string   `json:"box,omitempty"`
-	Port   string   `json:"port,omitempty"`
-	Edges  []string `json:"edges,omitempty"`
+	Tenant  string   `json:"tenant"`
+	Box     string   `json:"box,omitempty"`
+	Port    string   `json:"port,omitempty"`
+	Edges   []string `json:"edges,omitempty"`
+	Approve bool     `json:"approve,omitempty"`
 }
 
 // ForEdge reports whether s is valid on edge.
@@ -65,12 +69,14 @@ func NormalizeEdges(edges []string) []string {
 // Covers reports whether s opens named port port of box, in tenant. Box is
 // the box's full name (see conf.FullName).
 func (s Scope) Covers(tenant, box, port string) bool {
-	return s.Tenant == tenant && (s.Box == "" || s.Box == box && (s.Port == "" || s.Port == port))
+	return !s.Approve && s.Tenant == tenant && (s.Box == "" || s.Box == box && (s.Port == "" || s.Port == port))
 }
 
 // String names s like its hosts: the tenant, the box, or <port>.<box>.
 func (s Scope) String() string {
 	switch {
+	case s.Approve:
+		return "approver of tenant " + s.Tenant
 	case s.Box == "":
 		return "tenant " + s.Tenant
 	case s.Port == "":
@@ -113,7 +119,8 @@ const schema = `CREATE TABLE IF NOT EXISTS tokens (
 	format  TEXT NOT NULL,     -- how secret is stored: 'plain'
 	note    TEXT NOT NULL DEFAULT '',
 	created INTEGER NOT NULL,  -- unix seconds
-	expires INTEGER            -- unix seconds; NULL: never
+	expires INTEGER,           -- unix seconds; NULL: never
+	approve INTEGER NOT NULL DEFAULT 0
 )`
 
 // Open opens the store at path, making it (root's, 0600) if need be.
@@ -131,23 +138,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := migrateEdges(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
 	return &Store{db}, nil
-}
-
-func migrateEdges(db *sql.DB) error {
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'edges'`).Scan(&n); err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil
-	}
-	_, err := db.Exec(`ALTER TABLE tokens ADD COLUMN edges TEXT NOT NULL DEFAULT ''`)
-	return err
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -160,7 +151,7 @@ func (s *Store) Create(scope Scope, note string, expires time.Time) (Token, erro
 // Add stores t, whose secret someone else made, and returns it with its
 // ID. Created is now if zero.
 func (s *Store) Add(t Token) (Token, error) {
-	if t.Tenant == "" || t.Box == "" && t.Port != "" || t.Secret == "" {
+	if t.Tenant == "" || t.Box == "" && t.Port != "" || t.Secret == "" || t.Approve && (t.Box != "" || len(t.Edges) > 0) {
 		return t, fmt.Errorf("bad token for %+v", t.Scope)
 	}
 	t.Edges = NormalizeEdges(t.Edges)
@@ -169,8 +160,8 @@ func (s *Store) Add(t Token) (Token, error) {
 	}
 	t.Created = t.Created.Truncate(time.Second)
 	t.Expires = t.Expires.Truncate(time.Second)
-	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, edges, secret, format, note, created, expires) VALUES (?, ?, ?, ?, ?, 'plain', ?, ?, ?)`,
-		t.Tenant, t.Box, t.Port, strings.Join(t.Edges, ","), t.Secret, t.Note, t.Created.Unix(), unix(t.Expires))
+	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, edges, secret, format, note, created, expires, approve) VALUES (?, ?, ?, ?, ?, 'plain', ?, ?, ?, ?)`,
+		t.Tenant, t.Box, t.Port, strings.Join(t.Edges, ","), t.Secret, t.Note, t.Created.Unix(), unix(t.Expires), t.Approve)
 	if err != nil {
 		return t, err
 	}
@@ -180,7 +171,7 @@ func (s *Store) Add(t Token) (Token, error) {
 
 // List returns every token, expired ones too, oldest first.
 func (s *Store) List() ([]Token, error) {
-	rows, err := s.db.Query(`SELECT id, tenant, box, port, edges, secret, note, created, expires FROM tokens ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, tenant, box, port, edges, secret, note, created, expires, approve FROM tokens ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +182,7 @@ func (s *Store) List() ([]Token, error) {
 		var edges string
 		var created int64
 		var expires sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &edges, &t.Secret, &t.Note, &created, &expires); err != nil {
+		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &edges, &t.Secret, &t.Note, &created, &expires, &t.Approve); err != nil {
 			return nil, err
 		}
 		if edges != "" {
@@ -232,6 +223,12 @@ func (s *Store) DropPorts(box string, keep []string) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// DropBox deletes the tokens for box and for its ports.
+func (s *Store) DropBox(box string) error {
+	_, err := s.db.Exec(`DELETE FROM tokens WHERE box = ?`, box)
+	return err
 }
 
 // Delete removes token id.

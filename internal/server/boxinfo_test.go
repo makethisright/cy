@@ -8,17 +8,17 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func TestBoxInfo(t *testing.T) {
 	boxInfo := func(name, domain string, r proxy.Route) api.BoxInfo {
-		return boxInfoForEndpoints(name, domain, []endpoint{{api.EndpointStatus{Name: proxy.LocalEdge, Domain: strings.ToLower(domain), Active: true}}}, r)
+		return boxInfoForEndpoints(name, domain, []endpoint{{EndpointStatus: api.EndpointStatus{Name: proxy.LocalEdge, Domain: strings.ToLower(domain), Active: true}}}, r)
 	}
 	got := boxInfo("dev", "example.com", proxy.Route{Ports: map[string]int{"pi": 8787}})
 	want := api.BoxInfo{

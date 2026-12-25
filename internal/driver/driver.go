@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
 )
 
 // Machine is everything a driver needs to know about one box.
@@ -55,6 +55,9 @@ type Runtime interface {
 	// inside the box: how the proxy reaches it without being on its
 	// network.
 	Dial(m *Machine, addr netip.AddrPort) (net.Conn, error)
+	// Listen takes the connections that the box makes to vsock port port of
+	// the host. Its address is the path of a socket in m.RunDir.
+	Listen(m *Machine, port uint32) (net.Listener, error)
 	// Metrics asks the box what it measures in itself: load, memory and
 	// disks. The box's answer is untrusted.
 	Metrics(m *Machine) (api.Metrics, error)

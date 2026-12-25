@@ -1,6 +1,6 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
-// `cyac expose` (see Hosts), and it carries a token that covers that
+// `cradle expose` (see Hosts), and it carries a token that covers that
 // host: one for that named port, its box, or its tenant (see package
 // token). A host exposed as public takes no token at all, and everything
 // but the proxy's own credentials is the box's. The root domain itself
@@ -28,7 +28,6 @@ import (
 	"crypto/tls"
 	_ "embed"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,8 +37,6 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,18 +44,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 const (
 	// cookieName's __Host- prefix makes browsers refuse it with a Domain,
 	// so no other host can set or shadow it.
-	cookieName = "__Host-cyac_token"
+	cookieName = "__Host-cradle_token"
 	// ownPrefix is the proxy's on every host: nothing under it reaches a
 	// box, public or not.
-	ownPrefix = "/__cyac/"
+	ownPrefix = "/__cradle/"
 	loginPath = ownPrefix + "login"
 )
 
@@ -108,14 +104,20 @@ type Target struct {
 	Public bool // takes no token
 }
 
-// Table is the daemon's list of exposed hosts, from the routes, the conf
-// and the leases. The proxy only ever sees the hosts and the hashes of
-// the tokens, and reaches a box by asking the daemon for a host (see
-// ServeBroker), so it can't reach anything that isn't exposed.
+// Source is the daemon's state (see state.Store).
+type Source interface {
+	// Load returns the objects that can be used, with their addresses.
+	Load() (*conf.Config, []conf.Problem, error)
+	// Exposed returns the exposed ports of each box.
+	Exposed() (map[string]Route, error)
+}
+
+// Table is the daemon's list of exposed hosts. The proxy only ever sees
+// the hosts and the hashes of the tokens, and reaches a box by asking the
+// daemon for a host (see ServeBroker), so it can't reach anything that
+// isn't exposed.
 type Table struct {
-	Conf   string       // conf dir: where boxes come from
-	Leases string       // lease dir: where their addresses come from (see package lease)
-	Routes string       // route dir (see SaveRoute)
+	Source Source
 	Tokens *token.Store // what opens the hosts
 	// Domain is the root domain; port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
@@ -145,27 +147,24 @@ func (t *Table) hostFor(box, port string) (string, bool) {
 	return Host(port, box, t.Domain), true
 }
 
-// Reload rebuilds the table from the routes and the conf. A route whose
-// box is gone from the conf is kept on disk but not served.
+// Reload rebuilds the table. The ports of a box that can't be used are not
+// served.
 func (t *Table) Reload() error {
 	t.reloadMu.Lock()
 	defer t.reloadMu.Unlock()
-	c, _, err := conf.Load(t.Conf)
+	c, _, err := t.Source.Load()
 	if err != nil {
 		return err
 	}
-	if err := lease.Read(t.Leases, c); err != nil {
-		return err
-	}
-	saved, err := LoadRoutes(t.Routes)
+	exposed, err := t.Source.Exposed()
 	if err != nil {
 		return err
 	}
 	edge := t.edge()
 	hosts := map[string]Target{}
-	for name, r := range saved {
+	for name, r := range exposed {
 		b := c.Boxes[name]
-		if b == nil || !b.Address.IsValid() { // gone, or never started
+		if b == nil || !b.Address.IsValid() {
 			continue
 		}
 		for pname, port := range r.Ports {
@@ -269,6 +268,9 @@ type Backend interface {
 type Server struct {
 	Domain  string  // the root domain
 	Backend Backend // supplies routes, grants, and box connections
+	Access  Access  // approves requests; nil: not here
+	// HTTPSPort is where browsers reach it, if not on 443 (see AddPort).
+	HTTPSPort int
 
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
@@ -333,54 +335,20 @@ func targetsChanged(old, cur map[string]HostRecord) bool {
 	return false
 }
 
-// LoadRoutes reads the routes in dir, one <box>.json each.
-func LoadRoutes(dir string) (map[string]Route, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil {
-		return nil, err
-	}
-	routes := map[string]Route{}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			return nil, err
-		}
-		var r Route
-		if err := json.Unmarshal(data, &r); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		routes[strings.TrimSuffix(filepath.Base(f), ".json")] = r
-	}
-	return routes, nil
-}
-
-// SaveRoute stores box name's route in dir, or removes it if r is nil.
-func SaveRoute(dir, name string, r *Route) error {
-	if !conf.ValidFullName(name) {
-		return fmt.Errorf("invalid box name %q", name)
-	}
-	path := filepath.Join(dir, name+".json")
-	if r == nil {
-		return os.Remove(path)
-	}
-	data, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
-}
-
 func hostname(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	return strings.ToLower(host)
+}
+
+// AddPort is host as links have it: with the proxy's HTTPS port, unless that
+// is 443, or 0 for the default.
+func AddPort(host string, port int) string {
+	if port == 0 || port == 443 {
+		return host
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func (s *Server) isRoot(host string) bool {
@@ -508,7 +476,7 @@ func (s *Server) reverseProxy() *httputil.ReverseProxy {
 				pr.Out.Host = pr.In.Host // apps see the public hostname
 				pr.SetXForwarded()
 				for k := range pr.Out.Header {
-					if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cyac-") {
+					if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cradle-") {
 						pr.Out.Header.Del(k)
 					}
 				}
@@ -563,12 +531,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
 	if s.isRoot(r.Host) {
-		switch r.URL.Path {
-		case "/":
+		switch {
+		case r.URL.Path == "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(splash)
-		case loginPath:
+		case r.URL.Path == loginPath:
 			s.rootLogin(w, r)
+		case isRequestsPath(r.URL.Path):
+			s.serveRequests(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -601,7 +571,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// other hosts, which this box mustn't see.
 	ours := src == fromBasic || src == fromBearer || hasAuthToken(r, func(t string) bool { return s.hasGrant(nil, t) })
 	if !authed {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="cradle"`)
 		if wantsPage(r) {
 			s.toRoot(w, r, hostname(r.Host), r.URL.RequestURI())
 			return
@@ -630,10 +600,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, o
 }
 
 // rootLogin is the root domain's login: it takes a token from a link
-// (GET ?token=, as `cyac token` prints) or the token page's form (POST),
+// (GET ?token=, as `cradle token` prints) or the token page's form (POST),
 // keeps it in the root's cookie, and sends the browser on to host to
-// (with a ticket, see hop) if any token it has covers to. Without one, it
-// shows the token page.
+// (with a ticket, see hop) if any token it has covers to. Without to, it
+// goes on to next on the root itself. Without a token, it shows the token
+// page.
 func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 	q, ok := loginForm(w, r)
 	if !ok {
@@ -648,14 +619,14 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e.Public { // takes no token: no ticket for the box to see
-			http.Redirect(w, r, "https://"+to+next, http.StatusSeeOther)
+			http.Redirect(w, r, "https://"+AddPort(to, s.HTTPSPort)+next, http.StatusSeeOther)
 			return
 		}
 		h = &e
 	}
 	have := rootTokens(r)
 	if tok != "" {
-		if !s.hasGrant(h, tok) {
+		if !s.hasGrant(h, tok) || to == "" && isRequestsPath(next) && !s.approves(tok) {
 			askToken(w, r, to, next, true)
 			return
 		}
@@ -668,7 +639,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 			askToken(w, r, "", next, false)
 			return
 		}
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	for _, t := range have {
@@ -714,7 +685,7 @@ func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok, next strin
 	maps.DeleteFunc(s.tickets, func(_ string, t ticket) bool { return now.After(t.exp) })
 	s.tickets[id] = ticket{host: to, tok: tok, exp: now.Add(time.Minute)}
 	s.ticketMu.Unlock()
-	u := url.URL{Scheme: "https", Host: to, Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
+	u := url.URL{Scheme: "https", Host: AddPort(to, s.HTTPSPort), Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
 
@@ -775,8 +746,8 @@ func loginForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	return nil, false
 }
 
-// LoginURL is a link that logs a browser in with tok on the root domain,
-// and goes on to host to, unless that's empty.
+// LoginURL is a link that logs a browser in with tok on the root domain
+// (with its port, see AddPort), and goes on to host to, unless that's empty.
 func LoginURL(domain, tok, to string) string {
 	q := url.Values{"token": {tok}}
 	if to != "" {
@@ -794,7 +765,7 @@ func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, to, next string)
 	if next != "" {
 		q.Set("next", next)
 	}
-	u := url.URL{Scheme: "https", Host: strings.ToLower(s.Domain), Path: loginPath, RawQuery: q.Encode()}
+	u := url.URL{Scheme: "https", Host: AddPort(strings.ToLower(s.Domain), s.HTTPSPort), Path: loginPath, RawQuery: q.Encode()}
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
 
@@ -811,19 +782,19 @@ const (
 	fromCookie = iota
 	fromBasic  // Authorization: Basic
 	fromBearer // Authorization: Bearer
-	fromHeader // X-Cyac-Authorization or X-Exedev-Authorization
+	fromHeader // X-Cradle-Authorization or X-Exedev-Authorization
 )
 
 // The headers that carry only our token, so Authorization can stay the
 // app's: ours, and exe.dev's, so clients written for it work unchanged.
 const (
-	cyacHeader = "X-Cyac-Authorization"
-	exeHeader  = "X-Exedev-Authorization"
+	cradleHeader = "X-Cradle-Authorization"
+	exeHeader    = "X-Exedev-Authorization"
 )
 
 // authFrom checks whether r carries a valid token for h, and reports its source.
 func (s *Server) authFrom(r *http.Request, h *HostRecord) (bool, int) {
-	for _, k := range []string{cyacHeader, exeHeader} {
+	for _, k := range []string{cradleHeader, exeHeader} {
 		if v := r.Header.Get(k); v != "" {
 			if b, ok := bearer(v); ok {
 				v = b

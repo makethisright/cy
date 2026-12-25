@@ -1,7 +1,7 @@
 // Package cloudhypervisor is the VM runtime: it boots a box's disk as
 // /dev/vda under Cloud Hypervisor. The VM starts in an initramfs holding
-// cyac-init, which mounts the disk, starts an exec agent on vsock, and runs
-// the box's init (usually systemd) or command (see cmd/cyac-init). The
+// cradle-init, which mounts the disk, starts an exec agent on vsock, and runs
+// the box's init (usually systemd) or command (see cmd/cradle-init). The
 // guest kernel brings eth0 up from the ip= boot argument; the disk's
 // networkd config carries the same address.
 //
@@ -29,9 +29,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/makethisright/cy/internal/agent"
-	cyacapi "github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/agent"
+	cradleapi "github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 var (
@@ -42,7 +42,7 @@ var (
 // Runtime implements driver.Runtime.
 type Runtime struct {
 	Kernel string // guest kernel: a PVH vmlinux on x86_64
-	Init   string // static cyac-init binary
+	Init   string // static cradle-init binary
 }
 
 var _ driver.Runtime = Runtime{}
@@ -167,7 +167,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 }
 
 func (Runtime) Stop(m *driver.Machine) error {
-	// The agent asks PID 1 to power off (systemd or cyac-init alike). The
+	// The agent asks PID 1 to power off (systemd or cradle-init alike). The
 	// ACPI power button covers a guest whose agent is gone, if systemd-logind
 	// runs there. Either way the VMM exits once the guest powers off.
 	agent.PowerOff(vsock(m))
@@ -189,8 +189,24 @@ func (Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
 	return agent.DialTCP(vsock(m), addr)
 }
 
+// Listen makes the socket that Cloud Hypervisor connects the VM's connections
+// to port to. An earlier daemon can have left one.
+func (Runtime) Listen(m *driver.Machine, port uint32) (net.Listener, error) {
+	path := fmt.Sprintf("%s_%d", vsock(m), port)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	// Closing it must not remove the socket of the box's next run.
+	ln.SetUnlinkOnClose(false)
+	return ln, nil
+}
+
 // Metrics come from the agent in the VM (see agent.ReadMetrics).
-func (Runtime) Metrics(m *driver.Machine) (cyacapi.Metrics, error) {
+func (Runtime) Metrics(m *driver.Machine) (cradleapi.Metrics, error) {
 	return agent.ReadMetrics(vsock(m))
 }
 
@@ -236,7 +252,7 @@ func (Runtime) ResizeBalloon(m *driver.Machine, size uint64) error {
 	}{DesiredBalloon: size}, nil)
 }
 
-// Command runs args through the guest's agent via "cyac agent-exec".
+// Command runs args through the guest's agent via "cradle agent-exec".
 func (Runtime) Command(m *driver.Machine, args []string) (*exec.Cmd, error) {
 	self, err := os.Executable()
 	if err != nil {

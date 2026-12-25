@@ -2,17 +2,17 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/archive"
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/credential"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/archive"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/credential"
 )
 
 // fakeHost puts a zfs on PATH whose only datasets are root disks, which
@@ -63,10 +63,7 @@ func TestExportImport(t *testing.T) {
 	s := testServer(t)
 	s.Run.Dataset = "tank"
 	h := s.Handler()
-	var reloads int
-	old := systemctl
-	systemctl = func(args ...string) error { reloads++; return nil }
-	t.Cleanup(func() { systemctl = old })
+	systemd := fakeSystemctl(t)
 
 	imgPath := writeImageRecord(t, s, "a", box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
 	log := fakeHost(t, imgPath)
@@ -103,21 +100,20 @@ func TestExportImport(t *testing.T) {
 	if data, _, _ := s.Credentials.For("default", "c", "ssh"); string(data) != "secret" {
 		t.Errorf("credential %q", data)
 	}
-	var e struct{ Ports map[string]int }
-	if data, err := os.ReadFile(filepath.Join(s.Routes, "c.json")); err != nil || json.Unmarshal(data, &e) != nil || e.Ports["web"] != 80 {
-		t.Errorf("route %s, %v", data, err)
+	if rt := exposed(t, s)["c"]; rt.Ports["web"] != 80 || !rt.Public["web"] {
+		t.Errorf("exposed %+v", rt)
 	}
-	if reloads != 1 {
-		t.Errorf("%d daemon-reloads", reloads)
+	if !slices.Equal(systemd.calls, []string{"daemon-reload"}) {
+		t.Errorf("systemctl %q", systemd.calls)
 	}
 	calls, _ := os.ReadFile(log)
 	for _, want := range []string{
-		"snapshot -r tank/boxes/a@cyac-export-",
-		"send tank/boxes/a/root@cyac-export-",
+		"snapshot -r tank/boxes/a@cradle-export-",
+		"send tank/boxes/a/root@cradle-export-",
 		"receive -u -o mountpoint=" + filepath.Join(s.Run.State, "disks", "c") + " tank/boxes/c\n",
 		"receive -u -o volmode=dev tank/boxes/c/root\n",
-		"destroy -r tank/boxes/c@cyac-export-",
-		"destroy -r tank/boxes/a@cyac-export-",
+		"destroy -r tank/boxes/c@cradle-export-",
+		"destroy -r tank/boxes/a@cradle-export-",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("zfs not called with %q:\n%s", want, calls)
@@ -136,7 +132,7 @@ func TestExportImport(t *testing.T) {
 
 	var noDataset bytes.Buffer
 	a, _ := archive.NewWriter(&noDataset, archive.Manifest{Name: "a", Snapshot: "s"})
-	a.File("box.cybox", []byte("[Box]\nImage=i\nNetwork=dev\n"))
+	a.File("box.ini", []byte("[Box]\nImage=i\nNetwork=dev\n"))
 	a.Close()
 	for query, file := range map[string][]byte{
 		"name=b":          withCreds,                    // a box already has it
@@ -149,7 +145,16 @@ func TestExportImport(t *testing.T) {
 			t.Errorf("imported with %q", query)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(s.Conf, "default", "e.cybox")); err == nil {
-		t.Error("a failed import left its file")
+	if _, err := s.box("e"); err == nil {
+		t.Error("a failed import left its box")
+	}
+
+	// The box is saved, so its disks must stay.
+	systemd.fail = "daemon-reload"
+	if code, body := importAs(withCreds, "name=f"); code != 500 || !strings.Contains(body, "saved, but not applied") {
+		t.Errorf("import that wasn't applied: %d %s", code, body)
+	}
+	if _, err := s.box("f"); err != nil || s.Run.Image("f") == nil {
+		t.Errorf("import that wasn't applied: %v", err)
 	}
 }

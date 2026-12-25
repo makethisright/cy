@@ -20,12 +20,12 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/credential"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/credential"
 )
 
-// loginUserLabels name the user `cyac exec` logs in as, in order of
+// loginUserLabels name the user `cradle exec` logs in as, in order of
 // precedence. exe.dev's label makes exeuntu land as exedev, as it does there.
 var (
 	loginUserLabels = []string{"cyac.nullvoid.space/login-user", "exe.dev/login-user"}
@@ -185,7 +185,7 @@ func unpack(img v1.Image, tmp, vol string) (Defaults, int64, error) {
 		return d, 0, err
 	}
 	log.Printf("writing a %s ext4 disk to %s", mib(size), vol)
-	return d, size, formatExt4(vol, size, "-q", "-F", "-L", "cyac-root", "-d", scratch)
+	return d, size, formatExt4(vol, size, "-q", "-F", "-L", "cradle-root", "-d", scratch)
 }
 
 // pull fetches ref from its registry, or, if ref is an absolute path,
@@ -223,7 +223,7 @@ func prepare(scratch string, d *Defaults) error {
 }
 
 // pickMode settles what runs b.Init: an init (named init or systemd)
-// becomes PID 1, any other command runs under cyac-init, and an image
+// becomes PID 1, any other command runs under cradle-init, and an image
 // with neither a command nor /sbin/init gets pause mode.
 func pickMode(root *os.Root, b *Defaults) error {
 	if len(b.Init) == 0 {
@@ -244,7 +244,7 @@ func pickMode(root *os.Root, b *Defaults) error {
 
 // ModeFor is the mode a command gets when nothing asks for one: an init
 // (named init or systemd) becomes PID 1, anything else runs under
-// cyac-init like a container.
+// cradle-init like a container.
 func ModeFor(init []string) string {
 	if base := filepath.Base(init[0]); base == "init" || base == "systemd" {
 		return ""

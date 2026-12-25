@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // Export is a box's dataset, snapshotted for sending.
@@ -27,7 +27,7 @@ func (r *Runner) ExportBox(name string) (*Export, error) {
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
 	}
-	snap := "cyac-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	snap := "cradle-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	disks, err := st.Snapshot(name, snap)
 	if err != nil {
 		return nil, err

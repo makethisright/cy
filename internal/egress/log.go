@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/dns"
+	"github.com/makethisright/cradle/internal/dns"
 )
 
 // Limits that keep at least a day of a box's records, whatever it does.

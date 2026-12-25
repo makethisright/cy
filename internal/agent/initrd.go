@@ -7,9 +7,9 @@ import (
 	"os"
 )
 
-// WriteInitrd writes the initramfs a VM boots with: the cyac-init binary
-// at init as /init, and cfg as /cyac.json. The kernel unpacks it into a
-// tmpfs and runs /init, which mounts the box's disk (see cmd/cyac-init).
+// WriteInitrd writes the initramfs a VM boots with: the cradle-init binary
+// at init as /init, and cfg as /cradle.json. The kernel unpacks it into a
+// tmpfs and runs /init, which mounts the box's disk (see cmd/cradle-init).
 func WriteInitrd(w io.Writer, init string, cfg Config) error {
 	bin, err := os.ReadFile(init)
 	if err != nil {
@@ -30,7 +30,7 @@ func WriteInitrd(w io.Writer, init string, cfg Config) error {
 		{name: "dev/console", mode: 0o020600, major: 5, minor: 1},
 		{name: "newroot", mode: 0o040755},
 		{name: "init", mode: 0o100755, data: bin},
-		{name: "cyac.json", mode: 0o100644, data: conf},
+		{name: "cradle.json", mode: 0o100644, data: conf},
 		{name: "TRAILER!!!"},
 	}
 	for i, e := range entries {

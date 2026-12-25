@@ -14,7 +14,7 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 
-	"github.com/makethisright/cy/internal/sh"
+	"github.com/makethisright/cradle/internal/sh"
 )
 
 // Images is where images are kept unpacked, once per image ID, for every

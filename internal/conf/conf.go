@@ -1,63 +1,46 @@
-// Package conf reads cyac's declared state: one ini file per object in a
-// tenant's directory under the conf directory, named <name>.<primitive>.
-// The primitives are cynetwork, cyservice and cybox. These files are the only state cyac has; everything else (units, VM configs,
-// kernel objects) is derived from them.
+// Package conf defines the objects that cradle's state declares: networks,
+// services and boxes. An Object is a list of settings, such as
+// Image=ghcr.io/me/web, that package state keeps; everything else (units, VM
+// configs, kernel objects) is derived from them. Build checks the objects
+// and gives them types.
 //
-// Each subdirectory of the conf directory is a tenant, named after it,
-// with files of its own: names are unique within a tenant, and an object
-// only refers to objects of its own tenant. Files at the top of the conf
-// directory belong to no tenant and are not loaded. On the host, an
+// Each object belongs to a tenant: names are unique within a tenant, and an
+// object only refers to objects of its own tenant. On the host, an
 // object goes by its full name, <name>.<tenant>, or just <name> in the
 // default tenant (see FullName).
-//
-// conf is pure: it reads files and checks them, and touches nothing else.
 package conf
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
-	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cradle/internal/agent"
 )
 
-// Dir is where the files live: $CYAC_CONF, or else /var/lib/cyac/conf,
-// under /var so the CLI can write it on hosts where /etc is read-only
-// (NixOS). cyac-generator gets $CYAC_CONF from systemd's
-// ManagerEnvironment= and hands it to the units it writes.
-func Dir() string { return cmp.Or(os.Getenv("CYAC_CONF"), "/var/lib/cyac/conf") }
-
-// The primitives, which are also the file extensions and unit prefixes.
+// The primitives. Their units are cradle-<kind>@<name>.service.
 const (
-	KindNetwork = "cynetwork"
-	KindService = "cyservice"
-	KindBox     = "cybox"
+	KindNetwork = "network"
+	KindService = "service"
+	KindBox     = "box"
 )
 
-// kindGateway is what a direct or WireGuard exit was before services had
-// Exit=. A file of it is a problem, so that it isn't silently ignored.
-const kindGateway = "cygateway"
-
-// What carries a tenant's routes. These have units but no files: cyac
+// What carries a tenant's routes. These have units but aren't declared: cradle
 // derives them from the tenant's networks and services.
 const (
-	KindRouter = "cyrouter" // by tenant: its router
-	KindNetns  = "cyns"     // by service: the netns its units run in
-	KindAttach = "cyattach" // by service: the routes that lead to it while its units run
+	KindRouter = "router" // by tenant: its router
+	KindNetns  = "netns"  // by service: the netns its units run in
+	KindAttach = "attach" // by service: the routes that lead to it while its units run
 )
 
-// Address plan, all inside 10.42.0.0/16:
+// Address plan, all inside 10.44.0.0/16:
 //
-//	10.42.<network Index>.0/24   one per network, Index 0 to 253
-//	10.42.254.<2*Index>/31       a direct service's uplink to the host
-//	10.42.255.<2*Index>/31       any other service's link to its router
+//	10.44.<network Index>.0/24   one per network, Index 0 to 253
+//	10.44.254.<2*Index>/31       a direct service's uplink to the host
+//	10.44.255.<2*Index>/31       any other service's link to its router
 //
 // and in each network, .1 is the tenant's router, .2 is unused (the host
 // is on no network), and .3 to .254 are its boxes. Nobody picks these
@@ -74,7 +57,7 @@ const (
 // DefaultTenant is the tenant whose objects go by their bare names.
 const DefaultTenant = "default"
 
-// Network is a Linux bridge: one broadcast domain on 10.42.<Index>.0/24.
+// Network is a Linux bridge: one broadcast domain on 10.44.<Index>.0/24.
 // What its members reach beyond each other is exactly what it routes.
 type Network struct {
 	Name   string  // full name (see FullName)
@@ -85,7 +68,7 @@ type Network struct {
 
 // Prefix is the network's subnet.
 func (n *Network) Prefix() netip.Prefix {
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 42, byte(n.Index), 0}), 24)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 44, byte(n.Index), 0}), 24)
 }
 
 // Sealed reports whether the network's members only reach each other.
@@ -96,7 +79,7 @@ func (n *Network) Router() netip.Addr { return n.Addr(1) }
 
 // Addr is the address in the network that ends in last.
 func (n *Network) Addr(last byte) netip.Addr {
-	return netip.AddrFrom4([4]byte{10, 42, byte(n.Index), last})
+	return netip.AddrFrom4([4]byte{10, 44, byte(n.Index), last})
 }
 
 // Workload is what a box runs: an OCI image, a disk seeded from it, and
@@ -144,7 +127,7 @@ func (s *Service) UplinkNet() (host, router netip.Prefix) { return link(254, s.I
 func (s *Service) Link() (router, svc netip.Prefix) { return link(255, s.Index) }
 
 func link(third byte, index int) (netip.Prefix, netip.Prefix) {
-	a := netip.AddrFrom4([4]byte{10, 42, third, byte(2 * index)})
+	a := netip.AddrFrom4([4]byte{10, 44, third, byte(2 * index)})
 	return netip.PrefixFrom(a, 31), netip.PrefixFrom(a.Next(), 31)
 }
 
@@ -171,11 +154,11 @@ type Box struct {
 	DataMB    int // the data disk's size, shared by every volume (DataSize=; default DiskSize=)
 	Network   string
 	Address   netip.Addr // in its network, leased (see FirstMember)
-	Autostart bool       // started with cyac.target
+	Autostart bool       // started with cradle.target
 }
 
-// Config is every object in the conf dir that parsed and checked out,
-// each kind by full name. References between objects are full names too.
+// Config is every object that checked out, each kind by full name.
+// References between objects are full names too.
 type Config struct {
 	Networks map[string]*Network
 	Services map[string]*Service
@@ -185,14 +168,14 @@ type Config struct {
 	VIPs map[Route]netip.Addr
 }
 
-// Problem is a file that can't be used, and why. A file is also a problem
-// when something it depends on is. Name is the object's full name.
+// Problem is an object that can't be used, and why. An object is also a
+// problem when something it depends on is. Name is the object's full name.
 type Problem struct {
 	Kind, Name string
 	Err        error
 }
 
-func (p Problem) Error() string { return fmt.Sprintf("%s: %v", file(p.Kind, p.Name), p.Err) }
+func (p Problem) Error() string { return fmt.Sprintf("%s: %v", Label(p.Kind, p.Name), p.Err) }
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
@@ -243,124 +226,36 @@ func TenantOf(full string) string {
 	return tenant
 }
 
-// HasTenant reports whether conf dir dir has tenant, which the default
-// tenant always is.
-func HasTenant(dir, tenant string) bool {
-	if tenant == DefaultTenant {
-		return true
-	}
-	fi, err := os.Stat(filepath.Join(dir, tenant))
-	return ValidName(tenant) && err == nil && fi.IsDir()
-}
-
-// Load reads the object files in each tenant subdirectory of dir.
-// Files that fail to parse or check, or that depend on one that did, come
-// back as problems and are left out of the Config, so one bad file never
-// takes down unrelated objects.
-func Load(dir string) (*Config, []Problem, error) {
+// Build checks objs together. Objects that can't be used, or that depend on
+// one that can't, come back as problems and are left out of the Config, so
+// one bad object never takes down unrelated ones.
+func Build(objs []Object) (*Config, []Problem) {
 	c := &Config{Networks: map[string]*Network{}, Services: map[string]*Service{}, Boxes: map[string]*Box{}}
-	ents, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 	var probs []Problem
-	for _, e := range ents {
-		if !e.IsDir() || !ValidName(e.Name()) {
-			continue
-		}
-		sub := filepath.Join(dir, e.Name())
-		tents, err := os.ReadDir(sub)
-		if err != nil {
-			return nil, nil, err
-		}
-		probs = append(probs, c.loadTenant(sub, e.Name(), tents)...)
-	}
-	return c, append(probs, c.check(probs)...), nil
-}
-
-// loadTenant reads the object files of tenant, which are ents in dir.
-func (c *Config) loadTenant(dir, tenant string, ents []os.DirEntry) []Problem {
-	var probs []Problem
-	for _, e := range ents {
-		name, kind, ok := strings.Cut(e.Name(), ".")
-		if !ok || sections[kind] == "" || e.IsDir() {
-			continue
-		}
-		if !ValidName(name) {
-			probs = append(probs, Problem{kind, FullName(name, tenant), fmt.Errorf("invalid name")})
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err == nil {
-			err = c.parse(bytes.NewReader(data), kind, name, tenant)
-		}
-		if err != nil {
-			probs = append(probs, Problem{kind, FullName(name, tenant), err})
+	for _, o := range objs {
+		if err := c.add(o); err != nil {
+			probs = append(probs, Problem{o.Kind, o.Name, err})
 		}
 	}
-	return probs
+	return c, append(probs, c.check(probs)...)
 }
 
-// Path is where the file for the object with full name full lives in dir.
-func Path(dir, kind, full string) string { return filepath.Join(dir, file(kind, full)) }
-
-func file(kind, full string) string {
-	name, tenant, _ := SplitName(full)
-	return tenant + "/" + name + "." + kind
-}
-
-// sections is the one section each kind keeps its keys in.
-var sections = map[string]string{
-	KindNetwork: "Network",
-	kindGateway: "Gateway",
-	KindService: "Service",
-	KindBox:     "Box",
-}
-
-// CheckNew reports whether data, as the file of kind/full, would load
-// beside the objects in dir, which must not have one by that name yet.
-func CheckNew(dir, kind, full string, data []byte) error {
-	name, tenant, ok := SplitName(full)
+func (c *Config) add(o Object) error {
+	_, tenant, ok := SplitName(o.Name)
 	if !ok {
-		return fmt.Errorf("invalid name %q", full)
+		return errors.New("invalid name")
 	}
-	c, broken, err := Load(dir)
-	if err != nil {
-		return err
-	}
-	if err := c.parse(bytes.NewReader(data), kind, name, tenant); err != nil {
-		return err
-	}
-	for _, p := range c.check(broken) {
-		if p.Kind == kind && p.Name == full {
-			return p.Err
-		}
-	}
-	return nil
-}
-
-func (c *Config) parse(r io.Reader, kind, name, tenant string) error {
-	if kind == kindGateway {
-		return fmt.Errorf("%s is replaced by Route= and %s: see docs/networking-and-services.md", kindGateway, KindService)
-	}
-	sec, err := parseSection(r, sections[kind])
-	if err != nil {
-		return err
-	}
-	full := FullName(name, tenant)
 	ref := func(name string) string { return FullName(name, tenant) }
-	switch kind {
+	f := newFields(o.Settings)
+	switch o.Kind {
 	case KindNetwork:
-		return c.parseNetwork(full, ref, sec)
+		return c.parseNetwork(o.Name, ref, f)
 	case KindService:
-		return c.parseService(full, ref, sec)
+		return c.parseService(o.Name, ref, f)
 	case KindBox:
-		return c.parseBox(full, ref, sec)
+		return c.parseBox(o.Name, ref, f)
 	}
-	return nil
+	return fmt.Errorf("unknown kind %q", o.Kind)
 }
 
 func (c *Config) parseBox(name string, ref func(string) string, f *fields) error {
@@ -384,7 +279,7 @@ func (c *Config) parseBox(name string, ref func(string) string, f *fields) error
 		b.Volumes = append(b.Volumes, v)
 	}
 	if f.err == nil && !ValidName(b.Network) {
-		f.fail(fmt.Errorf("[Box] needs Network=<name>"))
+		f.fail(fmt.Errorf("needs Network=<name>"))
 	}
 	if err := f.done(); err != nil {
 		return err

@@ -1,29 +1,30 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
-	"os"
+	"slices"
 	"strings"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/archive"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/run"
-	"github.com/makethisright/cy/internal/sh"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/archive"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/sh"
+	"github.com/makethisright/cradle/internal/state"
 )
 
 // An export file (see package archive) holds, after its manifest:
 //
-//	box.cybox        the box's file from the conf
+//	box.ini          the box's settings (conf.Object.String)
 //	route.json       its exposed ports, if it has any (proxy.Route)
 //	credentials/<n>  its own credentials, if asked for
 //	box/             its dataset's own files, as zfs send (see run.Export)
@@ -84,12 +85,16 @@ type file struct {
 
 // exportFiles are the files of box name's export, all but its dataset.
 func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
-	data, err := os.ReadFile(conf.Path(s.Conf, conf.KindBox, name))
+	objs, err := s.State.Objects()
 	if err != nil {
 		return nil, err
 	}
-	files := []file{{"box.cybox", data}}
-	routes, err := proxy.LoadRoutes(s.Routes)
+	i := slices.IndexFunc(objs, func(o conf.Object) bool { return o.Kind == conf.KindBox && o.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("no box %q", name)
+	}
+	files := []file{{"box.ini", []byte(objs[i].String())}}
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}
@@ -150,10 +155,12 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 		return "", err
 	}
 	var (
-		cybox []byte
+		decl  *conf.Object
 		route *proxy.Route
 		creds = map[string][]byte{}
 		imp   *run.Import
+
+		notApplied error
 	)
 	err = func() error {
 		for {
@@ -167,10 +174,8 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 			switch cred, isCred := strings.CutPrefix(entry, "credentials/"); {
 			case imp != nil:
 				err = imp.Receive(entry, r)
-			case entry == "box.cybox":
-				if cybox, err = archive.ReadFile(r); err == nil {
-					err = conf.CheckNew(s.Conf, conf.KindBox, name, cybox)
-				}
+			case entry == "box.ini":
+				decl, err = s.readBox(name, r)
 			case entry == "route.json":
 				route = &proxy.Route{}
 				var data []byte
@@ -184,7 +189,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 				if creds[cred], err = archive.ReadFile(r); err == nil && len(creds[cred]) > credential.MaxSize {
 					err = fmt.Errorf("%d bytes, more than %d", len(creds[cred]), credential.MaxSize)
 				}
-			case entry == "box" && cybox != nil:
+			case entry == "box" && decl != nil:
 				// The rest is checked: the disks come last.
 				if imp, err = s.Run.ImportBox(name); err == nil {
 					err = imp.Receive(entry, r)
@@ -202,7 +207,8 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 		if err := imp.Finish(a.Manifest.Snapshot, id); err != nil {
 			return err
 		}
-		return s.adoptFiles(name, cybox, route, creds)
+		notApplied, err = s.adopt(*decl, route, creds)
+		return err
 	}()
 	if err != nil {
 		if imp != nil {
@@ -211,10 +217,22 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 		return "", err
 	}
 	slog.Info("imported box", "box", name, "from", id.From, "new_machine_id", id.NewMachineID, "new_host_keys", id.NewHostKeys)
-	if err := systemctl("daemon-reload"); err != nil {
-		return name, fmt.Errorf("imported %s, but %w; run systemctl daemon-reload before starting it", name, err)
+	return name, notApplied
+}
+
+// readBox reads an export's box.ini as box name, and checks that it can
+// be added.
+func (s *Server) readBox(name string, r io.Reader) (*conf.Object, error) {
+	data, err := archive.ReadFile(r)
+	if err != nil {
+		return nil, err
 	}
-	return name, s.routesChanged()
+	settings, err := conf.Parse(conf.KindBox, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	o := conf.Object{Kind: conf.KindBox, Name: name, Settings: settings}
+	return &o, s.State.Check(s.Run.InUse, func(objs state.Objects) error { return objs.Add(o) })
 }
 
 // checkRoute checks an export's route as expose would have made it: at
@@ -237,19 +255,20 @@ func (s *Server) importable(name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
-	if !conf.HasTenant(s.Conf, conf.TenantOf(name)) {
-		return fmt.Errorf("no tenant %q", conf.TenantOf(name))
-	}
-	path := conf.Path(s.Conf, conf.KindBox, name)
-	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("%s already exists", path)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if err := s.hasTenant(conf.TenantOf(name)); err != nil {
 		return err
 	}
-	if routes, err := proxy.LoadRoutes(s.Routes); err != nil {
+	objs, err := s.State.Objects()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(objs, func(o conf.Object) bool { return o.Kind == conf.KindBox && o.Name == name }) {
+		return fmt.Errorf("box %s already exists", name)
+	}
+	if routes, err := s.State.Exposed(); err != nil {
 		return err
 	} else if _, ok := routes[name]; ok {
-		return fmt.Errorf("%s is still exposed: cyac unexpose %s", name, name)
+		return fmt.Errorf("%s is still exposed: cradle unexpose %s", name, name)
 	}
 	infos, err := s.Credentials.List(conf.TenantOf(name))
 	if err != nil {
@@ -257,15 +276,17 @@ func (s *Server) importable(name string) error {
 	}
 	for _, i := range infos {
 		if i.Box == name {
-			return fmt.Errorf("%s still has credential %s: cyac credential rm", name, i.Name)
+			return fmt.Errorf("%s still has credential %s: cradle credential rm", name, i.Name)
 		}
 	}
 	return nil
 }
 
-// adoptFiles writes what an imported box keeps outside its dataset: its
-// credentials, its route and, last, its file, which makes it a box.
-func (s *Server) adoptFiles(name string, cybox []byte, route *proxy.Route, creds map[string][]byte) (err error) {
+// adopt saves what an imported box keeps outside its dataset: its
+// credentials, its route and, last, its settings, which make it a box.
+// notApplied is why the host doesn't follow what was saved.
+func (s *Server) adopt(decl conf.Object, route *proxy.Route, creds map[string][]byte) (notApplied, err error) {
+	name := decl.Name
 	sc := credential.Scope{Tenant: conf.TenantOf(name), Box: name}
 	defer func() {
 		if err != nil {
@@ -276,29 +297,24 @@ func (s *Server) adoptFiles(name string, cybox []byte, route *proxy.Route, creds
 	}()
 	for c, data := range creds {
 		if err := s.Credentials.Set(sc, c, data); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if route != nil {
-		if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
-			return err
+		if err := s.State.SaveExposed(name, route); err != nil {
+			return nil, err
 		}
 		defer func() {
 			if err != nil {
-				proxy.SaveRoute(s.Routes, name, nil)
+				s.State.SaveExposed(name, nil)
 			}
 		}()
 	}
-	path := conf.Path(s.Conf, conf.KindBox, name)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
+	ch, err := s.change(func(objs state.Objects) error { return objs.Add(decl) })
+	if ch != nil {
+		return err, nil
 	}
-	_, err = f.Write(cybox)
-	if err = errors.Join(err, f.Close()); err != nil {
-		os.Remove(path)
-	}
-	return err
+	return nil, err
 }

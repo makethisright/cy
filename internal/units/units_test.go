@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/conf/conftest"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/units.golden")
@@ -17,11 +18,16 @@ var update = flag.Bool("update", false, "rewrite testdata/units.golden")
 // TestGenerate renders testdata/conf and compares every file and symlink
 // with testdata/units.golden, which is meant to be read in review.
 func TestGenerate(t *testing.T) {
-	c, probs, err := conf.Load("testdata/conf")
-	if err != nil {
-		t.Fatal(err)
+	objs := conftest.Objects(t, "testdata/conf")
+	c, probs := conf.Build(objs)
+	o := Generate(c, probs, "/bin/cradle")
+	for _, names := range []map[string]string{o.Files, o.Symlinks} {
+		for name := range names {
+			if !ours.MatchString(name) {
+				t.Errorf("%s isn't recognized as cradle's", name)
+			}
+		}
 	}
-	o := Generate(c, probs, Paths{Cyac: "/bin/cyac", Generator: "/bin/cyac-generator", ConfDir: "/var/lib/cyac/conf"})
 
 	var b strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(o.Files)) {
@@ -45,25 +51,55 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
-func TestWrite(t *testing.T) {
+// Sync replaces what differs, removes what is gone, and leaves other
+// software's units alone.
+func TestSync(t *testing.T) {
 	dir := t.TempDir()
+	others := []string{"cradle.service", "cradle-edge-home.service", "vpn.service", "web.service.d/override.conf"}
+	for _, name := range others {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func(o Output, wantStale []string, wantChanged bool) {
+		t.Helper()
+		if stale, err := o.Stale(dir); err != nil || !slices.Equal(stale, wantStale) {
+			t.Errorf("Stale = %v, %v; want %v", stale, err, wantStale)
+		}
+		if changed, err := o.Sync(dir); err != nil || changed != wantChanged {
+			t.Errorf("Sync = %v, %v; want %v", changed, err, wantChanged)
+		}
+	}
 	o := Output{
-		Files:    map[string]string{"cyac.target": "x", "cybox@a.service": "y"},
-		Symlinks: map[string]string{"cyac.target.wants/cybox@a.service": "../cybox@a.service"},
+		Files: map[string]string{
+			"cradle.target": "x", "cradle-box@a.service": "y", "cradle-netns@vpn.service": "z",
+			"vpn.service.d/50-cradle.conf": "z", "web.service.d/50-cradle.conf": "z",
+		},
+		Symlinks: map[string]string{"cradle.target.wants/cradle-box@a.service": "../cradle-box@a.service"},
 	}
-	if err := Write(dir, o); err != nil {
-		t.Fatal(err)
+	sync(o, nil, true)
+	sync(o, nil, false)
+	if got, err := os.ReadFile(filepath.Join(dir, "cradle.target.wants", "cradle-box@a.service")); err != nil || string(got) != "y" {
+		t.Errorf("symlink resolves to %q, %v", got, err)
 	}
-	got, err := os.ReadFile(filepath.Join(dir, "cyac.target.wants", "cybox@a.service"))
-	if err != nil || string(got) != "y" {
-		t.Fatalf("symlink resolves to %q, %v", got, err)
+
+	o = Output{Files: map[string]string{"cradle.target": "x", "cradle-box@a.service": "new"}}
+	sync(o, []string{"cradle-netns@vpn.service", "vpn.service", "web.service"}, true)
+	if got, _ := os.ReadFile(filepath.Join(dir, "cradle-box@a.service")); string(got) != "new" {
+		t.Errorf("cradle-box@a.service contains %q", got)
 	}
-	ents, _ := os.ReadDir(dir)
-	var names []string
-	for _, e := range ents {
-		names = append(names, e.Name())
-	}
-	if !slices.Equal(names, []string{"cyac.target", "cyac.target.wants", "cybox@a.service"}) {
-		t.Fatalf("dir holds %v", names)
+	var left []string
+	filepath.WalkDir(dir, func(path string, _ os.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(dir, path); rel != "." {
+			left = append(left, rel)
+		}
+		return err
+	})
+	want := append(others, "cradle.target", "cradle-box@a.service", "web.service.d")
+	slices.Sort(want)
+	slices.Sort(left)
+	if !slices.Equal(left, want) {
+		t.Errorf("dir contains %v, want %v", left, want)
 	}
 }

@@ -93,7 +93,7 @@ func create(dir, certFile, keyFile, domain string) error {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:                serial(),
-		Subject:                     pkix.Name{CommonName: "cyac local CA for " + domain},
+		Subject:                     pkix.Name{CommonName: "cradle local CA for " + domain},
 		NotBefore:                   now.Add(-time.Hour),
 		NotAfter:                    now.AddDate(10, 0, 0),
 		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

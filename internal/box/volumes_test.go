@@ -84,7 +84,7 @@ func TestFillVolumeAfterReseed(t *testing.T) {
 }
 
 func TestParseExt4Size(t *testing.T) {
-	out := "Filesystem volume name:   cyac-data\nBlock count:              2621440\nBlock size:               4096\n"
+	out := "Filesystem volume name:   cradle-data\nBlock count:              2621440\nBlock size:               4096\n"
 	if got, err := parseExt4Size(out); err != nil || got != 10<<30 {
 		t.Errorf("got %d, %v", got, err)
 	}

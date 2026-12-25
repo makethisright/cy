@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/makethisright/cy/internal/sh"
+	"github.com/makethisright/cradle/internal/sh"
 )
 
 // Snapshot snapshots name's dataset and its disks as snap, all at one

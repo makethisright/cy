@@ -1,7 +1,8 @@
-// Package server is the cyac daemon's API. Boxes are what the conf
-// defines and their units run; the server only looks at them, reaches
-// into them (exec, console), asks systemd to start or stop them, and
-// keeps the proxy's routes and tokens. See package api for the endpoints.
+// Package server is the cradle daemon's API. It changes the objects in the
+// database and makes the host follow them: it writes their units, and asks
+// systemd to start, stop and reload those. The units do the work. The server
+// also reaches into boxes (exec, console), and keeps the proxy's exposed
+// ports and tokens. See package api for the endpoints.
 package server
 
 import (
@@ -27,25 +28,27 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/sys/unix"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/lease"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/run"
-	"github.com/makethisright/cy/internal/sh"
-	"github.com/makethisright/cy/internal/token"
-	"github.com/makethisright/cy/internal/units"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/sh"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 type Server struct {
-	Conf   string      // conf dir; boxes are what it defines
-	Leases string      // lease dir, for box addresses (see package lease)
-	Run    *run.Runner // to see which boxes run, and reach them
-	// Routes is where exposed routes are kept (see proxy.SaveRoute).
-	Routes string
+	State  *state.Store
+	Run    *run.Runner // to see what runs, and reach boxes
+	Units  string      // where the units go: units.Dir
+	Zones  string      // where the resolvers' zones go: dns.Dir
+	Cradle string      // the binary that the units run
 	// Domain is the root domain: port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
+	// HTTPSPort is the local proxy's, if not 443 (see proxy.AddPort).
+	HTTPSPort int
 	// RoutesChanged is called after every route change (the route table's Reload).
 	RoutesChanged func() error
 	// Tokens is what opens exposed hosts (see token.Store); the proxy
@@ -54,8 +57,13 @@ type Server struct {
 	// Credentials are what boxes can ask for (see SyncBoxFiles).
 	Credentials credential.Store
 
-	mu       sync.Mutex // serializes route changes
+	mu       sync.Mutex // serializes changes of exposed ports and tokens
 	importMu sync.Mutex // serializes imports
+
+	// changeMu serializes changes of objects. The units that a change starts
+	// ask the API for them, so nothing that answers those may take it.
+	changeMu  sync.Mutex
+	reloadDue bool // systemd hasn't read the units since they changed
 
 	syncMu sync.Mutex // serializes SyncBoxFiles
 
@@ -70,13 +78,36 @@ type Server struct {
 
 	endpointMu sync.RWMutex
 	remotes    map[string]endpoint
+
+	// Decider asks the tenants' decision models; nil: people decide.
+	Decider Decider
+
+	decideMu sync.Mutex // serializes decisions on requests
+	waitMu   sync.Mutex
+	judging  map[int64]bool // the requests that a decision model works on
+	decided  chan struct{}  // closed when a request is decided or its model is done
+
+	mcpMu  sync.Mutex
+	mcpFor map[string]net.Listener // by box (see SyncMCP)
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/tenants", jsonHandler(s.listTenants))
+	mux.HandleFunc("POST /v1/tenants/{name}", jsonHandler(s.addTenant))
+	mux.HandleFunc("DELETE /v1/tenants/{name}", jsonHandler(s.removeTenant))
+	mux.HandleFunc("GET /v1/objects/{kind}", jsonHandler(s.listObjects))
+	mux.HandleFunc("GET /v1/objects/{kind}/{name}", jsonHandler(s.showObject))
+	mux.HandleFunc("POST /v1/objects/{kind}/{name}", jsonHandler(s.addObject))
+	mux.HandleFunc("PATCH /v1/objects/{kind}/{name}", jsonHandler(s.patchObject))
+	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", jsonHandler(s.removeObject))
+	mux.HandleFunc("PUT /v1/objects/{kind}/{name}/routes", jsonHandler(s.attach))
+	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}/routes", jsonHandler(s.detach))
+	mux.HandleFunc("GET /v1/units/{kind}/{name}", jsonHandler(s.unitConfig))
 	mux.HandleFunc("GET /v1/boxes", jsonHandler(s.list))
 	mux.HandleFunc("POST /v1/boxes/{name}/start", jsonHandler(s.unit("start")))
 	mux.HandleFunc("POST /v1/boxes/{name}/stop", jsonHandler(s.unit("stop")))
+	mux.HandleFunc("POST /v1/boxes/{name}/restart", jsonHandler(s.unit("restart")))
 	mux.HandleFunc("PUT /v1/boxes/{name}/route", jsonHandler(s.expose))
 	mux.HandleFunc("DELETE /v1/boxes/{name}/route", jsonHandler(s.unexpose))
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
@@ -94,6 +125,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tokens", jsonHandler(s.createToken))
 	mux.HandleFunc("POST /v1/tokens/{id}/expire", jsonHandler(s.expireToken))
 	mux.HandleFunc("DELETE /v1/tokens/{id}", jsonHandler(s.deleteToken))
+	mux.HandleFunc("GET /v1/requests", jsonHandler(s.listRequests))
+	mux.HandleFunc("POST /v1/requests/{id}/approve", jsonHandler(s.decideRequest(true)))
+	mux.HandleFunc("POST /v1/requests/{id}/deny", jsonHandler(s.decideRequest(false)))
+	mux.HandleFunc("GET /v1/policies/{tenant}", jsonHandler(s.showPolicy))
+	mux.HandleFunc("PUT /v1/policies/{tenant}", jsonHandler(s.setPolicy))
+	mux.HandleFunc("DELETE /v1/policies/{tenant}", jsonHandler(s.setPolicy))
 	mux.HandleFunc("GET /v1/endpoints", jsonHandler(func(*http.Request) (any, error) { return s.endpointStatuses(), nil }))
 	mux.HandleFunc("PUT /v1/endpoints/{name}", jsonHandler(s.attachEndpoint))
 	mux.HandleFunc("DELETE /v1/endpoints/{name}", jsonHandler(s.detachEndpoint))
@@ -176,32 +213,12 @@ func (s *Server) notifyRoutes() error {
 	return s.routesChanged()
 }
 
-// box returns the box the conf defines as name.
-func (s *Server) box(name string) (*conf.Box, error) {
-	c, probs, err := conf.Load(s.Conf)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range probs {
-		if p.Kind == conf.KindBox && p.Name == name {
-			return nil, fmt.Errorf("%s: %w", conf.Path(s.Conf, p.Kind, p.Name), p.Err)
-		}
-	}
-	if b := c.Boxes[name]; b != nil {
-		return b, nil
-	}
-	return nil, fmt.Errorf("no box %q (no %s)", name, conf.Path(s.Conf, conf.KindBox, name))
-}
-
 func (s *Server) list(r *http.Request) (any, error) {
-	c, _, err := conf.Load(s.Conf)
+	c, _, err := s.State.Load()
 	if err != nil {
 		return nil, err
 	}
-	if err := lease.Read(s.Leases, c); err != nil {
-		return nil, err
-	}
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +421,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 			return nil, fmt.Errorf("invalid edge name %q", e)
 		}
 	}
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +468,7 @@ func (s *Server) addRoute(name string, req api.Expose) (*proxy.Route, error) {
 		}
 	}
 	route := &proxy.Route{Ports: ports, Public: public, Edges: edges}
-	if err := proxy.SaveRoute(s.Routes, name, route); err != nil {
+	if err := s.State.SaveExposed(name, route); err != nil {
 		return nil, err
 	}
 	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)), "edges", edges)
@@ -485,7 +502,7 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for _, ep := range s.activeEndpoints() {
 		forRouteHosts(ep, name, *r, func(n, host string) {
-			h := api.Host{Port: r.Ports[n], Public: r.Public[n], Endpoint: ep.Name}
+			h := api.Host{URL: ep.url(host), Port: r.Ports[n], Public: r.Public[n], Endpoint: ep.Name}
 			for _, t := range toks {
 				if t.Live(now) && t.ForEdge(ep.Name) && t.Covers(conf.TenantOf(name), name, n) {
 					h.Tokens++
@@ -509,7 +526,7 @@ func (s *Server) unexpose(r *http.Request) (any, error) {
 }
 
 func (s *Server) removePorts(name string, names, edges []string) error {
-	routes, err := proxy.LoadRoutes(s.Routes)
+	routes, err := s.State.Exposed()
 	if err != nil {
 		return err
 	}
@@ -557,7 +574,7 @@ func (s *Server) removePorts(name string, names, edges []string) error {
 	if len(route.Ports) == 0 {
 		saved = nil
 	}
-	if err := proxy.SaveRoute(s.Routes, name, saved); err != nil {
+	if err := s.State.SaveExposed(name, saved); err != nil {
 		return err
 	}
 	slog.Info("unexposed", "box", name, "ports", names, "edges", edges, "left", slices.Sorted(maps.Keys(route.Ports)))
