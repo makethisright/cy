@@ -25,20 +25,10 @@ cyac expose --edge local --edge perimeter web app=8000    # both local and perim
 cyac unexpose --edge perimeter web app                    # remove from perimeter only
 cyac token create --edge perimeter web --note phone       # perimeter-scoped token and login URL
 cyac routes                                               # live URLs across active endpoints
-cyac edge status                                          # endpoint state, sessions, RTT, assigned hosts
+cyac edge status                                          # endpoint state, sessions, RTT
 ```
 
 The daemon serves a per-edge filtered broker socket at `/run/cyac/edge.sock` containing only ports assigned to each named edge and tokens scoped to it. On a combined node running both local boxes and an edge server, `HostRecord.Edge` and `Scope.ForEdge` keep local tokens and edge tokens isolated. In `/run/cyac/box.json`, each exposed port's primary `host` and `url` prefer non-`.internal` hosts over `.internal`, and remote edges over `local` on ties.
-
-## Hostname Allocation
-
-Multiple tenants or internal hosts can share one edge domain (`*.edge.example.com`). The edge server allocates hostnames first-come-first-served:
-
-- Preferred name: `<port>.<box>.<edge-domain>`.
-- Local boxes on a combined node take precedence over tunneled boxes.
-- Collisions receive a deterministic fallback `<port>.<box>-<4hex>.<edge-domain>`.
-- Claims are held for a **60 s** grace window across disconnects and released on unexpose.
-- Assigned hostnames are sent back to the internal daemon so `/run/cyac/box.json`, `cyac routes`, and `cyac token create` reflect the live URLs.
 
 ## Key Generation and CLI
 

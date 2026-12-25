@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -293,12 +291,12 @@ func connectEdge(o edgeConnectOptions) error {
 			return d.DialContext(ctx, "tcp", addr)
 		},
 		OnAttach: func(ack edge.StateAck, sessions int, rtt time.Duration) error {
-			req := api.EdgeAttach{Domain: ack.Domain, Hosts: ack.Hosts, Sessions: sessions, RTT: rtt}
+			req := api.EdgeAttach{Domain: ack.Domain, Sessions: sessions, RTT: rtt}
 			if err := apiCli.Do("PUT", epPath, req, nil); err != nil {
 				slog.Warn("edge attach failed", "name", o.Name, "err", err)
 				return err
 			}
-			slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond), "hosts", len(ack.Hosts))
+			slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond))
 			return nil
 		},
 		OnDetach: func() error {
@@ -326,7 +324,7 @@ func edgeStatus() error {
 		return "-"
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ENDPOINT\tSTATE\tDOMAIN\tSESSIONS\tRTT\tHOSTS")
+	fmt.Fprintln(w, "ENDPOINT\tSTATE\tDOMAIN\tSESSIONS\tRTT")
 	for _, ep := range eps {
 		state, rtt := "detached", "-"
 		if ep.Active {
@@ -335,19 +333,7 @@ func edgeStatus() error {
 		if ep.RTT > 0 {
 			rtt = ep.RTT.Round(time.Millisecond).String()
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ep.Name, state, cmp.Or(ep.Domain, "-"), dashInt(ep.Sessions), rtt, dashInt(len(ep.Hosts)))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ep.Name, state, cmp.Or(ep.Domain, "-"), dashInt(ep.Sessions), rtt)
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	for _, ep := range eps {
-		if len(ep.Hosts) == 0 {
-			continue
-		}
-		fmt.Printf("\n%s assigned hosts:\n", ep.Name)
-		for _, k := range slices.Sorted(maps.Keys(ep.Hosts)) {
-			fmt.Printf("  %s -> https://%s\n", k, ep.Hosts[k])
-		}
-	}
-	return nil
+	return w.Flush()
 }
