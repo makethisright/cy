@@ -90,10 +90,14 @@ func (s *Server) attachEndpoint(r *http.Request) (any, error) {
 	if s.remotes == nil {
 		s.remotes = map[string]endpoint{}
 	}
+	old := s.remotes[name]
 	s.remotes[name] = endpoint{EndpointStatus: api.EndpointStatus{
 		Name: name, Domain: domain, Active: true, Sessions: req.Sessions, RTT: req.RTT,
 	}}
 	s.endpointMu.Unlock()
+	if old.Active && old.Domain == domain {
+		return nil, nil // the connector repeats its attach every few seconds
+	}
 	slog.Info("endpoint attached", "name", name, "domain", domain)
 	return nil, s.notifyRoutes()
 }
