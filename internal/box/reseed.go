@@ -54,18 +54,8 @@ func (s Store) Reseed(b *Record, sizeBytes int64, save func() error) error {
 		return err
 	}
 	log.Printf("replaced %s; the old disk is %s until the next reseed", root, prev)
-	if err := sh.Run("zfs", "rename", nextVol, root); err != nil {
-		return err
-	}
-	if err := waitDevice(root); err != nil {
-		return fmt.Errorf("%w: %w", ErrReplaced, err)
-	}
-	return nil
+	return rename(nextVol, root)
 }
-
-// ErrReplaced is in a Reseed error that came after the new disk took the
-// root disk's name: the old disk is prev, and Recover leaves it there.
-var ErrReplaced = errors.New("the disk was already replaced")
 
 // Recover cleans up after a reseed of name that died: it destroys a new
 // disk, and if the root disk was already renamed to prev but the new one

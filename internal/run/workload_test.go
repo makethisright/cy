@@ -314,7 +314,6 @@ func TestReseedWhy(t *testing.T) {
 		{"tag still there", conf.Workload{Image: "img:1"}, current, false},
 		{"registry unreachable", conf.Workload{Image: "img:offline"}, offline, false},
 		{"tag moved, Root=keep", conf.Workload{Image: "img:1", Root: "keep"}, seeded, false},
-		{"tag moved, volumes not filled yet", conf.Workload{Image: "img:1"}, &box.Record{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: "a.prev"}, false},
 		{"changed, volumes not filled yet", conf.Workload{Image: "img:2"}, &box.Record{Name: "a", Image: "img:1", FillFrom: box.Prev}, false},
 		{"no image", conf.Workload{}, old, false},
 		{"unknown seed image", conf.Workload{Image: "img:2"}, &box.Record{Name: "a"}, false},
@@ -423,6 +422,7 @@ esac
 	}{
 		{"after the swap", "after", box.Record{Image: "/old.tar"}, false},
 		{"after the swap, forced", "after", box.Record{Image: img, ImageID: id.String()}, true},
+		{"after the swap, tag moved", "after", box.Record{Image: img, ImageID: "sha256:old"}, false},
 		{"before the swap", "before", box.Record{Image: "/old.tar"}, false},
 		{"before the swap, starting on the old disk", "before", box.Record{Image: img, ImageID: "sha256:old"}, false},
 	} {
@@ -440,8 +440,8 @@ esac
 				return image(context.Background(), st, tc.old.Name, conf.Workload{Image: img}, 1, true)
 			}
 			t.Setenv("CUT", tc.cut)
-			if rec, err := start(); err == nil && rec.ImageID == id.String() {
-				t.Fatal("the reseed wasn't cut short")
+			if rec, err := start(); err == nil && (tc.cut == "after" || rec.ImageID == id.String()) {
+				t.Fatalf("started on %+v, though the reseed was cut short", rec)
 			}
 			t.Setenv("CUT", "")
 			rec, err := start()

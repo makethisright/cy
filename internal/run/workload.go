@@ -263,16 +263,20 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if volumes {
 			next.FillFrom = box.Prev
 		}
-		// ErrReplaced still records next below so the file matches the disk on next start.
-		reseedErr := st.Reseed(next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) })
-		if reseedErr != nil && !errors.Is(reseedErr, box.ErrReplaced) {
+		if err := st.Reseed(next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) }); err != nil {
 			if pinned == "" {
-				return nil, reseedErr
+				return nil, err
 			}
-			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, reseedErr)
-			return &b, errors.Join(st.Recover(name), st.Grow(name, int64(diskMB)<<20))
+			if rerr := st.Recover(name); rerr != nil {
+				return nil, errors.Join(err, rerr)
+			}
+			if _, serr := os.Stat(st.NextRecord(name)); serr == nil {
+				return nil, err // the disk was replaced: the next start finishes the reseed
+			}
+			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, err)
+			return &b, st.Grow(name, int64(diskMB)<<20)
 		}
-		if err := errors.Join(reseedErr, finishReseed(st, name, raw)); err != nil {
+		if err := finishReseed(st, name, raw); err != nil {
 			return nil, err
 		}
 		return next, nil
@@ -331,7 +335,7 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 	case mark == "destructive" || mark == "force" && b.FillFrom == "":
 		return "cyac reseed --force", "", nil
 	case b.FillFrom != "":
-		log.Printf("not reseeding %s on this start: its previous disk still holds data not yet copied to its volumes", name)
+		log.Printf("not checking whether to reseed %s: its previous disk still holds data not yet copied to its volumes", name)
 		return "", "", nil
 	case err == nil:
 		id, _, err := resolveID(ctx, w.Image)

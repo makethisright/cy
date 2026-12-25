@@ -295,6 +295,7 @@ func connectEdge(o edgeConnectOptions) error {
 			req := api.EdgeAttach{Domain: ack.Domain, Sessions: sessions, RTT: rtt}
 			if err := apiCli.Do("PUT", epPath, req, nil); err != nil {
 				slog.Warn("edge attach failed", "name", o.Name, "err", err)
+				logged = 0
 				return err
 			}
 			if sessions != logged {
