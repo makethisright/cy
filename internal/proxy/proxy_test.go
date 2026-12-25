@@ -877,3 +877,80 @@ func TestReassignedHostDoesNotReuseConnection(t *testing.T) {
 		t.Fatalf("after reassignment = %q, want box-b", got)
 	}
 }
+
+// Non-clean paths that resolve under /__cyac/ are handled by the proxy and
+// never reach a box, while normal paths (including trailing slashes and %2F)
+// are forwarded untouched.
+func TestNonCleanOwnPrefix(t *testing.T) {
+	var hit bool
+	var gotURI string
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		gotURI = r.RequestURI
+	}))
+	defer box.Close()
+
+	hosts := maps.Clone(testHosts)
+	hosts["site.b.boxes.example.com"] = HostRecord{Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}
+	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(), dial: dialTestServer(box)}
+
+	for _, c := range []struct {
+		path    string
+		isLogin bool
+	}{
+		{"//__cyac/login", true},
+		{"/./__cyac/login", true},
+		{"/a/../__cyac/login", true},
+		{"/a/b/../../__cyac/login", true},
+		{"/%2e/__cyac/login", true},
+		{"/a/%2e%2e/__cyac/login", true},
+		{"/a/..%2f__cyac/login", true},
+		{"/%2f__cyac/login", true},
+		{"/a%2fb/../__cyac/login", false},
+		{"//__cyac/other", false},
+		{"/./__cyac/other", false},
+		{"/a/../__cyac/other", false},
+		{"//__cyac/", false},
+		{"/./__cyac/", false},
+		{"/a/../__cyac/", false},
+		{"/__cyac", false},
+	} {
+		hit = false
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+c.path+"?token=all", nil))
+		if hit || w.Code != http.StatusNotFound {
+			t.Errorf("public %s: hit=%v code=%d, want hit=false code=404", c.path, hit, w.Code)
+		}
+
+		hit = false
+		r := httptest.NewRequest("GET", "https://pi.b.boxes.example.com"+c.path, nil)
+		r.Header.Set("Authorization", "Bearer tok")
+		w = httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		wantCode := http.StatusNotFound
+		if c.isLogin {
+			wantCode = http.StatusSeeOther
+		}
+		if hit || w.Code != wantCode {
+			t.Errorf("private %s: hit=%v code=%d, want hit=false code=%d", c.path, hit, w.Code, wantCode)
+		}
+
+		if c.isLogin {
+			w = httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+c.path+"?token=all", nil))
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+				t.Errorf("root %s: code=%d loc=%q", c.path, w.Code, w.Header().Get("Location"))
+			}
+		}
+	}
+
+	// Normal paths still pass through untouched.
+	for _, p := range []string{"/", "/dir/", "/items/foo%2Fbar", "/api/__cyac/login"} {
+		hit, gotURI = false, ""
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+p, nil))
+		if !hit || w.Code != http.StatusOK || gotURI != p {
+			t.Errorf("normal %s: hit=%v code=%d uri=%q", p, hit, w.Code, gotURI)
+		}
+	}
+}

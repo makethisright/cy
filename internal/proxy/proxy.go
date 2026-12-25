@@ -39,6 +39,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -559,11 +560,16 @@ func (s *Server) KnownNamesOnly(getCert func(*tls.ClientHelloInfo) (*tls.Certifi
 	}
 }
 
+func isOwnPath(clean string) bool {
+	return clean == "/__cyac" || strings.HasPrefix(clean, ownPrefix)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
+	clean := path.Clean("/" + r.URL.Path)
 	if s.isRoot(r.Host) {
-		switch r.URL.Path {
+		switch clean {
 		case "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(splash)
@@ -580,11 +586,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.HasPrefix(r.URL.Path, ownPrefix) {
-		if r.URL.Path == loginPath && !h.Public {
+	if isOwnPath(clean) {
+		if clean == loginPath && !h.Public {
 			s.hostLogin(w, r, h)
 			return
 		}
+		http.NotFound(w, r)
+		return
+	}
+	if r.URL.RawPath != "" && isOwnPath(path.Clean("/"+r.URL.RawPath)) {
 		http.NotFound(w, r)
 		return
 	}
