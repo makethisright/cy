@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
+
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/box"
 	"github.com/makethisright/cy/internal/conf"
@@ -311,7 +314,7 @@ func TestReseedWhy(t *testing.T) {
 		{"tag still there", conf.Workload{Image: "img:1"}, current, false},
 		{"registry unreachable", conf.Workload{Image: "img:offline"}, offline, false},
 		{"tag moved, Root=keep", conf.Workload{Image: "img:1", Root: "keep"}, seeded, false},
-		{"tag moved, volumes not filled yet", conf.Workload{Image: "img:1"}, &box.Record{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: "a.prev"}, false},
+		{"changed, volumes not filled yet", conf.Workload{Image: "img:2"}, &box.Record{Name: "a", Image: "img:1", FillFrom: box.Prev}, false},
 		{"no image", conf.Workload{}, old, false},
 		{"unknown seed image", conf.Workload{Image: "img:2"}, &box.Record{Name: "a"}, false},
 		{"changed", conf.Workload{Image: "img:2"}, old, true},
@@ -334,6 +337,132 @@ func TestReseedWhy(t *testing.T) {
 	}
 	if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1", Root: "keep"}, kept); err != nil || why == "" {
 		t.Errorf("forced: got %q, %v", why, err)
+	}
+	// While volumes aren't filled, only --force --destructive is let
+	// through, both when asked for and on start.
+	filling := &box.Record{Name: "a", Image: "img:1", ImageID: "sha256:old", FillFrom: box.Prev}
+	if err := saveImage(imagePath(st, "a"), filling); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{State: st.Dir}
+	for _, tc := range []struct {
+		req  api.Reseed
+		mark string
+		ok   bool
+	}{
+		{api.Reseed{}, "", false},
+		{api.Reseed{Force: true}, "force", false},
+		{api.Reseed{Destructive: true}, "", false},
+		{api.Reseed{Force: true, Destructive: true}, "", true},
+	} {
+		if err := r.MarkReseed("a", tc.req); (err == nil) != tc.ok {
+			t.Errorf("%+v while filling: %v", tc.req, err)
+		}
+		if !tc.ok { // a marker left from before
+			if err := os.WriteFile(reseedPath(st, "a"), []byte(tc.mark), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1"}, filling); err != nil || (why != "") != tc.ok {
+			t.Errorf("start after %+v while filling: got %q, %v", tc.req, why, err)
+		}
+	}
+}
+
+// A start after a reseed was cut short finishes or repeats it, and keeps
+// the user's disk as prev either way. zfs is a fake whose zvols are files.
+func TestReseedCutShort(t *testing.T) {
+	bin, dev, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(path, data string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(data), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// $CUT fails the rename of new to root, before or after it happens.
+	write(filepath.Join(bin, "zfs"), `#!/bin/sh
+cd `+dev+`
+for l; do :; done
+case "$1" in
+get|list)
+	case "$*" in *mounted*) echo yes; exit ;; esac
+	[ -f "$l" ] || { echo "dataset does not exist" >&2; exit 1; }
+	case "$l" in images/*) echo 1 ;; *) echo 107374182400 ;; esac ;;
+clone) echo -n new > "$l" ;;
+rename)
+	case "$CUT$2" in before*/new) exit 1 ;; esac
+	mv "$2" "$3"
+	case "$CUT$2" in after*/new) exit 1 ;; esac ;;
+destroy) rm "$l" ;;
+esac
+`)
+	write(filepath.Join(bin, "mount"), "#!/bin/sh\n")
+	write(filepath.Join(bin, "umount"), "#!/bin/sh\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	oldDev := box.DevDir
+	box.DevDir = dev
+	t.Cleanup(func() { box.DevDir = oldDev })
+
+	st := box.Store{Dir: dir, Dataset: "boxes", Images: box.Images{Dir: filepath.Join(dir, "images"), Dataset: "images"}}
+	img := filepath.Join(dir, "img.tar")
+	if err := tarball.WriteToFile(img, nil, empty.Image); err != nil {
+		t.Fatal(err)
+	}
+	id, err := empty.Image.ConfigName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dev, "images", id.Hex), "")
+	write(filepath.Join(st.Images.Dir, id.Hex+".json"), "{}")
+
+	for _, tc := range []struct {
+		name, cut string
+		old       box.Record
+		force     bool
+	}{
+		{"after the swap", "after", box.Record{Image: "/old.tar"}, false},
+		{"after the swap, forced", "after", box.Record{Image: img, ImageID: id.String()}, true},
+		{"after the swap, tag moved", "after", box.Record{Image: img, ImageID: "sha256:old"}, false},
+		{"before the swap", "before", box.Record{Image: "/old.tar"}, false},
+		{"before the swap, starting on the old disk", "before", box.Record{Image: img, ImageID: "sha256:old"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.old.Name = strings.ReplaceAll(tc.name, " ", "-")
+			disks := filepath.Join(dev, "boxes", tc.old.Name)
+			write(filepath.Join(disks, "root"), "user data")
+			if err := errors.Join(os.MkdirAll(st.Files(tc.old.Name), 0o700), saveImage(imagePath(st, tc.old.Name), &tc.old)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.force {
+				write(reseedPath(st, tc.old.Name), "force")
+			}
+			start := func() (*box.Record, error) {
+				return image(context.Background(), st, tc.old.Name, conf.Workload{Image: img}, 1, true)
+			}
+			t.Setenv("CUT", tc.cut)
+			if rec, err := start(); err == nil && (tc.cut == "after" || rec.ImageID == id.String()) {
+				t.Fatalf("started on %+v, though the reseed was cut short", rec)
+			}
+			if tc.cut == "after" {
+				if err := (&Runner{State: dir}).MarkReseed(tc.old.Name, api.Reseed{Force: true}); err == nil {
+					t.Error("cyac reseed was accepted, though finishing the reseed would drop it")
+				}
+			}
+			t.Setenv("CUT", "")
+			rec, err := start()
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, _ := os.ReadFile(filepath.Join(disks, "root"))
+			prev, _ := os.ReadFile(filepath.Join(disks, "prev"))
+			if string(root) != "new" || string(prev) != "user data" {
+				t.Errorf("root holds %q, prev %q", root, prev)
+			}
+			prevRec, err := loadImage(prevPath(st, tc.old.Name))
+			if err != nil || prevRec.Image != tc.old.Image || rec.ImageID != id.String() || rec.FillFrom != box.Prev {
+				t.Errorf("record %+v, prev.json %+v, %v", rec, prevRec, err)
+			}
+		})
 	}
 }
 

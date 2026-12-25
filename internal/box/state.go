@@ -80,6 +80,7 @@ type Defaults struct {
 //	                               outlive reseeds (see FillVolumes)
 //	<dir>/disks/<name>/image.json  what seeding learned from the image (Record)
 //	<dir>/disks/<name>/prev.json   the same for the prev disk
+//	<dir>/disks/<name>/next.json   the same for the new disk, while it is swapped in
 //	<dir>/disks/<name>/reseed      a reseed `cyac reseed` asked for
 //	<dir>/run/<name>/              runtime files while running (bundle, sockets)
 //	<dir>/logs/<name>.console.log  console, across runs
@@ -113,6 +114,9 @@ func (s Store) tmp() string                 { return filepath.Join(s.Dir, "tmp")
 func (s Store) DiskPath(name string) string { return device(s.volume(name, Root)) }
 func (s Store) DataPath(name string) string { return device(s.volume(name, Data)) }
 func (s Store) RunDir(name string) string   { return filepath.Join(s.Dir, "run", name) }
+func (s Store) NextRecord(name string) string {
+	return filepath.Join(s.Files(name), "next.json")
+}
 func (s Store) ConsoleLog(name string) string {
 	return filepath.Join(s.Dir, "logs", name+".console.log")
 }

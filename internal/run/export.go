@@ -1,9 +1,11 @@
 package run
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,12 @@ func (r *Runner) ExportBox(name string) (*Export, error) {
 	st := r.store(conf.KindBox)
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
+	}
+	// The new disk isn't exported, so an import couldn't tell whether it was swapped in.
+	if pending, err := reseedPending(st, name); err != nil {
+		return nil, err
+	} else if pending {
+		return nil, fmt.Errorf("a reseed of %s hasn't finished; start it first", name)
 	}
 	snap := "cyac-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	disks, err := st.Snapshot(name, snap)
@@ -117,6 +125,9 @@ func (i *Import) Finish(snap string, id Identity) error {
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			return fmt.Errorf("the export's %s isn't a regular file", e.Name())
+		}
+		if e.Name() == filepath.Base(st.NextRecord(name)) {
+			return errors.New("the box was exported during a reseed; start it and export it again")
 		}
 	}
 	if !st.Exists(name, box.Root) {
