@@ -351,7 +351,7 @@ func (s *Server) reseed(r *http.Request) (any, error) {
 	if _, err := s.box(name); err != nil {
 		return nil, err
 	}
-	if err := s.Run.MarkReseed(name, req.Force); err != nil {
+	if err := s.Run.MarkReseed(name, req); err != nil {
 		return nil, err
 	}
 	return nil, systemctl("try-restart", units.Name(conf.KindBox, name))

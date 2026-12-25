@@ -27,6 +27,10 @@ func (r *Runner) ExportBox(name string) (*Export, error) {
 	if _, err := loadImage(imagePath(st, name)); err != nil {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
 	}
+	// The new disk isn't exported, so an import couldn't tell whether it was swapped in.
+	if _, err := os.Stat(st.NextRecord(name)); err == nil {
+		return nil, fmt.Errorf("a reseed of %s hasn't finished; start it first", name)
+	}
 	snap := "cyac-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	disks, err := st.Snapshot(name, snap)
 	if err != nil {

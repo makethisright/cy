@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -86,13 +87,19 @@ func boxCmds() []*cobra.Command {
 	execCmd.Flags().SetInterspersed(false)
 	execCmd.Flags().BoolVar(&execRoot, "root", false, "run as root instead of the image's login user")
 
-	var force bool
+	var req api.Reseed
 	reseed := boxAction("reseed", "Seed a box's disk again from its Image=", func(a string) error {
-		return apiClient().Do("POST", boxPath(a, "/reseed"), api.Reseed{Force: force}, nil)
+		if req.Destructive && !req.Force {
+			return errors.New("--destructive requires --force")
+		}
+		return apiClient().Do("POST", boxPath(a, "/reseed"), req, nil)
 	})
 	reseed.Long = `Seeds the box's disk again from its Image= if that now resolves to another
-image (a tag that moved), or always with --force; restarts it if it runs.`
-	reseed.Flags().BoolVar(&force, "force", false, "reseed even if the image is the same")
+image (a tag that moved), or always with --force; restarts it if it runs.
+Refuses while the last reseed's old disk holds data not yet copied to the
+box's volumes, unless given --force --destructive, which discards it.`
+	reseed.Flags().BoolVar(&req.Force, "force", false, "reseed even if the image is the same")
+	reseed.Flags().BoolVar(&req.Destructive, "destructive", false, "with --force: discard data not yet copied to the volumes")
 
 	var public bool
 	var exposeEdges []string

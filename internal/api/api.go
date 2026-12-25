@@ -202,9 +202,12 @@ type Expire struct {
 
 // Reseed seeds the box's disk again from its Image= on its next start,
 // if that now names another image (a tag that moved), or always with
-// Force. It overrides Root=keep.
+// Force. It overrides Root=keep. While the last reseed's old disk holds
+// data not yet copied to the volumes, it is refused unless Destructive is
+// set along with Force, which discards that data.
 type Reseed struct {
-	Force bool `json:"force,omitempty"`
+	Force       bool `json:"force,omitempty"`
+	Destructive bool `json:"destructive,omitempty"`
 }
 
 // Prune destroys the unpacked images no workload was seeded from since

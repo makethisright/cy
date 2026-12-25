@@ -26,7 +26,8 @@ import (
 // the old disk held is gone from the box. The new disk is made as new and
 // swapped in by renaming, so the old one is untouched until then, and it
 // stays as prev until the next reseed. The box must not be running.
-func (s Store) Reseed(b *Record, sizeBytes int64) error {
+// save, called once the new disk is ready, writes b to NextRecord.
+func (s Store) Reseed(b *Record, sizeBytes int64, save func() error) error {
 	if err := s.Recover(b.Name); err != nil {
 		return err
 	}
@@ -39,6 +40,10 @@ func (s Store) Reseed(b *Record, sizeBytes int64) error {
 	log.Printf("carrying the SSH host keys over to %s", nextVol)
 	if err := s.mounted(b.Name, func(dirs []string) error { return carryFiles(dirs[0], dirs[1]) },
 		mount{device(root), "ro"}, mount{device(nextVol), "rw"}); err != nil {
+		s.Destroy(b.Name, next)
+		return err
+	}
+	if err := save(); err != nil {
 		s.Destroy(b.Name, next)
 		return err
 	}
@@ -65,10 +70,19 @@ var ErrReplaced = errors.New("the disk was already replaced")
 // Recover cleans up after a reseed of name that died: it destroys a new
 // disk, and if the root disk was already renamed to prev but the new one
 // never took its name, renames it back. The box is then as it was before
-// the reseed.
+// the reseed. NextRecord is removed before the new disk is, so if it is
+// there afterwards, the new disk did take the root disk's name.
 func (s Store) Recover(name string) error {
-	if err := s.Destroy(name, next); err != nil {
+	vol := s.volume(name, next)
+	if ok, err := exists(vol); err != nil {
 		return err
+	} else if ok {
+		if err := os.Remove(s.NextRecord(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := sh.Run("zfs", "destroy", vol); err != nil {
+			return err
+		}
 	}
 	if !s.Exists(name, Root) && s.Exists(name, Prev) {
 		return rename(s.volume(name, Prev), s.volume(name, Root))
