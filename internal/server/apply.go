@@ -16,9 +16,13 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/dns"
 	"github.com/makethisright/cradle/internal/render"
+	"github.com/makethisright/cradle/internal/sh"
 	"github.com/makethisright/cradle/internal/state"
 	"github.com/makethisright/cradle/internal/units"
 )
+
+// systemctl runs systemctl; tests swap it out.
+var systemctl = func(args ...string) error { return sh.Run("systemctl", args...) }
 
 // Sync writes the units and the resolvers' zones for the saved objects. The
 // first time after a boot, it also starts cradle.target. The API must be

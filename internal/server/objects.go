@@ -71,6 +71,26 @@ func (s *Server) hasTenant(name string) error {
 	return nil
 }
 
+// scopeTenant checks the scope a request names, a box that exists or a
+// tenant there is, and returns its tenant. A box's tenant comes from its
+// name; a tenant given with it must be the same.
+func (s *Server) scopeTenant(tenant, box string) (string, error) {
+	switch {
+	case box != "":
+		if _, err := s.box(box); err != nil {
+			return "", err
+		}
+		t := conf.TenantOf(box)
+		if tenant != "" && tenant != t {
+			return "", fmt.Errorf("box %s is in tenant %q", box, t)
+		}
+		return t, nil
+	case tenant == "":
+		return "", errors.New("name a box, or the tenant for every box")
+	}
+	return tenant, s.hasTenant(tenant)
+}
+
 // object is the kind and name that r is about.
 func object(r *http.Request) (kind, name string, err error) {
 	kind, name = r.PathValue("kind"), r.PathValue("name")

@@ -2,7 +2,6 @@ package server
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,26 +10,6 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/credential"
 )
-
-// scopeTenant checks the scope a request names, a box that exists or a
-// tenant there is, and returns its tenant. A box's tenant comes from its
-// name; a tenant given with it must be the same.
-func (s *Server) scopeTenant(tenant, box string) (string, error) {
-	switch {
-	case box != "":
-		if _, err := s.box(box); err != nil {
-			return "", err
-		}
-		t := conf.TenantOf(box)
-		if tenant != "" && tenant != t {
-			return "", fmt.Errorf("box %s is in tenant %q", box, t)
-		}
-		return t, nil
-	case tenant == "":
-		return "", errors.New("name a box, or the tenant for every box")
-	}
-	return tenant, s.hasTenant(tenant)
-}
 
 // credentialScope is the scope of a credential request (see scopeTenant).
 func (s *Server) credentialScope(tenant, box string) (credential.Scope, error) {
