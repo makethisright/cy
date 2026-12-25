@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -284,6 +282,7 @@ func connectEdge(o edgeConnectOptions) error {
 	tlsCfg := edge.ClientTLSConfig(id, serverName, serverPin)
 	epPath := "/v1/endpoints/" + url.PathEscape(o.Name)
 
+	logged := 0 // the session count last logged: attaches repeat
 	conn := &edge.Connector{
 		Broker:   &proxy.UnixBroker{Socket: o.Broker, Edge: o.Name},
 		Sessions: o.Sessions,
@@ -295,15 +294,20 @@ func connectEdge(o edgeConnectOptions) error {
 			return d.DialContext(ctx, "tcp", addr)
 		},
 		OnAttach: func(ack edge.StateAck, sessions int, rtt time.Duration) error {
-			req := api.EdgeAttach{Domain: ack.Domain, Hosts: ack.Hosts, Sessions: sessions, RTT: rtt}
+			req := api.EdgeAttach{Domain: ack.Domain, Sessions: sessions, RTT: rtt}
 			if err := apiCli.Do("PUT", epPath, req, nil); err != nil {
 				slog.Warn("edge attach failed", "name", o.Name, "err", err)
+				logged = 0
 				return err
 			}
-			slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond), "hosts", len(ack.Hosts))
+			if sessions != logged {
+				slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond))
+				logged = sessions
+			}
 			return nil
 		},
 		OnDetach: func() error {
+			logged = 0
 			slog.Info("all edge sessions down, detaching", "name", o.Name)
 			if err := apiCli.Do("DELETE", epPath, nil, nil); err != nil {
 				slog.Warn("edge detach failed", "name", o.Name, "err", err)
@@ -328,7 +332,7 @@ func edgeStatus() error {
 		return "-"
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ENDPOINT\tSTATE\tDOMAIN\tSESSIONS\tRTT\tHOSTS")
+	fmt.Fprintln(w, "ENDPOINT\tSTATE\tDOMAIN\tSESSIONS\tRTT")
 	for _, ep := range eps {
 		state, rtt := "detached", "-"
 		if ep.Active {
@@ -337,19 +341,7 @@ func edgeStatus() error {
 		if ep.RTT > 0 {
 			rtt = ep.RTT.Round(time.Millisecond).String()
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ep.Name, state, cmp.Or(ep.Domain, "-"), dashInt(ep.Sessions), rtt, dashInt(len(ep.Hosts)))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ep.Name, state, cmp.Or(ep.Domain, "-"), dashInt(ep.Sessions), rtt)
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	for _, ep := range eps {
-		if len(ep.Hosts) == 0 {
-			continue
-		}
-		fmt.Printf("\n%s assigned hosts:\n", ep.Name)
-		for _, k := range slices.Sorted(maps.Keys(ep.Hosts)) {
-			fmt.Printf("  %s -> https://%s\n", k, ep.Hosts[k])
-		}
-	}
-	return nil
+	return w.Flush()
 }

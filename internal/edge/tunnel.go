@@ -33,10 +33,9 @@ type streamRequest struct {
 }
 
 // StateAck is sent by the edge server back to the connector over the control
-// stream with the edge root domain and any VPS-assigned hostnames.
+// stream with the edge root domain.
 type StateAck struct {
-	Domain string            `json:"domain"`
-	Hosts  map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
+	Domain string `json:"domain"`
 }
 
 func yamuxConfig() *yamux.Config {
@@ -60,7 +59,6 @@ type peerState struct {
 // reversed-role yamux sessions from internal connectors.
 type TunnelBackend struct {
 	Domain   string
-	Alloc    *Allocator
 	OnChange func() // optional callback when a peer updates state or disconnects
 
 	mu        sync.RWMutex
@@ -73,7 +71,6 @@ func NewTunnelBackend(domain string) *TunnelBackend {
 	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
 	return &TunnelBackend{
 		Domain:    domain,
-		Alloc:     newAllocator(domain),
 		peers:     map[string]*peerState{},
 		hostOwner: map[string]string{},
 	}
@@ -114,7 +111,6 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 		return fmt.Errorf("send initial ack: %w", err)
 	}
 
-	var lastAssigned map[string]string
 	dec := json.NewDecoder(stream)
 	for {
 		var st proxy.State
@@ -134,13 +130,7 @@ func (b *TunnelBackend) Accept(ctx context.Context, conn net.Conn, peer string) 
 		} else if st.Edge != boundEdge {
 			return fmt.Errorf("connector edge name changed from %q to %q", boundEdge, st.Edge)
 		}
-		assigned := b.reconcilePeer(owner, st)
-		if !maps.Equal(assigned, lastAssigned) {
-			if err := enc.Encode(StateAck{Domain: b.Domain, Hosts: assigned}); err != nil {
-				return err
-			}
-			lastAssigned = assigned
-		}
+		b.reconcilePeer(owner, st)
 		if b.OnChange != nil {
 			b.OnChange()
 		}
@@ -177,7 +167,6 @@ func (b *TunnelBackend) removeSession(peer string, sess *yamux.Session) {
 		ps.sessions = slices.DeleteFunc(ps.sessions, func(s *yamux.Session) bool { return s == sess })
 		if len(ps.sessions) == 0 {
 			empty = true
-			b.Alloc.PeerDisconnected(peer)
 		}
 	}
 	b.mu.Unlock()
@@ -186,14 +175,22 @@ func (b *TunnelBackend) removeSession(peer string, sess *yamux.Session) {
 	}
 }
 
-// reconcilePeer atomically updates hostname allocations, peer host ownership,
-// and peer-bound grants under b.mu.
-func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]string {
+// reconcilePeer atomically updates peer host ownership and peer-bound grants
+// under b.mu.
+func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	assigned, hosts := b.Alloc.Sync(peer, st.Hosts)
-	for h, rec := range hosts {
+	now := time.Now()
+	hosts := make(map[string]proxy.HostRecord, len(st.Hosts))
+	for _, rec := range st.Hosts {
+		h := proxy.Host(rec.Name, rec.Box, b.Domain)
+		if owner, taken := b.hostOwner[h]; taken && owner != peer {
+			if ops := b.peers[owner]; ops != nil && !ops.fresh.IsZero() && now.Sub(ops.fresh) <= staleAfter {
+				continue
+			}
+		}
+		rec.Edge = proxy.RemoteEdge
 		rec.Peer = peer
 		hosts[h] = rec
 	}
@@ -216,17 +213,15 @@ func (b *TunnelBackend) reconcilePeer(peer string, st proxy.State) map[string]st
 			delete(b.hostOwner, h)
 		}
 	}
-	ps.hosts, ps.grants, ps.fresh = hosts, grants, time.Now()
+	ps.hosts, ps.grants, ps.fresh = hosts, grants, now
 	for h := range hosts {
 		b.hostOwner[h] = peer
 	}
-	return assigned
 }
 
 // State implements proxy.Backend, returning all non-stale hosts and grants
 // across connected peers.
 func (b *TunnelBackend) State(_ context.Context) (proxy.State, error) {
-	b.Alloc.Sweep()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	now := time.Now()
@@ -361,7 +356,6 @@ func (m *MultiBackend) State(ctx context.Context) (proxy.State, error) {
 			merged.Hosts[strings.ToLower(h)] = rec
 		}
 		merged.Grants = append(merged.Grants, st.Grants...)
-		m.Tunnel.Alloc.ReserveLocal(st.Hosts)
 	}
 	st, _ := m.Tunnel.State(ctx)
 	for h, rec := range st.Hosts {
@@ -441,26 +435,20 @@ func (c *Connector) runReconciler(stop <-chan struct{}) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	attached, needsRetry := false, false
+	attached := false // or may be: the last attach could have failed halfway
 	reconcile := func() {
 		c.mu.Lock()
-		active, rtt := len(c.live), c.rtt
-		ack := StateAck{Domain: c.ack.Domain, Hosts: maps.Clone(c.ack.Hosts)}
+		active, rtt, ack := len(c.live), c.rtt, c.ack
 		c.mu.Unlock()
 
 		switch {
 		case active > 0 && ack.Domain != "":
-			if c.OnAttach != nil && c.OnAttach(ack, active, rtt) != nil {
-				needsRetry = true
-				return
+			attached = true
+			if c.OnAttach != nil {
+				_ = c.OnAttach(ack, active, rtt)
 			}
-			attached, needsRetry = true, false
-		case active == 0 && (attached || needsRetry):
-			if c.OnDetach != nil && c.OnDetach() != nil {
-				needsRetry = true
-				return
-			}
-			attached, needsRetry = false, false
+		case active == 0 && attached:
+			attached = c.OnDetach != nil && c.OnDetach() != nil
 		}
 	}
 
@@ -469,11 +457,10 @@ func (c *Connector) runReconciler(stop <-chan struct{}) {
 		case <-c.pubCh:
 			reconcile()
 		case <-ticker.C:
-			if needsRetry {
-				reconcile()
-			}
+			// Even if nothing changed: a restarted daemon has no endpoints.
+			reconcile()
 		case <-stop:
-			if (attached || needsRetry) && c.OnDetach != nil {
+			if attached && c.OnDetach != nil {
 				_ = c.OnDetach()
 			}
 			return
@@ -604,11 +591,6 @@ func (c *Connector) serveState(ctx context.Context, sess *yamux.Session, stream 
 			if !stillLive || sess.IsClosed() || pingErr != nil {
 				c.mu.Unlock()
 				return
-			}
-			// Preserve existing assigned hostnames when a newly joined session
-			// receives an initial domain-only ack (Hosts == nil).
-			if ack.Hosts == nil && c.ack.Domain == ack.Domain && len(c.ack.Hosts) > 0 {
-				ack.Hosts = maps.Clone(c.ack.Hosts)
 			}
 			c.ack = ack
 			if rtt > 0 {

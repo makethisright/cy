@@ -12,6 +12,7 @@ A box uses a persistent ext4 filesystem on a sparse ZFS zvol. Each box has a ZFS
 | `<dataset>/new` | The disk a reseed is making. |
 | `image.json` | The image's defaults, in the dataset's mount point `/var/lib/cradle/disks/<name>`. |
 | `prev.json` | The same for `prev`. |
+| `next.json` | The same for `new`, while a reseed swaps it in. If a reseed is killed after the swap, the next start finishes it from this file. |
 | `reseed` | A reseed `cradle reseed` asked for. |
 
 On a box's first start:
@@ -31,15 +32,17 @@ Unless `Root=keep` or the image label `cyac.nullvoid.space/root=keep` is set (or
 - On start, `cradle` checks whether `Image=` changed or its registry tag moved (with a **5-second** timeout).
 - When the digest differs, `cradle` clones the new image to `new`, copies SSH host keys from the old root, and swaps it with `zfs rename`.
 - The previous root remains at `prev` (and `prev.json`) until the next reseed.
+- While `prev` holds data not yet copied to the box's volumes, a start does not reseed. A changed `Image=` takes effect on the first start after the copy succeeds.
 - If the registry check times out or reseeding fails, the box starts on its existing disk and logs the error.
 - Removing `Image=` keeps the existing disk.
 
-`cradle reseed [--force] <name>` writes `reseed` in the box's dataset and calls `systemctl try-restart`:
+`cradle reseed [--force [--destructive]] <name>` writes `reseed` in the box's dataset and calls `systemctl try-restart`:
 
 - If the box is running, it restarts and reseeds without the **5-second** timeout, failing if the registry is unreachable.
 - If the box is stopped, the reseed occurs on its next start.
 - `--force` reseeds even if the digest did not change.
-- `cradle reseed` fails if the box has no disk yet and does nothing if `Image=` is unset.
+- While `prev` holds data not yet copied to the box's volumes, `cradle reseed` fails with or without `--force`. `--force --destructive` reseeds anyway and discards that data.
+- `cradle reseed` fails if the box has no disk yet or if an earlier reseed hasn't finished (start the box first), and does nothing if `Image=` is unset.
 
 `Root=replace` overrides `cyac.nullvoid.space/root=keep`, and `cradle reseed` overrides both.
 
@@ -100,6 +103,7 @@ zfs destroy -r $new@copy
 cradle new web --network dev --start
 ```
 
+- If `/var/lib/cyac/disks/web` holds a `next.json`, or its `image.json` has `fill_from`, a reseed hasn't finished. Start the box under `cyac` once before you copy it, because the copy leaves out the `new` and `prev` disks.
 - Don't pass `--image`. Without it, the box keeps its disk. With it, the box is reseeded if the image has changed since.
 - The copy can have another name: change it in `new`, in `mountpoint=` and in `cradle new`.
 - Pass the other settings to `cradle new`. `cyac`'s are in `/var/lib/cyac/conf`. A disk smaller than `--disk` (default **50G**) grows on the first start.

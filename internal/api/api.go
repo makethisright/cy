@@ -264,9 +264,12 @@ type Expire struct {
 
 // Reseed seeds the box's disk again from its Image= on its next start,
 // if that now names another image (a tag that moved), or always with
-// Force. It overrides Root=keep.
+// Force. It overrides Root=keep. While the last reseed's old disk holds
+// data not yet copied to the volumes, it is refused unless Destructive is
+// set along with Force, which discards that data.
 type Reseed struct {
-	Force bool `json:"force,omitempty"`
+	Force       bool `json:"force,omitempty"`
+	Destructive bool `json:"destructive,omitempty"`
 }
 
 // Prune destroys the unpacked images no workload was seeded from since
@@ -339,18 +342,16 @@ type SetCredential struct {
 
 // EndpointStatus describes a registered proxy endpoint (local or remote edge).
 type EndpointStatus struct {
-	Name     string            `json:"name"`
-	Domain   string            `json:"domain,omitempty"`
-	Active   bool              `json:"active"`
-	Hosts    map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
-	Sessions int               `json:"sessions,omitempty"`
-	RTT      time.Duration     `json:"rtt,omitempty"`
+	Name     string        `json:"name"`
+	Domain   string        `json:"domain,omitempty"`
+	Active   bool          `json:"active"`
+	Sessions int           `json:"sessions,omitempty"`
+	RTT      time.Duration `json:"rtt,omitempty"`
 }
 
 // EdgeAttach attaches or updates a remote edge endpoint on the daemon.
 type EdgeAttach struct {
-	Domain   string            `json:"domain"`
-	Hosts    map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
-	Sessions int               `json:"sessions,omitempty"`
-	RTT      time.Duration     `json:"rtt,omitempty"`
+	Domain   string        `json:"domain"`
+	Sessions int           `json:"sessions,omitempty"`
+	RTT      time.Duration `json:"rtt,omitempty"`
 }
