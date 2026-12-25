@@ -34,9 +34,17 @@ func TestEndpointRegistryAndAPI(t *testing.T) {
 		}
 	}
 
-	mustCall(t, h, "PUT", "/v1/endpoints/perimeter", api.EdgeAttach{
-		Domain: "perimeter.example.com", Sessions: 2,
-	}, nil)
+	// The connector repeats its attach; only the first changes the routes.
+	changes := 0
+	s.RoutesChanged = func() error { changes++; return nil }
+	for range 2 {
+		mustCall(t, h, "PUT", "/v1/endpoints/perimeter", api.EdgeAttach{
+			Domain: "perimeter.example.com", Sessions: 2,
+		}, nil)
+	}
+	if changes != 1 {
+		t.Errorf("two equal attaches changed the routes %d times", changes)
+	}
 	if host, ok := s.EndpointHost("perimeter", "a", "web"); !ok || host != "web.a.perimeter.example.com" {
 		t.Errorf("host = %q %v", host, ok)
 	}

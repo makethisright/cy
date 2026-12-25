@@ -17,7 +17,10 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/hashicorp/yamux"
 
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/token"
@@ -455,6 +458,27 @@ func TestDemuxHTTPAndTunnelOnSamePort(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for demuxed tunnel")
 	}
+}
+
+// The daemon forgets its endpoints when it restarts, so the connector
+// attaches again on every tick, with no session change to prompt it.
+func TestReconcilerReattaches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attaches := 0
+		c := &Connector{
+			live:     map[*yamux.Session]struct{}{nil: {}},
+			ack:      StateAck{Domain: "edge.test"},
+			OnAttach: func(StateAck, int, time.Duration) error { attaches++; return nil },
+		}
+		stop := make(chan struct{})
+		go c.runReconciler(stop)
+		time.Sleep(11 * time.Second)
+		close(stop)
+		synctest.Wait()
+		if attaches != 2 {
+			t.Errorf("attached %d times in two ticks", attaches)
+		}
+	})
 }
 
 func TestUnexposeLastPortClearsTunnelState(t *testing.T) {

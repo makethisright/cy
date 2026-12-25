@@ -435,7 +435,7 @@ func (c *Connector) runReconciler(stop <-chan struct{}) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	attached, needsRetry := false, false
+	attached := false // or may be: the last attach could have failed halfway
 	reconcile := func() {
 		c.mu.Lock()
 		active, rtt, ack := len(c.live), c.rtt, c.ack
@@ -443,17 +443,12 @@ func (c *Connector) runReconciler(stop <-chan struct{}) {
 
 		switch {
 		case active > 0 && ack.Domain != "":
-			if c.OnAttach != nil && c.OnAttach(ack, active, rtt) != nil {
-				needsRetry = true
-				return
+			attached = true
+			if c.OnAttach != nil {
+				_ = c.OnAttach(ack, active, rtt)
 			}
-			attached, needsRetry = true, false
-		case active == 0 && (attached || needsRetry):
-			if c.OnDetach != nil && c.OnDetach() != nil {
-				needsRetry = true
-				return
-			}
-			attached, needsRetry = false, false
+		case active == 0 && attached:
+			attached = c.OnDetach != nil && c.OnDetach() != nil
 		}
 	}
 
@@ -462,11 +457,10 @@ func (c *Connector) runReconciler(stop <-chan struct{}) {
 		case <-c.pubCh:
 			reconcile()
 		case <-ticker.C:
-			if needsRetry {
-				reconcile()
-			}
+			// Even if nothing changed: a restarted daemon has no endpoints.
+			reconcile()
 		case <-stop:
-			if (attached || needsRetry) && c.OnDetach != nil {
+			if attached && c.OnDetach != nil {
 				_ = c.OnDetach()
 			}
 			return

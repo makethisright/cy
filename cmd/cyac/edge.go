@@ -280,6 +280,7 @@ func connectEdge(o edgeConnectOptions) error {
 	tlsCfg := edge.ClientTLSConfig(id, serverName, serverPin)
 	epPath := "/v1/endpoints/" + url.PathEscape(o.Name)
 
+	logged := 0 // the session count last logged: attaches repeat
 	conn := &edge.Connector{
 		Broker:   &proxy.UnixBroker{Socket: o.Broker, Edge: o.Name},
 		Sessions: o.Sessions,
@@ -296,10 +297,14 @@ func connectEdge(o edgeConnectOptions) error {
 				slog.Warn("edge attach failed", "name", o.Name, "err", err)
 				return err
 			}
-			slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond))
+			if sessions != logged {
+				slog.Info("edge attached", "name", o.Name, "domain", ack.Domain, "sessions", sessions, "rtt", rtt.Round(time.Millisecond))
+				logged = sessions
+			}
 			return nil
 		},
 		OnDetach: func() error {
+			logged = 0
 			slog.Info("all edge sessions down, detaching", "name", o.Name)
 			if err := apiCli.Do("DELETE", epPath, nil, nil); err != nil {
 				slog.Warn("edge detach failed", "name", o.Name, "err", err)
