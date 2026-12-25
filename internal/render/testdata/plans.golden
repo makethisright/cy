@@ -300,6 +300,7 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
+    		iifname "cyn0" oifname "cyn0" accept
     		iifname "cyn0" drop
     		oifname "cyn0" drop
     	}
@@ -332,6 +333,7 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
+    		iifname "cyn1" oifname "cyn1" accept
     		iifname "cyn1" drop
     		oifname "cyn1" drop
     	}
@@ -366,6 +368,7 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
+    		iifname "cyn2" oifname "cyn2" accept
     		iifname "cyn2" drop
     		oifname "cyn2" drop
     	}
@@ -394,6 +397,7 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
+    		iifname "cyn3" oifname "cyn3" accept
     		iifname "cyn3" drop
     		oifname "cyn3" drop
     	}

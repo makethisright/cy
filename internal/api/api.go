@@ -276,18 +276,16 @@ type SetCredential struct {
 
 // EndpointStatus describes a registered proxy endpoint (local or remote edge).
 type EndpointStatus struct {
-	Name     string            `json:"name"`
-	Domain   string            `json:"domain,omitempty"`
-	Active   bool              `json:"active"`
-	Hosts    map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
-	Sessions int               `json:"sessions,omitempty"`
-	RTT      time.Duration     `json:"rtt,omitempty"`
+	Name     string        `json:"name"`
+	Domain   string        `json:"domain,omitempty"`
+	Active   bool          `json:"active"`
+	Sessions int           `json:"sessions,omitempty"`
+	RTT      time.Duration `json:"rtt,omitempty"`
 }
 
 // EdgeAttach attaches or updates a remote edge endpoint on the daemon.
 type EdgeAttach struct {
-	Domain   string            `json:"domain"`
-	Hosts    map[string]string `json:"hosts,omitempty"` // "<box>/<port>" -> assigned hostname
-	Sessions int               `json:"sessions,omitempty"`
-	RTT      time.Duration     `json:"rtt,omitempty"`
+	Domain   string        `json:"domain"`
+	Sessions int           `json:"sessions,omitempty"`
+	RTT      time.Duration `json:"rtt,omitempty"`
 }

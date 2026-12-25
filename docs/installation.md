@@ -66,6 +66,8 @@ The module configures the host for `cyac`:
 
 Warning: `networking.nftables.flushRuleset = true` clears the host's nftables tables for `direct` services, networks, and boxes on every firewall reload until those units restart.
 
+If `net.bridge.bridge-nf-call-iptables` is `1` (Docker and Kubernetes usually set it), traffic inside a cyac network also passes the host's own firewall rules. A firewall that drops forwarded traffic by default, as Docker's can, then blocks it. Allow traffic that stays on a cyac bridge, for example with `iptables -I DOCKER-USER -i cyn+ -o cyn+ -j ACCEPT`.
+
 ## Releases and Versioning
 
 Versions follow [PrideVer](https://pridever.org) (`PROUD.DEFAULT.SHAME`) and are stored in [VERSION](../VERSION). Nix builds inject it via `-X main.version`; plain `go build` reports `dev`.

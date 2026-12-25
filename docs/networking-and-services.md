@@ -9,7 +9,7 @@ Each `cynetwork` creates an IPv4-only bridge (`cyn<number>`) with a `/24` subnet
 - The tenant's router uses `.1`.
 - Boxes use `.3` through `.254` (**252** addresses).
 - Boxes receive no IPv6 addresses, including link-local.
-- The host has no IP address on the bridge (`addrgenmode none`), drops all input and forward traffic on `cyn*`, and does not forward between bridges.
+- The host has no IP address on the bridge (`addrgenmode none`), drops all input from `cyn*`, and does not forward to or from a bridge.
 - `nftables` pins every bridge port to its assigned MAC and IPv4 address so a box cannot spoof another address.
 - A network without `Route=` is sealed: its boxes reach only each other, and it has no resolver.
 
