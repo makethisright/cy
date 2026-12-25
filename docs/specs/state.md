@@ -60,7 +60,7 @@ A change goes through these steps:
 4. Stop units that are gone, write the others, and reload systemd.
 5. Write the resolvers' zones, and update the running routers and services.
 
-If step 4 or 5 fails, the change stays saved. The command prints the error and the daemon logs it. The next change, or a restart of the daemon, writes the units again.
+If step 4 or 5 fails, the change stays saved. The command prints the error and the daemon logs it. The next change, or a restart of the daemon, writes the units again. The next change also updates the routers and services that this one failed to update. After a restart of the daemon, run `systemctl restart cradle-router@<tenant>` instead.
 
 ### Running routers
 

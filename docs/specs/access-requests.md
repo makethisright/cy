@@ -39,7 +39,7 @@ The daemon refuses a request if:
 - a name is not a full DNS name;
 - a name already has a route, to this service or another one;
 - `cradle attach` would refuse the route, for example because the service does not exist;
-- a name is `<service>.cyac.internal`, and the request is for another service;
+- a name is `<service>.cyac.internal`, and the request is for another service, or that service is an exit;
 - no service is given, and the network doesn't use exactly one exit. For `<service>.cyac.internal`, that service is the default;
 - no service is given, and the network has a `default` route: the name is reachable already;
 - the box has **10** pending requests, or made **30** requests in the last hour.
@@ -94,7 +94,7 @@ The daemon forgets an approval when its route is gone, also after `cradle detach
 
 ## State
 
-`state.db` gets version **2**, with three tables:
+`state.db` has three tables for this:
 
 | Table | Contains |
 | :--- | :--- |

@@ -7,9 +7,8 @@
 // exit, or is refused if it has none.
 //
 // The resolver can't read the conf (it is root's, and holds more than
-// names), so `cradle run start` writes each router's zone to a file the
-// resolver rereads: a name follows the conf as of the last start of any
-// object.
+// names), so the daemon writes each router's zone to a file after every
+// change, which the resolver rereads.
 package dns
 
 import (

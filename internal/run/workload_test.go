@@ -169,6 +169,33 @@ func TestBoxNoImage(t *testing.T) {
 	}
 }
 
+// A disk copied by hand comes with the image.json of another box, or with one
+// that has no name. Neither makes the box touch another's disks.
+func TestBoxCopiedDisk(t *testing.T) {
+	for _, meta := range []string{
+		`{"name":"b","init":["/sbin/init"],"kept_volumes":["/home"]}`,
+		`{"init":["/sbin/init"],"kept_volumes":["/home"]}`,
+	} {
+		r, _, _ := workloadRunner(t, map[string]string{
+			"lab.network": sealed,
+			"a.box":       "[Box]\nNetwork=lab\n",
+		})
+		zfs := fakeZFS(t, true)
+		dumpe2fs := "#!/bin/sh\necho 'Block count: 1099511627776'\necho 'Block size: 4096'\n"
+		if err := os.WriteFile(filepath.Join(filepath.Dir(zfs), "dumpe2fs"), []byte(dumpe2fs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		seeded(t, r.State, "a", meta)
+		if err := r.Start(context.Background(), "box", "a"); err != nil {
+			t.Fatal(err)
+		}
+		calls, _ := os.ReadFile(zfs)
+		if !strings.Contains(string(calls), " tank/cradle/boxes/a/data\n") || strings.Contains(string(calls), "boxes/b") || strings.Contains(string(calls), "boxes//") {
+			t.Errorf("%s: %s", meta, calls)
+		}
+	}
+}
+
 // A box whose zvol exists without its saved image defaults is left alone,
 // never destroyed and reseeded.
 func TestBoxKeepsUnknownDisk(t *testing.T) {

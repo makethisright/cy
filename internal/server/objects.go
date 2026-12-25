@@ -322,17 +322,23 @@ func (s *Server) unitConfig(r *http.Request) (any, error) {
 
 // box returns the box name.
 func (s *Server) box(name string) (*conf.Box, error) {
+	_, b, err := s.loadBox(name)
+	return b, err
+}
+
+// loadBox is box, with the Config that has it, and so also its network.
+func (s *Server) loadBox(name string) (*conf.Config, *conf.Box, error) {
 	c, probs, err := s.State.Load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, p := range probs {
 		if p.Kind == conf.KindBox && p.Name == name {
-			return nil, p
+			return nil, nil, p
 		}
 	}
 	if b := c.Boxes[name]; b != nil {
-		return b, nil
+		return c, b, nil
 	}
-	return nil, fmt.Errorf("no box %q", name)
+	return nil, nil, fmt.Errorf("no box %q", name)
 }

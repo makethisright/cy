@@ -231,11 +231,7 @@ func addTool[In, Out any](srv *mcp.Server, calls chan struct{}, t *mcp.Tool, fn 
 }
 
 func (s *Server) accessOf(box string) (accessResult, error) {
-	b, err := s.box(box)
-	if err != nil {
-		return accessResult{}, err
-	}
-	c, _, err := s.State.Load()
+	c, b, err := s.loadBox(box)
 	if err != nil {
 		return accessResult{}, err
 	}

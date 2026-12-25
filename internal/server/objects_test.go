@@ -390,3 +390,27 @@ func TestUnitConfig(t *testing.T) {
 		}
 	}
 }
+
+// What a change fails to update follows with the next one, whatever that
+// changes.
+func TestApplyBehind(t *testing.T) {
+	const routes = "/v1/objects/network/dev/routes"
+	for _, fail := range []string{"daemon-reload", "reload cradle-router"} {
+		s := testServer(t)
+		mustCall(t, s.Handler(), "PUT", routes, api.Attach{Service: "direct"}, nil)
+		started(t, s, "network/dev", "router/default")
+		f := fakeSystemctl(t)
+		f.fail, s.reloadDue = fail, true
+		if err := refused(t, s, "PUT", routes, api.Attach{Service: "direct", Names: []string{"a.com"}}); !strings.Contains(err, "saved, but not applied") {
+			t.Errorf("%s: %s", fail, err)
+		}
+		f.fail, f.calls = "", nil
+		for range 2 {
+			mustCall(t, s.Handler(), "PATCH", "/v1/objects/box/a", api.Patch{"CPU": {"2"}}, nil)
+		}
+		calls := slices.DeleteFunc(f.calls, func(c string) bool { return c == "daemon-reload" })
+		if want := []string{"reload cradle-router@default.service"}; !slices.Equal(calls, want) {
+			t.Errorf("%s: systemctl %q, want %q", fail, calls, want)
+		}
+	}
+}

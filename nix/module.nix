@@ -190,7 +190,7 @@ in
         description = ''
           Port the proxy, or the edge, serves HTTPS on; the links cradle
           prints include it. Let's Encrypt only connects to 80 and 443, so
-          other ports need localCA, unless something forwards 443 to this one.
+          other ports need localCA.
         '';
       };
 

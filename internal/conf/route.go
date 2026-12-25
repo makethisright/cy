@@ -333,6 +333,10 @@ func (c *Config) checkTargets(routes []Route, visit func(string) error) error {
 		if r.Name == "" && !s.IsExit() {
 			return fmt.Errorf("service %s is not an exit, so it can't be the default route", r.Service)
 		}
+		// An exit would send lookups of the name to a resolver outside.
+		if own, ok := strings.CutSuffix(r.Name, "."+Domain); r.Name == Domain || ok && (!ValidName(own) || s.IsExit()) {
+			return fmt.Errorf("%s can't lead to service %s: under %s there is only <name>.%s, for a service that isn't an exit", r.Name, r.Service, Domain, Domain)
+		}
 	}
 	return nil
 }

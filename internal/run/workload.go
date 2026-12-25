@@ -183,6 +183,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if err := json.Unmarshal(raw, &b); err != nil {
 			return nil, err
 		}
+		b.Name = name // the file may be another box's, copied by hand
 		why, pinned, err := reseedWhy(ctx, st, name, w, &b)
 		if err != nil || why == "" {
 			return &b, errors.Join(err, st.Grow(name, int64(diskMB)<<20))

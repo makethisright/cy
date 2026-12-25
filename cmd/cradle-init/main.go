@@ -60,7 +60,7 @@ func main() {
 }
 
 // switchRoot mounts the box's disk at /newroot, mounts its volumes, sets up its API
-// filesystems and /run/cradle, and makes it the root.
+// filesystems and /run/cyac, and makes it the root.
 func switchRoot() (agent.Config, error) {
 	var cfg agent.Config
 	if err := syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, ""); err != nil {

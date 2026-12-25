@@ -234,7 +234,7 @@ The resolver identifies its client by source address and applies that client's r
 | Any other name, client has `default` | Forward it through the `default` exit. |
 | Any other name, no `default` | Refuse. |
 
-`<service>.cyac.internal` needs a `Route=` like any other name. Config must be rejected if a network has a box and a route with the same `cyac.internal` name.
+`<service>.cyac.internal` needs a `Route=` like any other name. Config must be rejected if a network has a box and a route with the same `cyac.internal` name. A route for a name under `cyac.internal` must be for `<name>.cyac.internal`, and must not lead to an exit, which would forward its lookups.
 
 Each router has its own resolver, with one cache per exit. Virtual IP answers have a TTL of **5 seconds**, so clients trigger a new mapping soon after the router restarts. The resolver restarts with the router, so it never treats a lost mapping as installed. A cached answer may be used while the exit is down: the connection that follows is dropped.
 

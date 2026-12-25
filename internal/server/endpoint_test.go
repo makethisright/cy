@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -212,6 +213,11 @@ func TestHTTPSPort(t *testing.T) {
 	}
 	if got := e.Hosts["web.a.west.test"].URL; got != "https://web.a.west.test" {
 		t.Errorf("edge URL %q", got)
+	}
+	var boxes []api.Box
+	mustCall(t, h, "GET", "/v1/boxes", nil, &boxes)
+	if want := map[string]string{"web.a.x.test": "https://web.a.x.test:8443", "web.a.west.test": "https://web.a.west.test"}; !maps.Equal(boxes[0].Route.URLs, want) {
+		t.Errorf("URLs %v", boxes[0].Route.URLs)
 	}
 	var tok api.Token
 	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a"}, &tok)

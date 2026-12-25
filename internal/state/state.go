@@ -411,15 +411,15 @@ func (s *Store) Change(live Live, fn func(Objects) error) (*Change, error) {
 // Check fails if Change would, but saves nothing.
 func (s *Store) Check(live Live, fn func(Objects) error) error {
 	ok := errors.New("ok")
-	if _, err := s.change(live, fn, ok); err != ok {
+	if _, err := s.change(live, fn, func(*sql.Tx) error { return ok }); err != ok {
 		return err
 	}
 	return nil
 }
 
-// change is Change, except that end, if it isn't nil, is the error to undo
-// everything with once it succeeded.
-func (s *Store) change(live Live, fn func(Objects) error, end error) (*Change, error) {
+// change is Change, except that then, if it isn't nil, runs last in the same
+// transaction. If it fails, nothing is saved.
+func (s *Store) change(live Live, fn func(Objects) error, then func(*sql.Tx) error) (*Change, error) {
 	ch := &Change{}
 	err := s.tx(func(tx *sql.Tx) error {
 		list, err := objects(tx)
@@ -486,7 +486,10 @@ func (s *Store) change(live Live, fn func(Objects) error, end error) (*Change, e
 		if err := forget(tx, ch.After, goneBoxes); err != nil {
 			return err
 		}
-		return cmp.Or(assign(tx, ch.After, live), end)
+		if err := assign(tx, ch.After, live); err != nil || then == nil {
+			return err
+		}
+		return then(tx)
 	})
 	if err != nil {
 		return nil, err
