@@ -241,9 +241,10 @@ func hostForward(hostIf, dns, uplink string) string {
 // Network is the plan for cynetwork@<n>: the bridge, which the host has
 // no address on (the proxy reaches boxes from inside them, see
 // driver.Runtime.Dial), a host firewall in case it gets one anyway, and
-// the leg into the gateway (.1), if there is one. If it comes
-// back while boxes and services on it kept running, it puts their ports,
-// which outlive the bridge, back on it.
+// the leg into the gateway (.1), if there is one. The firewall lets
+// through what stays on the bridge, which it sees if br_netfilter is on.
+// If it comes back while boxes and services on it kept running, it puts
+// their ports, which outlive the bridge, back on it.
 func Network(c *conf.Config, n *conf.Network) Plan {
 	var p Plan
 	br := bridge(n)
@@ -257,6 +258,7 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 	}
 	chain forward {
 		type filter hook forward priority 0; policy accept;
+		iifname %[1]q oifname %[1]q accept
 		iifname %[1]q drop
 		oifname %[1]q drop
 	}
@@ -298,10 +300,8 @@ func networkLeg(p *Plan, n *conf.Network) {
 	hostIf, leg := networkLegName(n), fmt.Sprintf("n%d", n.Index)
 	p.ip("", "link", "add", hostIf, "type", "veth", "peer", "name", leg, "netns", ns)
 	p.attach(hostIf, bridge(n))
-	if len(n.Routes) > 0 {
-		// Members keep their ARP entry for .1 when the router restarts.
-		p.ip(ns, "link", "set", leg, "address", MAC(n.Router()))
-	}
+	// Members keep their ARP entry for .1 when the gateway restarts.
+	p.ip(ns, "link", "set", leg, "address", MAC(n.Router()))
 	p.addrUp(ns, leg, netip.PrefixFrom(n.Router(), 24))
 }
 

@@ -58,6 +58,7 @@ up:
   [if /sys/class/net/cyn1]  ip link add cynl1 type veth peer name n1 netns cygw-out
   [if /sys/class/net/cyn1]  ip link set cynl1 master cyn1
   [if /sys/class/net/cyn1]  ip link set cynl1 up
+  [if /sys/class/net/cyn1]  ip -n cygw-out link set n1 address 02:c7:ac:00:01:01
   [if /sys/class/net/cyn1]  ip -n cygw-out addr add 10.42.1.1/24 dev n1
   [if /sys/class/net/cyn1]  ip -n cygw-out link set n1 up
 down:
@@ -134,6 +135,7 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
+    		iifname "cyn0" oifname "cyn0" accept
     		iifname "cyn0" drop
     		oifname "cyn0" drop
     	}
@@ -163,6 +165,7 @@ up:
     	}
     	chain forward {
     		type filter hook forward priority 0; policy accept;
+    		iifname "cyn1" oifname "cyn1" accept
     		iifname "cyn1" drop
     		oifname "cyn1" drop
     	}
@@ -171,6 +174,7 @@ up:
   ip link add cynl1 type veth peer name n1 netns cygw-out
   ip link set cynl1 master cyn1
   ip link set cynl1 up
+  ip -n cygw-out link set n1 address 02:c7:ac:00:01:01
   ip -n cygw-out addr add 10.42.1.1/24 dev n1
   ip -n cygw-out link set n1 up
   [if /sys/class/net/cyb1-3]  ip link set cyb1-3 master cyn1
