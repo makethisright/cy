@@ -142,6 +142,7 @@ const (
 
 type Route struct {
 	Hosts     map[string]int    `json:"hosts"`                // host → port in the box
+	URLs      map[string]string `json:"urls"`                 // host → URL
 	Public    []string          `json:"public,omitempty"`     // hosts that take no token
 	Endpoints map[string]string `json:"endpoints,omitempty"`  // host → endpoint name
 	Ports     map[string]int    `json:"ports,omitempty"`      // logical port name → port in the box

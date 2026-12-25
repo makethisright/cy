@@ -147,6 +147,7 @@ func TestRequestsPagePost(t *testing.T) {
 		{"Sec-Fetch-Site": "cross-site"},
 		{"Origin": "https://web.b.boxes.example.com"},
 		{"Origin": "null"},
+		{},
 	} {
 		if w := visit(s, "POST", requestsPath+"/7", hdr, "yes", approve); w.Code != http.StatusForbidden {
 			t.Errorf("%v: %d", hdr, w.Code)

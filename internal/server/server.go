@@ -64,6 +64,9 @@ type Server struct {
 	// ask the API for them, so nothing that answers those may take it.
 	changeMu  sync.Mutex
 	reloadDue bool // systemd hasn't read the units since they changed
+	// behind has the routers and services (conf.Label) that the last change
+	// failed to update, with the Config they still follow.
+	behind map[string]*conf.Config
 
 	syncMu sync.Mutex // serializes SyncBoxFiles
 
@@ -236,10 +239,11 @@ func (s *Server) list(r *http.Request) (any, error) {
 			v.IP = b.Address.String()
 		}
 		if rt, ok := routes[name]; ok {
-			ar := &api.Route{Hosts: map[string]int{}, Ports: maps.Clone(rt.Ports), PortNames: map[string]string{}}
+			ar := &api.Route{Hosts: map[string]int{}, URLs: map[string]string{}, Ports: maps.Clone(rt.Ports), PortNames: map[string]string{}}
 			for _, ep := range eps {
 				forRouteHosts(ep, name, rt, func(n, h string) {
 					ar.Hosts[h] = rt.Ports[n]
+					ar.URLs[h] = ep.url(h)
 					ar.PortNames[h] = n
 					if rt.Public[n] {
 						ar.Public = append(ar.Public, h)

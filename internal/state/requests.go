@@ -143,33 +143,44 @@ func (s *Store) Annotate(id int64, note string) error {
 	})
 }
 
-// Decide makes pending request id approved or denied, and returns it. For an
-// approved one, its routes must have been added before: they are recorded as
-// its approvals.
-func (s *Store) Decide(id int64, status, by, note string) (r api.Request, err error) {
-	now := time.Now().Unix()
-	err = s.tx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE requests SET status = ?, decided_by = ?, note = ?, decided = ? WHERE id = ? AND status = ?`, status, by, note, now, id, api.Pending)
+// Deny makes pending request id denied.
+func (s *Store) Deny(id int64, by, note string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := decide(tx, id, api.Denied, by, note)
+		return err
+	})
+}
+
+// Approve makes pending request id approved, together with the change fn,
+// which adds its routes. They are recorded as its approvals.
+func (s *Store) Approve(live Live, id int64, by, note string, fn func(Objects) error) (*Change, error) {
+	return s.change(live, fn, func(tx *sql.Tx) error {
+		r, err := decide(tx, id, api.Approved, by, note)
 		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return ErrNoRequest
-		}
-		if r, err = request(tx, id); err != nil || status != api.Approved {
 			return err
 		}
 		for _, name := range r.Names {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO approvals (network, name, service, tenant, box, approved_by, approved) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				r.Network, name, r.Service, conf.TenantOf(r.Network), r.Box, by, now); err != nil {
+				r.Network, name, r.Service, conf.TenantOf(r.Network), r.Box, by, r.Decided.Unix()); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	return r, err
+}
+
+func decide(tx *sql.Tx, id int64, status, by, note string) (api.Request, error) {
+	res, err := tx.Exec(`UPDATE requests SET status = ?, decided_by = ?, note = ?, decided = ? WHERE id = ? AND status = ?`,
+		status, by, note, time.Now().Unix(), id, api.Pending)
+	if err != nil {
+		return api.Request{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return api.Request{}, err
+	} else if n == 0 {
+		return api.Request{}, ErrNoRequest
+	}
+	return request(tx, id)
 }
 
 // Approvals lists the routes that approved requests added, and that still

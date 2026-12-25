@@ -170,6 +170,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if err := json.Unmarshal(raw, &b); err != nil {
 			return nil, err
 		}
+		b.Name = name // the file may be another box's, copied by hand
 		if err := st.Recover(name); err != nil {
 			return nil, err
 		}

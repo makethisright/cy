@@ -46,12 +46,27 @@ func TestRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	setRoutes(t, s, "dev", "default service:direct", "a.com service:direct", "b.com service:direct")
-	got, err := s.Decide(a.ID, api.Approved, "me", "fine")
+	approve := func(id int64) error {
+		_, err := s.Approve(none, id, "me", "fine", func(objs Objects) error {
+			o, err := objs.Get(conf.KindNetwork, "dev")
+			o.Set("Route", append(o.Get("Route"), "a.com service:direct", "b.com service:direct")...)
+			objs.Put(o)
+			return err
+		})
+		return err
+	}
+	// Neither the routes nor the decision is saved without the other.
+	if err := approve(99); !errors.Is(err, ErrNoRequest) {
+		t.Errorf("approved nothing: %v", err)
+	}
+	if err := approve(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Request(a.ID)
 	if err != nil || got.Status != api.Approved || got.By != "me" || got.Note != "fine" || got.Decided.IsZero() {
 		t.Errorf("%+v, %v", got, err)
 	}
-	if _, err := s.Decide(a.ID, api.Denied, "you", ""); !errors.Is(err, ErrNoRequest) {
+	if err := s.Deny(a.ID, "you", ""); !errors.Is(err, ErrNoRequest) {
 		t.Errorf("decided twice: %v", err)
 	}
 	if err := s.Annotate(a.ID, "late"); err != nil {

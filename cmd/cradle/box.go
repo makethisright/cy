@@ -229,8 +229,8 @@ func listRoutes(q, box string) error {
 			if slices.Contains(b.Route.Public, h) {
 				access = "public"
 			}
-			fmt.Fprintf(w, "%s\t%s\thttps://%s\t%d\t%s\t%s\n",
-				shortName(b.Name), b.Route.PortNames[h], h, b.Route.Hosts[h], access, cmp.Or(b.Route.Endpoints[h], proxy.LocalEdge))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
+				shortName(b.Name), b.Route.PortNames[h], b.Route.URLs[h], b.Route.Hosts[h], access, cmp.Or(b.Route.Endpoints[h], proxy.LocalEdge))
 		}
 	}
 	return w.Flush()

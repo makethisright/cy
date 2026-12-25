@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -87,9 +88,14 @@ func (s *Server) writeUnits(c *conf.Config, probs []conf.Problem) error {
 // returns an error with a Change, the change is saved but not all of it is
 // applied.
 func (s *Server) change(fn func(state.Objects) error) (*state.Change, error) {
+	return s.save(func() (*state.Change, error) { return s.State.Change(s.Run.InUse, fn) })
+}
+
+// save is change, for a fn that saves the change itself.
+func (s *Server) save(fn func() (*state.Change, error)) (*state.Change, error) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
-	ch, err := s.State.Change(s.Run.InUse, fn)
+	ch, err := fn()
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +107,20 @@ func (s *Server) change(fn func(state.Objects) error) (*state.Change, error) {
 }
 
 func (s *Server) apply(ch *state.Change) error {
+	// Every router and service is behind until its update below succeeds.
+	behind := map[string]*conf.Config{}
+	note := func(kind, name string) {
+		label := conf.Label(kind, name)
+		behind[label] = cmp.Or(s.behind[label], ch.Before)
+	}
+	for _, tenant := range ch.After.RouterTenants() {
+		note(conf.KindRouter, tenant)
+	}
+	for name := range ch.After.Services {
+		note(conf.KindService, name)
+	}
+	s.behind = behind
+
 	if err := s.writeUnits(ch.After, ch.Problems); err != nil {
 		return err
 	}
@@ -108,11 +128,19 @@ func (s *Server) apply(ch *state.Change) error {
 		return err
 	}
 	var errs []error
+	update := func(kind, name string, fn func(*state.Change, string) error) {
+		label := conf.Label(kind, name)
+		if err := fn(&state.Change{Before: behind[label], After: ch.After}, name); err != nil {
+			errs = append(errs, err)
+			return
+		}
+		delete(behind, label)
+	}
 	for _, tenant := range ch.After.RouterTenants() {
-		errs = append(errs, s.updateRouter(ch, tenant))
+		update(conf.KindRouter, tenant, s.updateRouter)
 	}
 	for _, name := range slices.Sorted(maps.Keys(ch.After.Services)) {
-		errs = append(errs, s.updateService(ch, name))
+		update(conf.KindService, name, s.updateService)
 	}
 	return errors.Join(append(errs, s.notifyRoutes())...)
 }

@@ -29,7 +29,7 @@ type Decider interface {
 
 const (
 	maxNames     = 20
-	maxReason    = 1000      // characters
+	maxReason    = 1000      // characters, of a box and of a decision model
 	maxPrompt    = 256 << 10 // bytes
 	judgeTimeout = 45 * time.Second
 
@@ -39,11 +39,7 @@ const (
 // ask saves a request of box for its network to reach names. Without service,
 // it is the one that the names or the network's routes lead to.
 func (s *Server) ask(box string, names []string, service, reason string) (api.Request, error) {
-	b, err := s.box(box)
-	if err != nil {
-		return api.Request{}, err
-	}
-	c, _, err := s.State.Load()
+	c, b, err := s.loadBox(box)
 	if err != nil {
 		return api.Request{}, err
 	}
@@ -94,9 +90,6 @@ func (s *Server) ask(box string, names []string, service, reason string) (api.Re
 // serviceFor is the service, by its name in the tenant, that names of network
 // n go through: service, if it is given.
 func serviceFor(c *conf.Config, n *conf.Network, names []string, service string) (string, error) {
-	if service != "" && !conf.ValidName(service) {
-		return "", fmt.Errorf("invalid service name %q", service)
-	}
 	for _, name := range names {
 		own, internal := strings.CutSuffix(name, "."+conf.Domain)
 		if !internal {
@@ -110,6 +103,9 @@ func serviceFor(c *conf.Config, n *conf.Network, names []string, service string)
 		}
 	}
 	if service != "" {
+		if !conf.ValidName(service) {
+			return "", fmt.Errorf("invalid service name %q", service)
+		}
 		return service, nil
 	}
 	var exits []string
@@ -192,6 +188,9 @@ func (s *Server) judge(r api.Request, p api.Policy) {
 		slog.Error("the decision model didn't decide", "id", r.ID, "model", p.Model, "error", err)
 		ans = decision.Answer{Decision: decision.Ask, Reason: "The decision model didn't answer."}
 	}
+	if note := []rune(ans.Reason); len(note) > maxReason {
+		ans.Reason = string(note[:maxReason]) + "…"
+	}
 	if ans.Decision != decision.Ask {
 		if _, err = s.decide(r.ID, ans.Decision == decision.Approve, "model "+p.Model, ans.Reason); err == nil {
 			return
@@ -241,20 +240,22 @@ func (s *Server) decide(id int64, approve bool, by, note string) (api.Request, e
 	if r.Status != api.Pending {
 		return r, fmt.Errorf("request %d is already %s by %s", id, r.Status, r.By)
 	}
-	status := api.Denied
-	var unapplied error
 	if approve {
-		status = api.Approved
-		ch, err := s.change(grant(r))
+		var ch *state.Change
+		ch, err = s.save(func() (*state.Change, error) {
+			return s.State.Approve(s.Run.InUse, id, by, note, grant(r))
+		})
 		if ch == nil {
 			return r, err
 		}
-		unapplied = err
-	}
-	if r, err = s.State.Decide(id, status, by, note); err != nil {
+	} else if err := s.State.Deny(id, by, note); err != nil {
 		return r, err
 	}
-	slog.Info("access decided", "id", id, "status", status, "by", by, "box", r.Box, "network", r.Network, "service", r.Service, "names", r.Names)
+	unapplied := err
+	if r, err = s.State.Request(id); err != nil {
+		return r, err
+	}
+	slog.Info("access decided", "id", id, "status", r.Status, "by", by, "box", r.Box, "network", r.Network, "service", r.Service, "names", r.Names)
 	s.announce()
 	return r, unapplied
 }
@@ -421,25 +422,25 @@ func (s *Server) Revoke(_ context.Context, tokens []string, route api.Access) er
 		return err
 	}
 	who := by[conf.TenantOf(route.Network)]
-	s.decideMu.Lock()
-	defer s.decideMu.Unlock()
-	approvals, err := s.State.Approvals()
-	if err != nil {
-		return err
-	}
-	if who == "" || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
-		return fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
-	}
-	ch, err := s.change(func(objs state.Objects) error {
-		network, err := objs.Get(conf.KindNetwork, route.Network)
+	ch, err := s.save(func() (*state.Change, error) {
+		approvals, err := s.State.Approvals()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := network.Detach(conf.NameOf(route.Service), []string{route.Name}); err != nil {
-			return err
+		if who == "" || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
+			return nil, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
 		}
-		objs.Put(network)
-		return nil
+		return s.State.Change(s.Run.InUse, func(objs state.Objects) error {
+			network, err := objs.Get(conf.KindNetwork, route.Network)
+			if err != nil {
+				return err
+			}
+			if err := network.Detach(conf.NameOf(route.Service), []string{route.Name}); err != nil {
+				return err
+			}
+			objs.Put(network)
+			return nil
+		})
 	})
 	if ch != nil {
 		slog.Info("access revoked", "network", route.Network, "service", route.Service, "name", route.Name, "by", who)

@@ -105,6 +105,8 @@ func TestAsk(t *testing.T) {
 		"routed, elsewhere": {routes: named, names: []string{"known.com"}, service: "vpn", err: "already has a route"},
 		"other's name":      {routes: named, names: []string{"api.cyac.internal"}, service: "vpn", err: "only leads to service api"},
 		"mixed":             {routes: named, names: []string{"api.cyac.internal", "new.com", "vpn.cyac.internal"}, err: "only leads to"},
+		"no service's name": {routes: named, names: []string{"direct.acme.cyac.internal"}, err: "invalid service"},
+		"an exit's name":    {routes: named, names: []string{"vpn.cyac.internal"}, err: "can't lead to service vpn"},
 		"no service":        {routes: named, names: []string{"new.com"}, service: "nope", err: "not usable"},
 		"other tenant's":    {routes: named, names: []string{"new.com"}, service: "x.acme", err: "invalid service"},
 		"a box's name":      {routes: named, names: []string{"b.cyac.internal"}, err: "service b"},
@@ -314,6 +316,7 @@ func TestJudge(t *testing.T) {
 		"approve": {fakeDecider{ans: decision.Answer{Decision: decision.Approve, Reason: "fine"}}, api.Approved, "model m", "fine"},
 		"deny":    {fakeDecider{ans: decision.Answer{Decision: decision.Deny, Reason: "no"}}, api.Denied, "model m", "no"},
 		"ask":     {fakeDecider{ans: decision.Answer{Decision: decision.Ask, Reason: "unsure"}}, api.Pending, "", "unsure"},
+		"long":    {fakeDecider{ans: decision.Answer{Decision: decision.Ask, Reason: strings.Repeat("ä", maxReason+1)}}, api.Pending, "", strings.Repeat("ä", maxReason) + "…"},
 		"error":   {fakeDecider{err: errors.New("secret detail")}, api.Pending, "", "The decision model didn't answer."},
 	} {
 		t.Run(name, func(t *testing.T) {

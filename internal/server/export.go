@@ -30,8 +30,8 @@ import (
 //	box/             its dataset's own files, as zfs send (see run.Export)
 //	disk/<disk>/     each of its disks (root, data, prev), as zfs send
 //
-// Its tokens and its address stay on the host: an import gets an address
-// on its first start, and tokens are made anew.
+// Its tokens and its address stay on the host: an import gets a new
+// address, and tokens are made anew.
 
 // systemctl runs systemctl; tests swap it out.
 var systemctl = func(args ...string) error { return sh.Run("systemctl", args...) }

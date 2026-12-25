@@ -67,7 +67,8 @@ func (s *Server) serveRequests(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if fromElsewhere(r) {
+	unknown := r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Origin") == ""
+	if fromElsewhere(r) || r.Method == http.MethodPost && unknown {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
@@ -98,7 +99,7 @@ func (s *Server) serveRequests(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
-		if err := s.changeAccess(r, tokens, id); err != nil {
+		if err := s.changeAccess(r, tokens); err != nil {
 			s.showRequests(w, r, tokens, id, err)
 			return
 		}
@@ -109,7 +110,7 @@ func (s *Server) serveRequests(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) changeAccess(r *http.Request, tokens []string, id int64) error {
+func (s *Server) changeAccess(r *http.Request, tokens []string) error {
 	f := r.PostForm
 	switch do := f.Get("do"); do {
 	case "approve", "deny":
