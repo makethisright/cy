@@ -69,6 +69,8 @@ The module configures the host for `cradle`:
 
 Warning: `networking.nftables.flushRuleset = true` clears the host's nftables tables for `direct` services, networks, and boxes on every firewall reload until those units restart.
 
+If `net.bridge.bridge-nf-call-iptables` is `1` (Docker and Kubernetes usually set it), traffic inside a cradle network also passes the host's own firewall rules. A firewall that drops forwarded traffic by default, as Docker's can, then blocks it. Allow traffic that stays on a cradle bridge, for example with `iptables -I DOCKER-USER -i crn+ -o crn+ -j ACCEPT`.
+
 ### Running Beside cyac
 
 `cradle` was called `cyac`, and still is on `main`. Both can run on one NixOS host. Their units, users, directories, sockets, network interfaces, nftables tables and address ranges (`10.42.0.0/16` for `cyac`, `10.44.0.0/16` for `cradle`) differ. Give `cradle` its own ZFS dataset, domain and proxy ports:

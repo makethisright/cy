@@ -20,7 +20,7 @@ func TestEndpointRegistryAndAPI(t *testing.T) {
 		t.Fatalf("initial endpoints: %+v", eps)
 	}
 
-	// Cannot attach or detach local, or attach invalid names or duplicate hosts.
+	// Cannot attach or detach local, or attach invalid names.
 	for _, tc := range []struct {
 		method, path string
 		body         any
@@ -28,24 +28,28 @@ func TestEndpointRegistryAndAPI(t *testing.T) {
 		{"PUT", "/v1/endpoints/local", api.EdgeAttach{Domain: "other.test"}},
 		{"PUT", "/v1/endpoints/BAD_NAME", api.EdgeAttach{Domain: "west.test"}},
 		{"DELETE", "/v1/endpoints/local", nil},
-		{"PUT", "/v1/endpoints/perimeter", api.EdgeAttach{
-			Domain: "perimeter.example.com",
-			Hosts:  map[string]string{"a/web": "dup.perimeter.example.com", "b/web": "DUP.perimeter.example.com"},
-		}},
 	} {
 		if code := call(t, h, tc.method, tc.path, tc.body, nil); code == 200 {
 			t.Errorf("%s %s unexpectedly succeeded", tc.method, tc.path)
 		}
 	}
 
-	mustCall(t, h, "PUT", "/v1/endpoints/perimeter", api.EdgeAttach{
-		Domain: "perimeter.example.com", Hosts: map[string]string{"a/web": "web.a-f00d.perimeter.example.com"}, Sessions: 2,
-	}, nil)
-	if host, ok := s.EndpointHost("perimeter", "a", "web"); !ok || host != "web.a-f00d.perimeter.example.com" {
-		t.Errorf("assigned host = %q %v", host, ok)
+	// The connector repeats its attach; only the first changes the routes.
+	changes := 0
+	s.RoutesChanged = func() error { changes++; return nil }
+	for range 2 {
+		mustCall(t, h, "PUT", "/v1/endpoints/perimeter", api.EdgeAttach{
+			Domain: "perimeter.example.com", Sessions: 2,
+		}, nil)
+	}
+	if changes != 1 {
+		t.Errorf("two equal attaches changed the routes %d times", changes)
+	}
+	if host, ok := s.EndpointHost("perimeter", "a", "web"); !ok || host != "web.a.perimeter.example.com" {
+		t.Errorf("host = %q %v", host, ok)
 	}
 	if host, ok := s.EndpointHost("perimeter", "a", "api"); !ok || host != "api.a.perimeter.example.com" {
-		t.Errorf("preferred host = %q %v", host, ok)
+		t.Errorf("host = %q %v", host, ok)
 	}
 
 	mustCall(t, h, "DELETE", "/v1/endpoints/perimeter", nil, nil)
@@ -62,9 +66,7 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	s := testServer(t)
 	h := s.Handler()
 
-	mustCall(t, h, "PUT", "/v1/endpoints/perimeter", api.EdgeAttach{
-		Domain: "perimeter.test", Hosts: map[string]string{"a/web": "web.a-1234.perimeter.test"},
-	}, nil)
+	mustCall(t, h, "PUT", "/v1/endpoints/perimeter", api.EdgeAttach{Domain: "perimeter.test"}, nil)
 
 	var e api.Exposed
 	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}}, &e)
@@ -73,12 +75,12 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	}
 	e = api.Exposed{}
 	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}, Edges: []string{"perimeter"}}, &e)
-	if len(e.Hosts) != 1 || e.Hosts["web.a-1234.perimeter.test"].Endpoint != "perimeter" {
+	if len(e.Hosts) != 1 || e.Hosts["web.a.perimeter.test"].Endpoint != "perimeter" {
 		t.Fatalf("perimeter-only exposed: %+v", e)
 	}
 	e = api.Exposed{}
 	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}, Edges: []string{"local", "perimeter"}}, &e)
-	if len(e.Hosts) != 2 || e.Hosts["web.a.x.test"].Endpoint != "local" || e.Hosts["web.a-1234.perimeter.test"].Endpoint != "perimeter" {
+	if len(e.Hosts) != 2 || e.Hosts["web.a.x.test"].Endpoint != "local" || e.Hosts["web.a.perimeter.test"].Endpoint != "perimeter" {
 		t.Fatalf("both exposed: %+v", e)
 	}
 	e = api.Exposed{}
@@ -97,13 +99,13 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 		t.Errorf("local token: %+v", localTok)
 	}
 	if edgeTok.Login != "https://perimeter.test/__cradle/login?token="+edgeTok.Secret ||
-		!slices.Equal(edgeTok.Hosts, []string{"https://api.a.perimeter.test", "https://web.a-1234.perimeter.test"}) {
+		!slices.Equal(edgeTok.Hosts, []string{"https://api.a.perimeter.test", "https://web.a.perimeter.test"}) {
 		t.Errorf("edge token: %+v", edgeTok)
 	}
 
 	routes := exposed(t, s)
 	info := boxInfoForEndpoints("a", s.Domain, s.activeEndpoints(), routes["a"])
-	if info.Ports["web"].Host != "web.a-1234.perimeter.test" || !reflect.DeepEqual(info.Ports["web"].Hosts, []string{"web.a-1234.perimeter.test", "web.a.x.test"}) {
+	if info.Ports["web"].Host != "web.a.perimeter.test" || !reflect.DeepEqual(info.Ports["web"].Hosts, []string{"web.a.perimeter.test", "web.a.x.test"}) {
 		t.Errorf("boxInfo web: %+v", info.Ports["web"])
 	}
 	if info.Ports["api"].Host != "api.a.perimeter.test" || info.Ports["api"].Hosts != nil {
@@ -144,7 +146,7 @@ func TestEdgeValidationLoginAndPortNames(t *testing.T) {
 		t.Error("created token for invalid edge")
 	}
 
-	mustCall(t, h, "PUT", "/v1/endpoints/west", api.EdgeAttach{Domain: "west.test", Hosts: map[string]string{"a/api": "custom.west.test"}}, nil)
+	mustCall(t, h, "PUT", "/v1/endpoints/west", api.EdgeAttach{Domain: "west.test"}, nil)
 	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"api": 3000}, Edges: []string{"west"}}, nil)
 
 	var boxes []api.Box
@@ -155,20 +157,20 @@ func TestEdgeValidationLoginAndPortNames(t *testing.T) {
 			boxA = &boxes[i]
 		}
 	}
-	if boxA == nil || boxA.Route == nil || boxA.Route.Ports["api"] != 3000 || boxA.Route.PortNames["custom.west.test"] != "api" {
+	if boxA == nil || boxA.Route == nil || boxA.Route.Ports["api"] != 3000 || boxA.Route.PortNames["api.a.west.test"] != "api" {
 		t.Fatalf("boxA route: %+v", boxA)
 	}
 
 	var tok api.Token
 	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: "a", Edges: []string{"local", "west"}}, &tok)
-	wantLogin := "https://west.test/__cradle/login?to=custom.west.test&token=" + tok.Secret
-	if tok.Login != wantLogin || !slices.Equal(tok.Hosts, []string{"https://custom.west.test"}) {
+	wantLogin := "https://west.test/__cradle/login?to=api.a.west.test&token=" + tok.Secret
+	if tok.Login != wantLogin || !slices.Equal(tok.Hosts, []string{"https://api.a.west.test"}) {
 		t.Errorf("multi-edge token = %+v, want login %q", tok, wantLogin)
 	}
 
 	var inferred api.Exposed
 	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{}, &inferred)
-	if len(inferred.Hosts) != 2 || inferred.Hosts["api.a.x.test"].Endpoint != "local" || inferred.Hosts["custom.west.test"].Endpoint != "west" {
+	if len(inferred.Hosts) != 2 || inferred.Hosts["api.a.x.test"].Endpoint != "local" || inferred.Hosts["api.a.west.test"].Endpoint != "west" {
 		t.Errorf("inferred expose hosts = %+v", inferred.Hosts)
 	}
 }

@@ -37,6 +37,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -527,17 +528,22 @@ func (s *Server) KnownNamesOnly(getCert func(*tls.ClientHelloInfo) (*tls.Certifi
 	}
 }
 
+func isOwnPath(clean string) bool {
+	return strings.HasPrefix(clean+"/", ownPrefix)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
+	clean := path.Clean("/" + r.URL.Path)
 	if s.isRoot(r.Host) {
 		switch {
-		case r.URL.Path == "/":
+		case clean == "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(splash)
-		case r.URL.Path == loginPath:
+		case clean == loginPath:
 			s.rootLogin(w, r)
-		case isRequestsPath(r.URL.Path):
+		case isRequestsPath(r.URL.Path): // not clean: the page redirects to the path as it is
 			s.serveRequests(w, r)
 		default:
 			http.NotFound(w, r)
@@ -550,11 +556,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.HasPrefix(r.URL.Path, ownPrefix) {
-		if r.URL.Path == loginPath && !h.Public {
+	if isOwnPath(clean) {
+		if clean == loginPath && !h.Public {
 			s.hostLogin(w, r, h)
 			return
 		}
+		http.NotFound(w, r)
+		return
+	}
+	if r.URL.RawPath != "" && isOwnPath(path.Clean("/"+r.URL.RawPath)) {
 		http.NotFound(w, r)
 		return
 	}

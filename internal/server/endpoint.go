@@ -22,16 +22,10 @@ type endpoint struct {
 func (e endpoint) url(host string) string { return "https://" + proxy.AddPort(host, e.port) }
 
 func (e endpoint) hostFor(box, port string) (string, bool) {
-	if !e.Active {
+	if !e.Active || e.Domain == "" {
 		return "", false
 	}
-	if h := e.Hosts[box+"/"+port]; h != "" {
-		return h, true
-	}
-	if e.Domain != "" {
-		return proxy.Host(port, box, e.Domain), true
-	}
-	return "", false
+	return proxy.Host(port, box, e.Domain), true
 }
 
 func (s *Server) localEndpoint() endpoint {
@@ -59,11 +53,7 @@ func (s *Server) endpointStatuses() []api.EndpointStatus {
 	s.endpointMu.RLock()
 	defer s.endpointMu.RUnlock()
 	for _, name := range slices.Sorted(maps.Keys(s.remotes)) {
-		st := s.remotes[name].EndpointStatus
-		if len(st.Hosts) > 0 {
-			st.Hosts = maps.Clone(st.Hosts)
-		}
-		out = append(out, st)
+		out = append(out, s.remotes[name].EndpointStatus)
 	}
 	return out
 }
@@ -96,28 +86,19 @@ func (s *Server) attachEndpoint(r *http.Request) (any, error) {
 	if domain == "" {
 		return nil, errors.New("endpoint domain is required")
 	}
-	hosts := make(map[string]string, len(req.Hosts))
-	seen := make(map[string]bool, len(req.Hosts))
-	for k, v := range req.Hosts {
-		v = strings.TrimSuffix(strings.ToLower(v), ".")
-		if v == "" {
-			return nil, fmt.Errorf("empty host for %q", k)
-		}
-		if seen[v] {
-			return nil, fmt.Errorf("host %q is assigned to more than one port", v)
-		}
-		seen[v] = true
-		hosts[k] = v
-	}
 	s.endpointMu.Lock()
 	if s.remotes == nil {
 		s.remotes = map[string]endpoint{}
 	}
+	old := s.remotes[name]
 	s.remotes[name] = endpoint{EndpointStatus: api.EndpointStatus{
-		Name: name, Domain: domain, Active: true, Hosts: hosts, Sessions: req.Sessions, RTT: req.RTT,
+		Name: name, Domain: domain, Active: true, Sessions: req.Sessions, RTT: req.RTT,
 	}}
 	s.endpointMu.Unlock()
-	slog.Info("endpoint attached", "name", name, "domain", domain, "hosts", len(hosts))
+	if old.Active && old.Domain == domain {
+		return nil, nil // the connector repeats its attach every few seconds
+	}
+	slog.Info("endpoint attached", "name", name, "domain", domain)
 	return nil, s.notifyRoutes()
 }
 
@@ -128,7 +109,7 @@ func (s *Server) detachEndpoint(r *http.Request) (any, error) {
 	}
 	s.endpointMu.Lock()
 	if ep, ok := s.remotes[name]; ok {
-		ep.Active, ep.Hosts, ep.Sessions, ep.RTT = false, nil, 0, 0
+		ep.Active, ep.Sessions, ep.RTT = false, 0, 0
 		s.remotes[name] = ep
 	}
 	s.endpointMu.Unlock()
