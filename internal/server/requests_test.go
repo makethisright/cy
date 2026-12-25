@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/decision"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/decision"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 // requestServer is testServer, with routes for the network dev.
@@ -148,7 +148,7 @@ func TestDecide(t *testing.T) {
 	r := mustAsk(t, s, "a", "new.com")
 	var got api.Request
 	mustCall(t, h, "POST", "/v1/requests/"+itoa(r.ID)+"/approve", nil, &got)
-	if got.Status != api.Approved || got.By != byHost || got.URL != "https://x.test/__cyac/requests/1" {
+	if got.Status != api.Approved || got.By != byHost || got.URL != "https://x.test/__cradle/requests/1" {
 		t.Errorf("%+v", got)
 	}
 	want := []string{"known.com direct", "new.com direct"}
@@ -405,7 +405,7 @@ func TestApproverToken(t *testing.T) {
 // agent showed, and approves, all through the proxy.
 func TestApproveInBrowser(t *testing.T) {
 	s := requestServer(t, "known.com service:direct")
-	dir, err := os.MkdirTemp("", "cyac")
+	dir, err := os.MkdirTemp("", "cradle")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestApproveInBrowser(t *testing.T) {
 
 	w := open("GET", tok.Login, "")
 	cookies = w.Result().Cookies()
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/__cyac/requests" {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/__cradle/requests" {
 		t.Fatalf("login: %d to %q", w.Code, w.Header().Get("Location"))
 	}
 	if w := open("GET", r.URL, ""); w.Code != 200 || !strings.Contains(w.Body.String(), "new.com") {

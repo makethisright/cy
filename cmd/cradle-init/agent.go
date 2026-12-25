@@ -22,7 +22,7 @@ import (
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
-	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cradle/internal/agent"
 )
 
 var agentOOMProtected bool
@@ -227,7 +227,7 @@ func writeFileAtomic(ctx context.Context, path string, mode, dirMode os.FileMode
 	if err := os.Chmod(parent, dirMode); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(parent, ".cyac-*")
+	tmp, err := os.CreateTemp(parent, ".cradle-*")
 	if err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func handleRemoveFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDial dials a TCP address inside the VM and upgrades the HTTP
-// connection to a raw bidirectional stream (Upgrade: cyac-tcp).
+// connection to a raw bidirectional stream (Upgrade: cradle-tcp).
 func handleDial(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), agent.TCPUpgrade) {
 		http.Error(w, "upgrade required", http.StatusUpgradeRequired)
@@ -334,7 +334,7 @@ func handleExec(ws *agent.WSConn) {
 		return
 	}
 	if req == nil || req.Type != "start" || len(req.Args) == 0 {
-		_ = ws.WriteControl(agent.ExecMessage{Type: "error", Text: "cyac-init: expected start message with command"})
+		_ = ws.WriteControl(agent.ExecMessage{Type: "error", Text: "cradle-init: expected start message with command"})
 		sendExit(127)
 		return
 	}
@@ -349,7 +349,7 @@ func handleExec(ws *agent.WSConn) {
 	cmd.Env = []string{defaultEnv + ":/run/wrappers/bin:/run/current-system/sw/bin", "HOME=/root", "TERM=" + cmp.Or(req.Term, "xterm-256color")}
 	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: req.Rows, Cols: req.Cols})
 	if err != nil {
-		_ = ws.WriteControl(agent.ExecMessage{Type: "error", Text: "cyac-init: " + err.Error()})
+		_ = ws.WriteControl(agent.ExecMessage{Type: "error", Text: "cradle-init: " + err.Error()})
 		sendExit(127)
 		return
 	}

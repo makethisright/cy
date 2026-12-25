@@ -2,8 +2,6 @@ package conf
 
 import (
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -47,10 +45,10 @@ const (
 
 func TestBuild(t *testing.T) {
 	c, errs := load(t, map[string]string{
-		"dev.cynetwork":     dev,
-		"nanogpt.cyservice": injector,
-		"mullvad.cyservice": tunnel,
-		"a.cybox":           bx,
+		"dev.network":     dev,
+		"nanogpt.service": injector,
+		"mullvad.service": tunnel,
+		"a.box":           bx,
 	})
 	if len(errs) != 0 {
 		t.Fatalf("problems: %v", errs)
@@ -87,18 +85,18 @@ func TestBuild(t *testing.T) {
 
 func TestTenants(t *testing.T) {
 	c, errs := load(t, map[string]string{
-		"dev.cynetwork":         "[Network]\n",
-		"a.cybox":               bx,
-		"acme/dev.cynetwork":    "[Network]\n",
-		"acme/a.cybox":          bx,
-		"acme/b.cybox":          "[Box]\nNetwork=other\n",
-		"other/b.cybox":         "[Box]\nNetwork=dev\n", // other has no dev
-		"other/other.cynetwork": "[Network]\n",
-		"default/x.cybox":       "[Box]\nNetwork=dev\n",
+		"dev.network":         "[Network]\n",
+		"a.box":               bx,
+		"acme/dev.network":    "[Network]\n",
+		"acme/a.box":          bx,
+		"acme/b.box":          "[Box]\nNetwork=other\n",
+		"other/b.box":         "[Box]\nNetwork=dev\n", // other has no dev
+		"other/other.network": "[Network]\n",
+		"default/x.box":       "[Box]\nNetwork=dev\n",
 	})
 	want := map[string]string{
-		"b.acme.cybox":  "network other.acme: not usable",
-		"b.other.cybox": "network dev.other: not usable",
+		"b.acme.box":  "network other.acme: not usable",
+		"b.other.box": "network dev.other: not usable",
 	}
 	if !reflect.DeepEqual(errs, want) {
 		t.Errorf("problems = %v, want %v", errs, want)
@@ -108,58 +106,6 @@ func TestTenants(t *testing.T) {
 	}
 	if b := c.Boxes["a.acme"]; TenantOf(b.Name) != "acme" || b.Network != "dev.acme" {
 		t.Errorf("a.acme = %+v", b)
-	}
-}
-
-func writeDir(t *testing.T, files map[string]string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for name, content := range files {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
-// Files at the top of the conf dir, in directories that can't be tenants, or
-// that aren't objects are not read.
-func TestReadDir(t *testing.T) {
-	dir := writeDir(t, map[string]string{
-		"default/dev.cynetwork": "[Network]\nRoute=default service:gone\n",
-		"default/notes.txt":     "not an object",
-		"acme/README":           "neither",
-		"a.cybox":               bx,
-		"Bad/a.cybox":           bx,
-	})
-	tenants, objs, err := ReadDir(dir)
-	if err != nil || !slices.Equal(tenants, []string{"acme", "default"}) {
-		t.Fatalf("tenants %v, %v", tenants, err)
-	}
-	want := []Object{{KindNetwork, "dev", []Setting{{"Route", "default service:gone"}}}}
-	if !reflect.DeepEqual(objs, want) {
-		t.Errorf("objects %+v, want %+v", objs, want)
-	}
-	if tenants, objs, err := ReadDir(filepath.Join(dir, "nope")); err != nil || tenants != nil || objs != nil {
-		t.Errorf("missing dir: %v, %v, %v", tenants, objs, err)
-	}
-}
-
-func TestReadDirErrors(t *testing.T) {
-	_, _, err := ReadDir(writeDir(t, map[string]string{
-		"default/dev.cynetwork":    "[Network]\n",
-		"default/direct.cyservice": "Uplink=eth0\n",
-		"default/out.cygateway":    "[Gateway]\nKind=direct\n",
-		"default/Web.cybox":        bx,
-	}))
-	for _, want := range []string{"direct.cyservice: line 1: Uplink= outside a section", "replaced by Route=", "Web.cybox: invalid name"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("err = %v, want %q", err, want)
-		}
 	}
 }
 
@@ -226,28 +172,28 @@ func TestFileErrors(t *testing.T) {
 	for _, tc := range []struct {
 		file, content, want string
 	}{
-		{"x.cynetwork", "[Network]\nIsolated=yes\n", "unknown key Isolated="},
-		{"x.cynetwork", "[Netwrok]\n", "unknown section [Netwrok]"},
-		{"x.cynetwork", "Route=default service:direct\n", "outside a section"},
-		{"x.cynetwork", "[Network]\nIndex=3\n", "unknown key Index="},
-		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nAddress=10.42.1.10\n", "unknown key Address="},
-		{"x.cybox", "[Box]\nImage=i\nExec=sh -c 'oops\nNetwork=dev\n", "unterminated"},
-		{"x.cybox", "[Box]\nImage=i\nMemory=lots\nNetwork=dev\n", "Memory=lots"},
-		{"x.cybox", "[Box]\nImage=i\nMemoryMin=lots\nNetwork=dev\n", "MemoryMin=lots"},
-		{"x.cybox", "[Box]\nImage=i\nMemory=512M\nMemoryMin=1G\nNetwork=dev\n", "exceeds Memory (512M)"},
-		{"x.cybox", "[Box]\nImage=i\nMemoryMin=2G\nNetwork=dev\n", "exceeds Memory (1024M)"},
-		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nAutostart=maybe\n", "want yes or no"},
-		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\n[Extra]\n", "unknown section [Extra]"},
-		{"x.cybox", "[Workload]\nImage=i\n[Box]\nNetwork=dev\n", "unknown section [Workload]"},
-		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nRoot=maybe\n", "want keep or replace"},
-		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nVolume=home\n", "clean absolute path"},
-		{"x.cybox", "[Box]\nImage=i\nNetwork=dev\nVolume=/\n", "clean absolute path"},
-		{"x.cybox", "[Box]\nCPUs=2\nNetwork=dev\n", "unknown key CPUs="},
-		{"Bad.cybox", "", "invalid name"},
+		{"x.network", "[Network]\nIsolated=yes\n", "unknown key Isolated="},
+		{"x.network", "[Netwrok]\n", "unknown section [Netwrok]"},
+		{"x.network", "Route=default service:direct\n", "outside a section"},
+		{"x.network", "[Network]\nIndex=3\n", "unknown key Index="},
+		{"x.box", "[Box]\nImage=i\nNetwork=dev\nAddress=10.44.1.10\n", "unknown key Address="},
+		{"x.box", "[Box]\nImage=i\nExec=sh -c 'oops\nNetwork=dev\n", "unterminated"},
+		{"x.box", "[Box]\nImage=i\nMemory=lots\nNetwork=dev\n", "Memory=lots"},
+		{"x.box", "[Box]\nImage=i\nMemoryMin=lots\nNetwork=dev\n", "MemoryMin=lots"},
+		{"x.box", "[Box]\nImage=i\nMemory=512M\nMemoryMin=1G\nNetwork=dev\n", "exceeds Memory (512M)"},
+		{"x.box", "[Box]\nImage=i\nMemoryMin=2G\nNetwork=dev\n", "exceeds Memory (1024M)"},
+		{"x.box", "[Box]\nImage=i\nNetwork=dev\nAutostart=maybe\n", "want yes or no"},
+		{"x.box", "[Box]\nImage=i\nNetwork=dev\n[Extra]\n", "unknown section [Extra]"},
+		{"x.box", "[Workload]\nImage=i\n[Box]\nNetwork=dev\n", "unknown section [Workload]"},
+		{"x.box", "[Box]\nImage=i\nNetwork=dev\nRoot=maybe\n", "want keep or replace"},
+		{"x.box", "[Box]\nImage=i\nNetwork=dev\nVolume=home\n", "clean absolute path"},
+		{"x.box", "[Box]\nImage=i\nNetwork=dev\nVolume=/\n", "clean absolute path"},
+		{"x.box", "[Box]\nCPUs=2\nNetwork=dev\n", "unknown key CPUs="},
+		{"Bad.box", "", "invalid name"},
 	} {
 		t.Run(tc.file+"/"+tc.want, func(t *testing.T) {
 			c, errs := load(t, map[string]string{
-				"dev.cynetwork": dev, "nanogpt.cyservice": injector, "mullvad.cyservice": tunnel, "a.cybox": bx,
+				"dev.network": dev, "nanogpt.service": injector, "mullvad.service": tunnel, "a.box": bx,
 				tc.file: tc.content,
 			})
 			if len(errs) != 1 || !strings.Contains(errs[tc.file], tc.want) {
@@ -265,13 +211,13 @@ func TestFileErrors(t *testing.T) {
 // stay.
 func TestCascade(t *testing.T) {
 	c, errs := load(t, map[string]string{
-		"dev.cynetwork":     "[Network]\nRoute=api.com service:nanogpt\n",
-		"nanogpt.cyservice": injector, // no mullvad
-		"a.cybox":           bx,
-		"web.cynetwork":     "[Network]\nRoute=default service:direct\n",
-		"b.cybox":           strings.Replace(bx, "dev", "web", 1),
+		"dev.network":     "[Network]\nRoute=api.com service:nanogpt\n",
+		"nanogpt.service": injector, // no mullvad
+		"a.box":           bx,
+		"web.network":     "[Network]\nRoute=default service:direct\n",
+		"b.box":           strings.Replace(bx, "dev", "web", 1),
 	})
-	for _, key := range []string{"nanogpt.cyservice", "dev.cynetwork", "a.cybox"} {
+	for _, key := range []string{"nanogpt.service", "dev.network", "a.box"} {
 		if errs[key] == "" {
 			t.Errorf("%s: no problem reported", key)
 		}

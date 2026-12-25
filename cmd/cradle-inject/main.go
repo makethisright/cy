@@ -1,5 +1,5 @@
-// Command cyac-inject is a reverse proxy that adds one header to every
-// request it forwards. It is meant for a unit of a cyservice: boxes on a
+// Command cradle-inject is a reverse proxy that adds one header to every
+// request it forwards. It is meant for a unit of a service: boxes on a
 // network with a route to the service call it over plain HTTP, and it calls
 // the upstream with a secret (an API key, say) that the boxes never see.
 //

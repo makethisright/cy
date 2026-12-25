@@ -1,4 +1,4 @@
-// Package server is the cyac daemon's API. It changes the objects in the
+// Package server is the cradle daemon's API. It changes the objects in the
 // database and makes the host follow them: it writes their units, and asks
 // systemd to start, stop and reload those. The units do the work. The server
 // also reaches into boxes (exec, console), and keeps the proxy's exposed
@@ -28,25 +28,27 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/sys/unix"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/run"
-	"github.com/makethisright/cy/internal/sh"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/token"
-	"github.com/makethisright/cy/internal/units"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/sh"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 type Server struct {
-	State *state.Store
-	Run   *run.Runner // to see what runs, and reach boxes
-	Units string      // where the units go: units.Dir
-	Zones string      // where the resolvers' zones go: dns.Dir
-	Cyac  string      // the binary that the units run
+	State  *state.Store
+	Run    *run.Runner // to see what runs, and reach boxes
+	Units  string      // where the units go: units.Dir
+	Zones  string      // where the resolvers' zones go: dns.Dir
+	Cradle string      // the binary that the units run
 	// Domain is the root domain: port p of box b answers at <p>.<b>.<Domain>.
 	Domain string
+	// HTTPSPort is the local proxy's, if not 443 (see proxy.AddPort).
+	HTTPSPort int
 	// RoutesChanged is called after every route change (the route table's Reload).
 	RoutesChanged func() error
 	// Tokens is what opens exposed hosts (see token.Store); the proxy
@@ -500,7 +502,7 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for _, ep := range s.activeEndpoints() {
 		forRouteHosts(ep, name, *r, func(n, host string) {
-			h := api.Host{Port: r.Ports[n], Public: r.Public[n], Endpoint: ep.Name}
+			h := api.Host{URL: ep.url(host), Port: r.Ports[n], Public: r.Public[n], Endpoint: ep.Name}
 			for _, t := range toks {
 				if t.Live(now) && t.ForEdge(ep.Name) && t.Covers(conf.TenantOf(name), name, n) {
 					h.Tokens++

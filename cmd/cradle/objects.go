@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // setting is a flag for one key of an object.
@@ -119,12 +119,12 @@ func change(method, path string, in any) error {
 		return err
 	}
 	for _, b := range out.Restart {
-		fmt.Printf("%s runs without this change until it restarts: cyac restart %s\n", shortName(b), shortName(b))
+		fmt.Printf("%s runs without this change until it restarts: cradle restart %s\n", shortName(b), shortName(b))
 	}
 	return nil
 }
 
-// newCmd is `cyac new` for a box, and `cyac network new` and so on for the
+// newCmd is `cradle new` for a box, and `cradle network new` and so on for the
 // others. prepare completes the settings, and finish runs once the object
 // exists; either can be nil.
 func newCmd(kind, what string, prepare func(patch api.Patch, name string) error, finish func(name string) error) *cobra.Command {
@@ -285,7 +285,7 @@ func onlyNetwork(patch api.Patch, box string) error {
 	}
 	switch len(nets) {
 	case 0:
-		return fmt.Errorf("tenant %s has no network: make one with cyac network new <network>", tenant)
+		return fmt.Errorf("tenant %s has no network: make one with cradle network new <network>", tenant)
 	case 1:
 		patch["Network"] = []string{conf.NameOf(nets[0].Name)}
 		return nil
@@ -377,10 +377,10 @@ route, and any other service gets <service>.cyac.internal.
 
 A network can only reach what it has routes for. A name has one route, so
 attaching it to another service moves it there.`,
-		Example: `  cyac attach dev direct                  # the internet, through the host
-  cyac attach dev mullvad github.com      # github.com through a VPN
-  cyac attach dev nanogpt                 # nanogpt.cyac.internal
-  cyac attach service:mullvad direct      # what the VPN itself leaves by`,
+		Example: `  cradle attach dev direct                  # the internet, through the host
+  cradle attach dev mullvad github.com      # github.com through a VPN
+  cradle attach dev nanogpt                 # nanogpt.cyac.internal
+  cradle attach service:mullvad direct      # what the VPN itself leaves by`,
 		Args:              cobra.MinimumNArgs(2),
 		ValidArgsFunction: completeRoute(false),
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -413,7 +413,7 @@ func tenantCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "tenant", GroupID: "network", Short: "Manage tenants",
 		Long: `Manages tenants. Each has boxes, networks and services of its own, which can't
-reach another tenant's. cyac context sets the one to work in.`,
+reach another tenant's. cradle context sets the one to work in.`,
 	}
 	each := func(use, short, method string) *cobra.Command {
 		return &cobra.Command{

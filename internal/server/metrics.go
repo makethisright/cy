@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 const (

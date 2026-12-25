@@ -18,9 +18,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/lease"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 // Store is the database.
@@ -63,9 +63,8 @@ CREATE TABLE exposed_ports (
 ) STRICT;
 `
 
-// Open opens the database at path. If there is none, it makes one (root's,
-// 0600) with what old contains, or fails and keeps nothing.
-func Open(path string, old Old) (*Store, error) {
+// Open opens the database at path, making it (root's, 0600) if need be.
+func Open(path string) (*Store, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -77,35 +76,29 @@ func Open(path string, old Old) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db}
-	if err := s.tx(func(tx *sql.Tx) error { return create(tx, old) }); err != nil {
+	if err := s.tx(create); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return s, nil
 }
 
-func create(tx *sql.Tx, old Old) error {
+func create(tx *sql.Tx) error {
 	var version int
 	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
-		return fmt.Errorf("version %d is of a newer cyac", version)
+	switch version {
+	case 0: // new
+	case 1:
+		return nil
+	default:
+		return fmt.Errorf("version %d is of a newer cradle", version)
 	}
-	if version < 1 {
-		if _, err := tx.Exec(schema); err != nil {
-			return err
-		}
-		if err := old.load(tx); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(schema + requestsSchema + `PRAGMA user_version = 1`); err != nil {
+		return err
 	}
-	if version < 2 {
-		if _, err := tx.Exec(requestsSchema + `PRAGMA user_version = 2`); err != nil {
-			return err
-		}
-	}
-	return nil
+	return addTenant(tx, conf.DefaultTenant)
 }
 
 func (s *Store) Close() error { return s.db.Close() }

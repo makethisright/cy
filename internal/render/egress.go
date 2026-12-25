@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // The sets in a box's table (see docs/specs/egress-audit.md), and how long

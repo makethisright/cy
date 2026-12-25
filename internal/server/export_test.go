@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/archive"
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/credential"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/archive"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/credential"
 )
 
 // fakeHost puts a zfs on PATH whose only datasets are root disks, which
@@ -108,12 +108,12 @@ func TestExportImport(t *testing.T) {
 	}
 	calls, _ := os.ReadFile(log)
 	for _, want := range []string{
-		"snapshot -r tank/boxes/a@cyac-export-",
-		"send tank/boxes/a/root@cyac-export-",
+		"snapshot -r tank/boxes/a@cradle-export-",
+		"send tank/boxes/a/root@cradle-export-",
 		"receive -u -o mountpoint=" + filepath.Join(s.Run.State, "disks", "c") + " tank/boxes/c\n",
 		"receive -u -o volmode=dev tank/boxes/c/root\n",
-		"destroy -r tank/boxes/c@cyac-export-",
-		"destroy -r tank/boxes/a@cyac-export-",
+		"destroy -r tank/boxes/c@cradle-export-",
+		"destroy -r tank/boxes/a@cradle-export-",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("zfs not called with %q:\n%s", want, calls)
@@ -132,7 +132,7 @@ func TestExportImport(t *testing.T) {
 
 	var noDataset bytes.Buffer
 	a, _ := archive.NewWriter(&noDataset, archive.Manifest{Name: "a", Snapshot: "s"})
-	a.File("box.cybox", []byte("[Box]\nImage=i\nNetwork=dev\n"))
+	a.File("box.ini", []byte("[Box]\nImage=i\nNetwork=dev\n"))
 	a.Close()
 	for query, file := range map[string][]byte{
 		"name=b":          withCreds,                    // a box already has it

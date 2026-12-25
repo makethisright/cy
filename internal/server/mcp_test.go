@@ -13,10 +13,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/state"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/state"
 )
 
 // listenRuntime runs the boxes in up, whose sockets are in dir.
@@ -41,7 +41,7 @@ func (r *listenRuntime) WriteFile(*driver.Machine, string, os.FileMode, os.FileM
 func mcpBoxes(t *testing.T) (*Server, *listenRuntime) {
 	t.Helper()
 	s := requestServer(t, "known.com service:direct")
-	dir, err := os.MkdirTemp("", "cyac") // t.TempDir can be too long for a socket
+	dir, err := os.MkdirTemp("", "cradle") // t.TempDir can be too long for a socket
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestMCP(t *testing.T) {
 
 	// Without a decision model, it returns the link at once.
 	r, failed := tool[requestResult](t, a, "request_access", requestArgs{Names: []string{"new.com"}, Reason: "tests"})
-	if failed != "" || r.Status != api.Pending || r.Service != "direct" || r.URL != "https://x.test/__cyac/requests/1" || !strings.Contains(r.Next, "check_request") {
+	if failed != "" || r.Status != api.Pending || r.Service != "direct" || r.URL != "https://x.test/__cradle/requests/1" || !strings.Contains(r.Next, "check_request") {
 		t.Errorf("%+v, %s", r, failed)
 	}
 	if _, failed := tool[requestResult](t, a, "request_access", requestArgs{Names: []string{"known.com"}, Reason: "tests"}); !strings.Contains(failed, "already has a route") {

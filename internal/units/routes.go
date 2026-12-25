@@ -4,28 +4,28 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/dns"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // addRoutes adds the units of each tenant's router and of its services,
 // and the drop-ins for the services' own units (see docs/specs/routes.md).
-func addRoutes(files map[string]string, c *conf.Config, cyac string) {
+func addRoutes(files map[string]string, c *conf.Config, cradle string) {
 	for _, tenant := range c.RouterTenants() {
-		files[Name(conf.KindRouter, tenant)] = router(c, tenant, cyac)
-		files[Name("cymap", tenant)] = mapper(tenant, cyac)
-		files[Name("cyegress", tenant)] = egress(tenant, cyac)
-		files[Name("cydns", tenant)] = resolver(tenant, cyac)
+		files[Name(conf.KindRouter, tenant)] = router(c, tenant, cradle)
+		files[Name("map", tenant)] = mapper(tenant, cradle)
+		files[Name("egress", tenant)] = egress(tenant, cradle)
+		files[Name("dns", tenant)] = resolver(tenant, cradle)
 	}
 	for name, s := range c.Services {
 		if s.Direct {
 			continue // the router has its uplink
 		}
-		files[Name(conf.KindNetns, name)] = netns(s, cyac)
-		files[Name(conf.KindAttach, name)] = attach(s, cyac)
+		files[Name(conf.KindNetns, name)] = netns(s, cradle)
+		files[Name(conf.KindAttach, name)] = attach(s, cradle)
 		for _, u := range s.Units {
-			files[u+".d/50-cyac.conf"] = dropin(c, s)
+			files[u+".d/50-cradle.conf"] = dropin(c, s)
 		}
 	}
 }
@@ -40,12 +40,12 @@ func names(kind string, names []string) []string {
 
 // router starts the services that routes lead to: the routes to them went
 // with the old router if it was stopped, while the services kept running.
-func router(c *conf.Config, tenant, cyac string) string {
-	u := header("cyac router of tenant " + tenant)
+func router(c *conf.Config, tenant, cradle string) string {
+	u := header("cradle router of tenant " + tenant)
 	u.set("PartOf", Target)
-	u.set("Wants", strings.Join([]string{Name("cymap", tenant), Name("cyegress", tenant), Name("cydns", tenant)}, " "))
+	u.set("Wants", strings.Join([]string{Name("map", tenant), Name("egress", tenant), Name("dns", tenant)}, " "))
 	u.set("Wants", strings.Join(names(conf.KindAttach, c.Attached(c.RoutesIn(tenant))), " "))
-	return oneshot(u, cyac, conf.KindRouter, tenant)
+	return oneshot(u, cradle, conf.KindRouter, tenant)
 }
 
 // inRouter ties u to tenant's router: it stops and restarts with it, and
@@ -57,38 +57,38 @@ func inRouter(u *unit, tenant string) {
 
 // socketDir is the directory under /run of one of tenant's helpers. Only
 // the helper's user and root can open it.
-func socketDir(helper, tenant string) string { return "cyac-" + helper + "/" + tenant }
+func socketDir(helper, tenant string) string { return "cradle-" + helper + "/" + tenant }
 
 func socket(helper, tenant string) string { return "/run/" + socketDir(helper, tenant) + "/sock" }
 
-// helper makes u the process `cyac <name>`, which changes the network for
+// helper makes u the process `cradle <name>`, which changes the network for
 // the resolver.
-func helper(u *unit, name, tenant, cyac string) {
-	daemon(u, tenant, fmt.Sprintf("%s %s %s %s", cyac, name, tenant, socket(name, tenant)), "CAP_NET_ADMIN", "AF_UNIX AF_NETLINK")
+func helper(u *unit, name, tenant, cradle string) {
+	daemon(u, tenant, fmt.Sprintf("%s %s %s %s", cradle, name, tenant, socket(name, tenant)), "CAP_NET_ADMIN", "AF_UNIX AF_NETLINK")
 	u.set("RuntimeDirectory", socketDir(name, tenant))
 	u.set("RuntimeDirectoryMode", "0700")
 }
 
-func mapper(tenant, cyac string) string {
-	u := header("cyac virtual IPs of tenant " + tenant)
-	helper(u, "map", tenant, cyac)
+func mapper(tenant, cradle string) string {
+	u := header("cradle virtual IPs of tenant " + tenant)
+	helper(u, "map", tenant, cradle)
 	u.set("NetworkNamespacePath", render.NetnsPath(render.RouterNetns(tenant)))
 	return u.b.String()
 }
 
 // egress runs in the host's netns, where the boxes' ports are.
-func egress(tenant, cyac string) string {
-	u := header("cyac egress audit of tenant " + tenant)
-	helper(u, "egress", tenant, cyac)
-	u.set("LogsDirectory", "cyac-egress/"+tenant)
+func egress(tenant, cradle string) string {
+	u := header("cradle egress audit of tenant " + tenant)
+	helper(u, "egress", tenant, cradle)
+	u.set("LogsDirectory", "cradle-egress/"+tenant)
 	u.set("LogsDirectoryMode", "0700")
 	return u.b.String()
 }
 
-func resolver(tenant, cyac string) string {
-	u := header("cyac DNS for tenant " + tenant)
-	u.after("Wants", Name("cymap", tenant), Name("cyegress", tenant))
-	daemon(u, tenant, cyac+" dns "+tenant, "CAP_NET_BIND_SERVICE", "AF_INET AF_INET6 AF_UNIX")
+func resolver(tenant, cradle string) string {
+	u := header("cradle DNS for tenant " + tenant)
+	u.after("Wants", Name("map", tenant), Name("egress", tenant))
+	daemon(u, tenant, cradle+" dns "+tenant, "CAP_NET_BIND_SERVICE", "AF_INET AF_INET6 AF_UNIX")
 	u.set("NetworkNamespacePath", render.NetnsPath(render.RouterNetns(tenant)))
 	// systemd connects to the helpers, which the resolver may not.
 	u.set("OpenFile", socket("map", tenant)+":mapping")
@@ -113,21 +113,21 @@ func daemon(u *unit, tenant, exec, capability, families string) {
 	u.b.WriteString(sandbox)
 }
 
-func netns(s *conf.Service, cyac string) string {
-	u := header("cyac netns of service " + s.Name)
+func netns(s *conf.Service, cradle string) string {
+	u := header("cradle netns of service " + s.Name)
 	u.set("PartOf", Target)
 	u.after("Wants", Name(conf.KindRouter, conf.TenantOf(s.Name)))
-	return oneshot(u, cyac, conf.KindNetns, s.Name)
+	return oneshot(u, cradle, conf.KindNetns, s.Name)
 }
 
 // attach is up only while the service's units are, so that a stopped
 // service's traffic is dropped, and starts them.
-func attach(s *conf.Service, cyac string) string {
-	u := header("cyac routes to service " + s.Name)
+func attach(s *conf.Service, cradle string) string {
+	u := header("cradle routes to service " + s.Name)
 	u.set("PartOf", Target)
 	inRouter(u, conf.TenantOf(s.Name))
 	u.after("BindsTo", s.Units...)
-	return oneshot(u, cyac, conf.KindAttach, s.Name)
+	return oneshot(u, cradle, conf.KindAttach, s.Name)
 }
 
 // dropin puts one of s's units in s's netns, with its resolver, and after
@@ -135,7 +135,7 @@ func attach(s *conf.Service, cyac string) string {
 func dropin(c *conf.Config, s *conf.Service) string {
 	u := header("") // keeps the unit's own
 	u.after("BindsTo", Name(conf.KindNetns, s.Name))
-	u.set("After", Name("cydns", conf.TenantOf(s.Name)))
+	u.set("After", Name("dns", conf.TenantOf(s.Name)))
 	u.set("Wants", Name(conf.KindAttach, s.Name))
 	u.after("Wants", names(conf.KindAttach, c.Attached(s.Routes))...)
 	u.section("Service")

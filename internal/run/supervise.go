@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
-// A workload's supervisor is its unit's `cyac run start`: it knows what
+// A workload's supervisor is its unit's `cradle run start`: it knows what
 // the workload is doing (api.State), tells the daemon of every change
 // (Runner.Report), and serves its state on a unix socket next to its
 // record so a restarted daemon can query it (see Supervised).

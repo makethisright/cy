@@ -44,7 +44,7 @@ func ExecHandler(fn func(*WSConn)) http.Handler {
 }
 
 func dialWS(conn net.Conn, path string) (*WSConn, error) {
-	cfg, err := websocket.NewConfig("ws://cyac"+path, "http://cyac")
+	cfg, err := websocket.NewConfig("ws://cradle"+path, "http://cradle")
 	if err != nil {
 		return nil, err
 	}

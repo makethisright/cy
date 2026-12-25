@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/sh"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/sh"
 )
 
 // Volumes is every volume b's data disk should hold: the ones it holds
@@ -55,7 +55,7 @@ func (s Store) FillVolumes(b *Record, want []string, sizeBytes int64) (changed b
 			return false, err
 		}
 		next := s.volume(b.Name, nextData)
-		if err := formatExt4(next, sizeBytes, "-q", "-L", "cyac-data"); err != nil {
+		if err := formatExt4(next, sizeBytes, "-q", "-L", "cradle-data"); err != nil {
 			return false, err
 		}
 		if err := rename(next, data); err != nil {

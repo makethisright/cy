@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 func startFakeCH(t *testing.T, h http.HandlerFunc) *driver.Machine {

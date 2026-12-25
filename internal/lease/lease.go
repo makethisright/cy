@@ -3,18 +3,14 @@
 package lease
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // VIP is the kind that owns the lease of a virtual IP. Its name is
@@ -139,41 +135,4 @@ func (p Pools) take(w want) (int, error) {
 	}
 	slots[pick] = Slot{Owner: w.owner}
 	return pick, nil
-}
-
-// ReadDir reads the leases that were files <dir>/<pool>/<number> before cyac
-// had a database. A file contains the owner, and is empty if the number is
-// free; its mtime is then when it was freed.
-func ReadDir(dir string) (Pools, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*", "*"))
-	if err != nil {
-		return nil, err
-	}
-	p := Pools{}
-	for _, path := range files {
-		i, err := strconv.Atoi(filepath.Base(path))
-		if err != nil {
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		fi, err := os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
-		pool := filepath.Base(filepath.Dir(path))
-		if p[pool] == nil {
-			p[pool] = map[int]Slot{}
-		}
-		sl := Slot{Owner: string(data)}
-		if sl.Owner == "" {
-			sl.Freed = fi.ModTime()
-		} else if _, dup := find(p[pool], sl.Owner); dup {
-			return nil, errors.New(path + ": " + sl.Owner + " has two leases")
-		}
-		p[pool][i] = sl
-	}
-	return p, nil
 }

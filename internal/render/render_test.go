@@ -12,8 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/conf/conftest"
+	"github.com/makethisright/cradle/internal/lease"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/plans.golden")
@@ -45,10 +46,7 @@ func dump(b *strings.Builder, title string, p Plan) {
 // load reads testdata/conf and gives everything in it fresh leases.
 func load(t *testing.T) *conf.Config {
 	t.Helper()
-	_, objs, err := conf.ReadDir("testdata/conf")
-	if err != nil {
-		t.Fatal(err)
-	}
+	objs := conftest.Objects(t, "testdata/conf")
 	return build(t, objs, lease.Pools{})
 }
 
@@ -66,19 +64,19 @@ func build(t *testing.T, objs []conf.Object, leases lease.Pools) *conf.Config {
 
 func allPlans(c *conf.Config, each func(title string, p Plan)) {
 	for _, tenant := range c.RouterTenants() {
-		each("cyrouter "+tenant, Router(c, tenant))
+		each("router "+tenant, Router(c, tenant))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		each("cynetwork "+name, Network(c, c.Networks[name]))
+		each("network "+name, Network(c, c.Networks[name]))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
 		if s := c.Services[name]; !s.Direct {
-			each("cyns "+name, ServiceNetwork(c, s))
-			each("cyattach "+name, Attach(c, s))
+			each("netns "+name, ServiceNetwork(c, s))
+			each("attach "+name, Attach(c, s))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Boxes)) {
-		each("cybox "+name, Box(c, c.Boxes[name]))
+		each("box "+name, Box(c, c.Boxes[name]))
 	}
 }
 
@@ -89,8 +87,8 @@ func TestPlans(t *testing.T) {
 	var b strings.Builder
 	allPlans(c, func(title string, p Plan) {
 		dump(&b, title, p)
-		if name, ok := strings.CutPrefix(title, "cybox "); ok {
-			fmt.Fprintf(&b, "==> cybox %s networkd <==\n%s\n", name, Networkd(c, c.Boxes[name]))
+		if name, ok := strings.CutPrefix(title, "box "); ok {
+			fmt.Fprintf(&b, "==> box %s networkd <==\n%s\n", name, Networkd(c, c.Boxes[name]))
 		}
 	})
 
@@ -167,7 +165,7 @@ func TestNameLengths(t *testing.T) {
 	n := &conf.Network{Index: conf.MaxNetworkIndex}
 	b := &conf.Box{Address: n.Prefix().Addr().Next()}
 	for _, name := range []string{
-		bridge(n), Port(b), networkLegName(n), fmt.Sprintf("cygw%d", conf.MaxLinkIndex),
+		bridge(n), Port(b), networkLegName(n), fmt.Sprintf("crgw%d", conf.MaxLinkIndex),
 		linkOf(&conf.Service{Index: conf.MaxLinkIndex}).ifname,
 		linkOf(&conf.Service{Index: conf.MaxLinkIndex, Direct: true}).ifname,
 	} {
@@ -206,20 +204,20 @@ func TestReloadRouter(t *testing.T) {
 	dump(&got, "reload", Plan{Up: reload.Up[1:]})
 	want := `==> reload <==
 up:
-  [if /sys/class/net/cyn0]  ip link add cynl0 type veth peer name n0 netns cyrt-default
-  [if /sys/class/net/cyn0]  ip link set cynl0 master cyn0
-  [if /sys/class/net/cyn0]  ip link set cynl0 up
-  [if /sys/class/net/cyn0]  ip -n cyrt-default link set n0 address 02:c7:ac:00:00:01
-  [if /sys/class/net/cyn0]  ip -n cyrt-default addr add 10.42.0.1/24 dev n0
-  [if /sys/class/net/cyn0]  ip -n cyrt-default link set n0 up
-  [if /sys/class/net/cyn1]  ip link add cynl1 type veth peer name n1 netns cyrt-default
-  [if /sys/class/net/cyn1]  ip link set cynl1 master cyn1
-  [if /sys/class/net/cyn1]  ip link set cynl1 up
-  [if /sys/class/net/cyn1]  ip -n cyrt-default link set n1 address 02:c7:ac:00:01:01
-  [if /sys/class/net/cyn1]  ip -n cyrt-default addr add 10.42.1.1/24 dev n1
-  [if /sys/class/net/cyn1]  ip -n cyrt-default link set n1 up
-  [if /sys/class/net/cynl2]  ip link del cynl2
-  [if /run/netns/cysvc-nanogpt]  ip -n cysvc-nanogpt -batch -
+  [if /sys/class/net/crn0]  ip link add crnl0 type veth peer name n0 netns cradle-rt-default
+  [if /sys/class/net/crn0]  ip link set crnl0 master crn0
+  [if /sys/class/net/crn0]  ip link set crnl0 up
+  [if /sys/class/net/crn0]  ip -n cradle-rt-default link set n0 address 02:c7:ac:00:00:01
+  [if /sys/class/net/crn0]  ip -n cradle-rt-default addr add 10.44.0.1/24 dev n0
+  [if /sys/class/net/crn0]  ip -n cradle-rt-default link set n0 up
+  [if /sys/class/net/crn1]  ip link add crnl1 type veth peer name n1 netns cradle-rt-default
+  [if /sys/class/net/crn1]  ip link set crnl1 master crn1
+  [if /sys/class/net/crn1]  ip link set crnl1 up
+  [if /sys/class/net/crn1]  ip -n cradle-rt-default link set n1 address 02:c7:ac:00:01:01
+  [if /sys/class/net/crn1]  ip -n cradle-rt-default addr add 10.44.1.1/24 dev n1
+  [if /sys/class/net/crn1]  ip -n cradle-rt-default link set n1 up
+  [if /sys/class/net/crnl2]  ip link del crnl2
+  [if /run/netns/cradle-svc-nanogpt]  ip -n cradle-svc-nanogpt -batch -
     <<<
     addr flush dev lo to 198.18.0.0/15
     addr add 198.18.0.3/32 dev lo
@@ -230,7 +228,7 @@ down:
 	if got.String() != want {
 		t.Errorf("got %s\nwant %s", got.String(), want)
 	}
-	if reload.Up[1].Unless != "/sys/class/net/cynl0" || reload.Up[7].Unless != "/sys/class/net/cynl1" {
+	if reload.Up[1].Unless != "/sys/class/net/crnl0" || reload.Up[7].Unless != "/sys/class/net/crnl1" {
 		t.Errorf("legs are added again: %+v", reload.Up)
 	}
 	if out, err := nftChecker(t)(table.Stdin + reload.Up[0].Stdin); err != nil {

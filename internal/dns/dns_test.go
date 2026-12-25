@@ -13,8 +13,9 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/conf/conftest"
+	"github.com/makethisright/cradle/internal/lease"
 )
 
 func loadConf(t *testing.T, files map[string]string) *conf.Config {
@@ -27,11 +28,7 @@ func loadConf(t *testing.T, files map[string]string) *conf.Config {
 			t.Fatal(err)
 		}
 	}
-	_, objs, err := conf.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, probs := conf.Build(objs)
+	c, probs := conf.Build(conftest.Objects(t, dir))
 	if len(probs) > 0 {
 		t.Fatal(probs)
 	}
@@ -44,13 +41,13 @@ func loadConf(t *testing.T, files map[string]string) *conf.Config {
 func server(t *testing.T, fwd Forward) *Server {
 	t.Helper()
 	c := loadConf(t, map[string]string{
-		"default/direct.cyservice": "[Service]\nDNS=9.9.9.9\n",
-		"default/dev.cynetwork":    "[Network]\nRoute=default service:direct\n",
-		"default/lab.cynetwork":    "[Network]\nRoute=default service:direct\n",
-		"default/sealed.cynetwork": "[Network]\n",
-		"default/a.cybox":          "[Box]\nImage=i\nNetwork=dev\n",
-		"default/b.cybox":          "[Box]\nImage=i\nNetwork=lab\n",
-		"default/c.cybox":          "[Box]\nImage=i\nNetwork=sealed\n",
+		"default/direct.service": "[Service]\nDNS=9.9.9.9\n",
+		"default/dev.network":    "[Network]\nRoute=default service:direct\n",
+		"default/lab.network":    "[Network]\nRoute=default service:direct\n",
+		"default/sealed.network": "[Network]\n",
+		"default/a.box":          "[Box]\nImage=i\nNetwork=dev\n",
+		"default/b.box":          "[Box]\nImage=i\nNetwork=lab\n",
+		"default/c.box":          "[Box]\nImage=i\nNetwork=sealed\n",
 	})
 	zones := t.TempDir()
 	if err := Write(c, zones); err != nil {
@@ -60,10 +57,10 @@ func server(t *testing.T, fwd Forward) *Server {
 }
 
 var (
-	boxA  = netip.MustParseAddr("10.42.0.3")
-	boxB  = netip.MustParseAddr("10.42.1.3")
-	boxC  = netip.MustParseAddr("10.42.2.3")
-	other = netip.MustParseAddr("10.42.9.10")
+	boxA  = netip.MustParseAddr("10.44.0.3")
+	boxB  = netip.MustParseAddr("10.44.1.3")
+	boxC  = netip.MustParseAddr("10.44.2.3")
+	other = netip.MustParseAddr("10.44.9.10")
 )
 
 func query(t *testing.T, name string, typ dnsmessage.Type) []byte {
@@ -122,12 +119,12 @@ func TestZone(t *testing.T) {
 		rcode dnsmessage.RCode
 		addr  string
 	}{
-		{boxA, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.3"},
-		{boxA, "A.Cyac.Internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.0.3"},
+		{boxA, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.44.0.3"},
+		{boxA, "A.Cyac.Internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.44.0.3"},
 		{boxA, "a.cyac.internal.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, ""},
 		{boxA, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{boxA, "x.a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
-		{boxB, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.42.1.3"},
+		{boxB, "b.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "10.44.1.3"},
 		{boxB, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{other, "a.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
 		{boxC, "c.cyac.internal.", dnsmessage.TypeA, dnsmessage.RCodeRefused, ""},
@@ -293,10 +290,10 @@ func TestCache(t *testing.T) {
 
 func TestZoneTenant(t *testing.T) {
 	c := loadConf(t, map[string]string{
-		"default/dev.cynetwork": "[Network]\nRoute=default service:direct\n",
-		"default/web.cybox":     "[Box]\nImage=i\nNetwork=dev\n",
-		"acme/dev.cynetwork":    "[Network]\nRoute=default service:direct\n",
-		"acme/web.cybox":        "[Box]\nImage=i\nNetwork=dev\n",
+		"default/dev.network": "[Network]\nRoute=default service:direct\n",
+		"default/web.box":     "[Box]\nImage=i\nNetwork=dev\n",
+		"acme/dev.network":    "[Network]\nRoute=default service:direct\n",
+		"acme/web.box":        "[Box]\nImage=i\nNetwork=dev\n",
 	})
 	z := RouterZone(c, "acme")
 	if len(z.Clients) != 1 || z.Clients[0].From != c.Networks["dev.acme"].Prefix() {
@@ -354,7 +351,7 @@ func TestCacheBypassAndHeaderChecks(t *testing.T) {
 }
 
 func TestSlots(t *testing.T) {
-	a, b := netip.MustParseAddr("10.42.0.3"), netip.MustParseAddr("10.42.0.4")
+	a, b := netip.MustParseAddr("10.44.0.3"), netip.MustParseAddr("10.44.0.4")
 	l := newSlots(2)
 	for i, want := range []bool{true, true, false} {
 		if got := l.take(a); got != want {

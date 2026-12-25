@@ -1,5 +1,5 @@
-// Command cyac is the daemon (`cyac daemon`), which owns the state
-// directory, the proxy (`cyac proxy`), which runs unprivileged and gets
+// Command cradle is the daemon (`cradle daemon`), which owns the state
+// directory, the proxy (`cradle proxy`), which runs unprivileged and gets
 // what it needs from the daemon, and the CLI, which talks to the daemon
 // over a unix socket.
 package main
@@ -34,25 +34,25 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/acme/autocert"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/client"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/decision"
-	"github.com/makethisright/cy/internal/dns"
-	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/egress"
-	"github.com/makethisright/cy/internal/helper"
-	"github.com/makethisright/cy/internal/localca"
-	"github.com/makethisright/cy/internal/mapping"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/run"
-	"github.com/makethisright/cy/internal/runtime/cloudhypervisor"
-	"github.com/makethisright/cy/internal/server"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/token"
-	"github.com/makethisright/cy/internal/units"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/client"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/decision"
+	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/egress"
+	"github.com/makethisright/cradle/internal/helper"
+	"github.com/makethisright/cradle/internal/localca"
+	"github.com/makethisright/cradle/internal/mapping"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/runtime/cloudhypervisor"
+	"github.com/makethisright/cradle/internal/server"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 // version is the release, set at build time from VERSION (the Nix package
@@ -62,24 +62,24 @@ var version = "dev"
 func main() {
 	log.SetFlags(0)
 	if err := rootCmd().Execute(); err != nil {
-		log.Fatal("cyac: ", err)
+		log.Fatal("cradle: ", err)
 	}
 }
 
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "cyac",
+		Use:   "cradle",
 		Short: "Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy",
 		Long: `Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy.
 
 A box is in one network, and its network's routes say what it can reach:
-  cyac network new dev
-  cyac attach dev direct
-  cyac new web --network dev --image ghcr.io/me/web --start
+  cradle network new dev
+  cradle attach dev direct
+  cradle new web --network dev --image ghcr.io/me/web --start
 
-The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
-The daemon keeps state in /var/lib/cyac, and box disks as zvols
-under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).`,
+The CLI talks to the daemon on $CRADLE_SOCKET (default /run/cradle/cradle.sock).
+The daemon keeps state in /var/lib/cradle, and box disks as zvols
+under the ZFS dataset $CRADLE_ZFS (e.g. rpool/cradle).`,
 		SilenceErrors: true,
 		// Arguments and flags are checked before this runs: past it, an
 		// error is the command's own, not a reason to print its usage.
@@ -116,14 +116,11 @@ func hostCmds() []*cobra.Command {
 		Use:     "daemon",
 		GroupID: "host",
 		Short:   "Serve the API and write the units",
-		Long: `Serves the API on $CYAC_SOCKET, and the proxy its routes and connections
+		Long: `Serves the API on $CRADLE_SOCKET, and the proxy its routes and connections
 to boxes on the broker socket. Writes the units of every box, network and
-service to /run/systemd/system.
-
-The first start imports the files that were in $CYAC_CONF (default
-/var/lib/cyac/conf) before cyac had a database.`,
+service to /run/systemd/system.`,
 		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error { return daemon(env("CYAC_SOCKET", api.DefaultSocket), d) },
+		RunE: func(*cobra.Command, []string) error { return daemon(env("CRADLE_SOCKET", api.DefaultSocket), d) },
 	}
 	f := daemonCmd.Flags()
 	f.StringVar(&d.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
@@ -132,20 +129,23 @@ The first start imports the files that were in $CYAC_CONF (default
 	f.StringVar(&d.Broker, "broker", proxy.DefaultBroker, "the broker socket")
 	f.StringVar(&d.EdgeGroup, "edge-group", "", "let this group, the edge connector's, use the edge broker socket (root only if empty)")
 	f.StringVar(&d.EdgeBroker, "edge-broker", proxy.DefaultEdgeBroker, "the edge broker socket (empty to disable)")
-	f.StringVar(&d.ModelKey, "model-key-file", "", "file with the Anthropic API key for decision models (see cyac request policy)")
+	f.StringVar(&d.ModelKey, "model-key-file", "", "file with the Anthropic API key for decision models (see cradle request policy)")
+	f.IntVar(&d.HTTPSPort, "https-port", 443, "the proxy's --https-port, for the links to exposed hosts")
 
 	var p proxyOptions
 	proxyCmd := &cobra.Command{
 		Use:     "proxy",
 		GroupID: "host",
-		Short:   "Serve :80 and :443 for the exposed hosts",
+		Short:   "Serve HTTP and HTTPS for the exposed hosts",
 		Long: `Serves :80 and :443 with Let's Encrypt, or with a local CA (offline
 hosts; http://<root>/ca.crt). Runs unprivileged and reaches boxes through
-the daemon.`,
+the daemon.
+
+On other ports, use a local CA: Let's Encrypt only connects to 80 and 443.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return serveProxy(p) },
 	}
-	p.flags(proxyCmd, proxy.DefaultBroker, env("STATE_DIRECTORY", "/var/lib/cyac-proxy"))
+	p.flags(proxyCmd, proxy.DefaultBroker, env("STATE_DIRECTORY", "/var/lib/cradle-proxy"))
 
 	return []*cobra.Command{daemonCmd, proxyCmd, {
 		Use:       "run (start|stop|reload) <kind> <name>",
@@ -158,19 +158,19 @@ the daemon.`,
 	}, {
 		Use:     "dns <tenant>",
 		GroupID: "host",
-		Short:   "Serve a tenant's resolver; run by cydns@.service",
+		Short:   "Serve a tenant's resolver; run by cradle-dns@.service",
 		Args:    cobra.ExactArgs(1),
 		RunE:    func(_ *cobra.Command, args []string) error { return serveDNS(args[0]) },
 	}, {
 		Use:     "map <tenant> <socket>",
 		GroupID: "host",
-		Short:   "Set where virtual IPs lead, for the tenant's resolver; run by cymap@.service",
+		Short:   "Set where virtual IPs lead, for the tenant's resolver; run by cradle-map@.service",
 		Args:    cobra.ExactArgs(2),
 		RunE:    func(_ *cobra.Command, args []string) error { return serveMap(args[0], args[1]) },
 	}, {
 		Use:     "egress <tenant> <socket>",
 		GroupID: "host",
-		Short:   "Allow and record what boxes connect to, for the tenant's resolver; run by cyegress@.service",
+		Short:   "Allow and record what boxes connect to, for the tenant's resolver; run by cradle-egress@.service",
 		Args:    cobra.ExactArgs(2),
 		RunE:    func(_ *cobra.Command, args []string) error { return serveEgress(args[0], args[1]) },
 	}, {
@@ -191,9 +191,9 @@ the daemon.`,
 }
 
 // stateDir is where the daemon and the units keep their state.
-const stateDir = "/var/lib/cyac"
+const stateDir = "/var/lib/cradle"
 
-var errNoDataset = errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
+var errNoDataset = errors.New("CRADLE_ZFS must name the ZFS dataset for disks, e.g. rpool/cradle")
 
 // runUnit is ExecStart, ExecStop or ExecReload of a unit that the daemon
 // wrote (see package units).
@@ -203,7 +203,7 @@ func runUnit(args []string) error {
 	if err != nil {
 		return err
 	}
-	ds := os.Getenv("CYAC_ZFS")
+	ds := os.Getenv("CRADLE_ZFS")
 	if ds == "" && kind == conf.KindBox {
 		return errNoDataset
 	}
@@ -227,7 +227,7 @@ func runUnit(args []string) error {
 	case "reload":
 		return r.Reload(context.Background(), kind, name)
 	}
-	return errors.New("usage: cyac run start|stop|reload <kind> <name>")
+	return errors.New("usage: cradle run start|stop|reload <kind> <name>")
 }
 
 // loadUnit asks the daemon for the objects to start kind/name with. The
@@ -252,11 +252,11 @@ func loadUnit(ctx context.Context, c *client.Client, kind, name string) (*conf.C
 	}
 }
 
-// serveDNS is cydns@<tenant>.service: the tenant's resolver, on port 53 of
+// serveDNS is cradle-dns@<tenant>.service: the tenant's resolver, on port 53 of
 // the netns the unit put it in (the router's).
 func serveDNS(tenant string) error {
 	if !conf.ValidName(tenant) {
-		return errors.New("usage: cyac dns <tenant>")
+		return errors.New("usage: cradle dns <tenant>")
 	}
 	mapper, err := passed("mapping")
 	if err != nil {
@@ -316,11 +316,11 @@ func passed(name string) (*helper.Client, error) {
 	return helper.NewClient(c), nil
 }
 
-// serveMap is cymap@<tenant>.service: it sets where the virtual IPs of
+// serveMap is cradle-map@<tenant>.service: it sets where the virtual IPs of
 // tenant's router lead, in the netns the unit put it in (the router's).
 func serveMap(tenant, socket string) error {
 	if !conf.ValidName(tenant) {
-		return errors.New("usage: cyac map <tenant> <socket>")
+		return errors.New("usage: cradle map <tenant> <socket>")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -328,11 +328,11 @@ func serveMap(tenant, socket string) error {
 	return serveHelper(ctx, socket, h.Handle)
 }
 
-// serveEgress is cyegress@<tenant>.service, which runs in the host's netns
+// serveEgress is cradle-egress@<tenant>.service, which runs in the host's netns
 // (see package egress).
 func serveEgress(tenant, socket string) error {
 	if !conf.ValidName(tenant) {
-		return errors.New("usage: cyac egress <tenant> <socket>")
+		return errors.New("usage: cradle egress <tenant> <socket>")
 	}
 	dir := os.Getenv("LOGS_DIRECTORY")
 	if dir == "" {
@@ -380,7 +380,7 @@ func newRuntime(dir string) (driver.Runtime, error) {
 		return nil, err
 	}
 	// The static PID 1 of a VM's initramfs; the Nix package sets it.
-	init := env("CYAC_INIT", filepath.Join(filepath.Dir(self), "cyac-init"))
+	init := env("CRADLE_INIT", filepath.Join(filepath.Dir(self), "cradle-init"))
 	return cloudhypervisor.Runtime{Kernel: filepath.Join(dir, "vmlinux"), Init: init}, nil
 }
 
@@ -399,6 +399,7 @@ type daemonOptions struct {
 	EdgeGroup  string // of the edge broker socket
 	EdgeBroker string
 	ModelKey   string // file with the API key for decision models
+	HTTPSPort  int    // the proxy's
 }
 
 // daemon owns the state directory: it serves the API on the unix socket,
@@ -409,7 +410,7 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	setupLog()
-	ds := os.Getenv("CYAC_ZFS")
+	ds := os.Getenv("CRADLE_ZFS")
 	if ds == "" {
 		return errNoDataset
 	}
@@ -428,10 +429,8 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	defer lockFile.Close()
-	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "socket", socket)
-	st, err := state.Open(filepath.Join(dir, "state.db"), state.Old{
-		Conf: conf.Dir(), Leases: filepath.Join(dir, "leases"), Routes: filepath.Join(dir, "routes"),
-	})
+	slog.Info("cradle daemon starting", "version", version, "state_dir", dir, "socket", socket)
+	st, err := state.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
 		return err
 	}
@@ -466,11 +465,11 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	srv := &server.Server{
-		State: st, Domain: o.Domain, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
+		State: st, Domain: o.Domain, HTTPSPort: o.HTTPSPort, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
 		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
 		Units:       units.Dir, Zones: dns.Dir,
-		// Not self: the Nix package wraps cyac, for its PATH.
-		Cyac: filepath.Join(filepath.Dir(self), "cyac"),
+		// Not self: the Nix package wraps cradle, for its PATH.
+		Cradle: filepath.Join(filepath.Dir(self), "cradle"),
 	}
 	if o.ModelKey != "" {
 		srv.Decider = decision.Anthropic{KeyFile: o.ModelKey}
@@ -556,18 +555,22 @@ func every(ctx context.Context, d time.Duration, fn func()) {
 }
 
 type proxyOptions struct {
-	Domain  string
-	Email   string // for Let's Encrypt
-	LocalCA bool
-	CACert  string // a local CA of one's own
-	CAKey   string
-	Broker  string
-	State   string // certificates
+	Domain    string
+	HTTPPort  int
+	HTTPSPort int
+	Email     string // for Let's Encrypt
+	LocalCA   bool
+	CACert    string // a local CA of one's own
+	CAKey     string
+	Broker    string
+	State     string // certificates
 }
 
 func (o *proxyOptions) flags(cmd *cobra.Command, defaultBroker, defaultState string) {
 	f := cmd.Flags()
 	f.StringVar(&o.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
+	f.IntVar(&o.HTTPPort, "http-port", 80, "port for HTTP, which redirects to HTTPS")
+	f.IntVar(&o.HTTPSPort, "https-port", 443, "port for HTTPS")
 	f.StringVar(&o.Email, "acme-email", "", "contact address for Let's Encrypt")
 	f.BoolVar(&o.LocalCA, "local-ca", false, "issue certificates from a local CA in <state>/ca instead of Let's Encrypt")
 	f.StringVar(&o.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key")
@@ -576,7 +579,7 @@ func (o *proxyOptions) flags(cmd *cobra.Command, defaultBroker, defaultState str
 	f.StringVar(&o.State, "state", defaultState, "where certificates are kept")
 }
 
-// serveProxy serves :80 and :443 for exposed hosts reached through the daemon broker.
+// serveProxy serves exposed hosts reached through the daemon broker.
 func serveProxy(o proxyOptions) error {
 	if err := checkDomain(&o.Domain); err != nil {
 		return err
@@ -586,12 +589,12 @@ func serveProxy(o proxyOptions) error {
 	defer stop()
 	broker := &proxy.UnixBroker{Socket: o.Broker}
 	px := &proxy.Server{Domain: o.Domain, Backend: broker, Access: broker}
-	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
+	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http_port", o.HTTPPort, "https_port", o.HTTPSPort, "broker", o.Broker)
 	return serveHTTPProxy(ctx, o, px, nil, nil)
 }
 
 // serveHTTPProxy refreshes px's routes, builds TLS/HTTP handlers from o,
-// serves :80 and :443, and shuts both down when ctx is canceled.
+// serves o's HTTP and HTTPS ports, and shuts both down when ctx is canceled.
 func serveHTTPProxy(
 	ctx context.Context,
 	o proxyOptions,
@@ -599,6 +602,7 @@ func serveHTTPProxy(
 	hostPolicy func(context.Context, string) error,
 	configure func(*http.Server, *tls.Config),
 ) error {
+	px.HTTPSPort = o.HTTPSPort
 	if err := px.Refresh(); err != nil {
 		slog.Warn("initial routes refresh", "err", err)
 	}
@@ -610,11 +614,11 @@ func serveHTTPProxy(
 	if hostPolicy == nil {
 		hostPolicy = px.HostPolicy
 	}
-	tlsCfg, http80, err := buildProxyTLS(o, px, hostPolicy)
+	tlsCfg, httpHandler, err := buildProxyTLS(o, px, hostPolicy)
 	if err != nil {
 		return err
 	}
-	httpSrv, httpsSrv := proxyServer(":80", http80), proxyServer(":443", px)
+	httpSrv, httpsSrv := proxyServer(o.HTTPPort, httpHandler), proxyServer(o.HTTPSPort, px)
 	httpsSrv.TLSConfig = tlsCfg
 	if configure != nil {
 		configure(httpsSrv, tlsCfg)
@@ -644,7 +648,7 @@ func serveHTTPProxy(
 
 func buildProxyTLS(o proxyOptions, px *proxy.Server, hostPolicy func(context.Context, string) error) (*tls.Config, http.Handler, error) {
 	var tlsCfg *tls.Config
-	var http80 http.Handler
+	var httpHandler http.Handler
 	if o.LocalCA || o.CACert != "" || o.CAKey != "" {
 		var ca *localca.CA
 		var err error
@@ -661,8 +665,8 @@ func buildProxyTLS(o proxyOptions, px *proxy.Server, hostPolicy func(context.Con
 		}
 		ca.HostPolicy = hostPolicy
 		tlsCfg = &tls.Config{GetCertificate: ca.GetCertificate}
-		http80 = caHandler(o.Domain, ca.PEM())
-		slog.Info("local CA", "sha256", ca.Fingerprint(), "url", "http://"+o.Domain+"/ca.crt")
+		httpHandler = caHandler(o.Domain, ca.PEM(), o.HTTPSPort)
+		slog.Info("local CA", "sha256", ca.Fingerprint(), "url", caURL(o))
 	} else {
 		m := &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
@@ -671,10 +675,14 @@ func buildProxyTLS(o proxyOptions, px *proxy.Server, hostPolicy func(context.Con
 			Cache:      autocert.DirCache(filepath.Join(o.State, "acme")),
 		}
 		tlsCfg = m.TLSConfig()
-		http80 = m.HTTPHandler(nil)
+		var fallback http.Handler // nil: autocert's own redirect, to port 443
+		if o.HTTPSPort != 443 {
+			fallback = toHTTPS(o.HTTPSPort)
+		}
+		httpHandler = m.HTTPHandler(fallback)
 	}
 	tlsCfg.GetCertificate = px.KnownNamesOnly(tlsCfg.GetCertificate)
-	return tlsCfg, http80, nil
+	return tlsCfg, httpHandler, nil
 }
 
 func checkDomain(domain *string) error {
@@ -702,19 +710,38 @@ func setupLog() {
 
 // caHandler serves the local CA certificate at http://<domain>/ca.crt and
 // redirects every other request to HTTPS.
-func caHandler(domain string, caPEM []byte) http.Handler {
+func caHandler(domain string, caPEM []byte, httpsPort int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		if strings.EqualFold(host, domain) && r.URL.Path == "/ca.crt" {
+		if strings.EqualFold(withoutPort(r.Host), domain) && r.URL.Path == "/ca.crt" {
 			w.Header().Set("Content-Type", "application/x-x509-ca-cert")
 			w.Write(caPEM)
 			return
 		}
-		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusFound)
+		toHTTPS(httpsPort).ServeHTTP(w, r)
 	})
+}
+
+func caURL(o proxyOptions) string {
+	host := o.Domain
+	if o.HTTPPort != 80 {
+		host = net.JoinHostPort(host, strconv.Itoa(o.HTTPPort))
+	}
+	return "http://" + host + "/ca.crt"
+}
+
+// toHTTPS redirects every request to the same host on port.
+func toHTTPS(port int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+proxy.AddPort(withoutPort(r.Host), port)+r.URL.RequestURI(), http.StatusFound)
+	})
+}
+
+func withoutPort(hostport string) string {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return hostport
+	}
+	return host
 }
 
 // lock takes an exclusive lock on dir and returns the open lock file. The
@@ -729,7 +756,7 @@ func lock(dir string) (*os.File, error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("%s is in use by another cyac daemon", dir)
+		return nil, fmt.Errorf("%s is in use by another cradle daemon", dir)
 	}
 	return f, nil
 }
@@ -739,9 +766,9 @@ var validDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a
 // proxyServer has timeouts for slow or idle clients. The proxy lifts the
 // read and write timeouts once a request has a valid token, so uploads,
 // long polls, streams and websockets take as long as they take.
-func proxyServer(addr string, h http.Handler) *http.Server {
+func proxyServer(port int, h http.Handler) *http.Server {
 	return &http.Server{
-		Addr:              addr,
+		Addr:              fmt.Sprintf(":%d", port),
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -809,7 +836,7 @@ func printExposed(e api.Exposed) {
 	bareEdges := map[string]bool{}
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		host := e.Hosts[h]
-		fmt.Printf("https://%s → :%d", h, host.Port)
+		fmt.Printf("%s → :%d", host.URL, host.Port)
 		switch {
 		case host.Public:
 			fmt.Print("  (public: takes no token, anyone may use it)")
@@ -830,10 +857,10 @@ func printExposed(e api.Exposed) {
 	}
 	switch {
 	case bareLocal && len(edges) > 0:
-		fmt.Printf("make one with: cyac token create <box> [<pname>] (or with --edge %s)\n", edgeArg)
+		fmt.Printf("make one with: cradle token create <box> [<pname>] (or with --edge %s)\n", edgeArg)
 	case len(edges) > 0:
-		fmt.Printf("make one with: cyac token create --edge %s <box> [<pname>]\n", edgeArg)
+		fmt.Printf("make one with: cradle token create --edge %s <box> [<pname>]\n", edgeArg)
 	case bareLocal:
-		fmt.Println("make one with: cyac token create <box> [<pname>]")
+		fmt.Println("make one with: cradle token create <box> [<pname>]")
 	}
 }

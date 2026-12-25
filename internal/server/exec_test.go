@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 type execFakeRuntime struct {

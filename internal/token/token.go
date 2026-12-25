@@ -138,29 +138,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	for _, col := range []struct{ name, def string }{
-		{"edges", "TEXT NOT NULL DEFAULT ''"},
-		{"approve", "INTEGER NOT NULL DEFAULT 0"},
-	} {
-		if err := addColumn(db, col.name, col.def); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-	}
 	return &Store{db}, nil
-}
-
-// addColumn adds column name to a database from before it existed.
-func addColumn(db *sql.DB, name, def string) error {
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = ?`, name).Scan(&n); err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil
-	}
-	_, err := db.Exec(`ALTER TABLE tokens ADD COLUMN ` + name + ` ` + def)
-	return err
 }
 
 func (s *Store) Close() error { return s.db.Close() }

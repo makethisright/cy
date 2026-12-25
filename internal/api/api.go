@@ -1,4 +1,4 @@
-// Package api is the wire format between the cyac CLI and the daemon:
+// Package api is the wire format between the cradle CLI and the daemon:
 // JSON over HTTP on a unix socket.
 //
 // There is no authentication beyond the socket's file permissions (root
@@ -6,7 +6,7 @@
 // change before the socket is ever exposed beyond the host.
 //
 // Boxes, networks and services are objects: lists of settings that package
-// conf checks. {kind} is cybox, cynetwork or cyservice, and {name} is a full
+// conf checks. {kind} is box, network or service, and {name} is a full
 // name (<name>.<tenant>, or <name> in the default tenant). A change is
 // applied to the host before the daemon answers.
 //
@@ -20,12 +20,12 @@
 //	DELETE /v1/objects/{kind}/{name}[?purge=yes]  → Changed; a box's disks, credentials and tokens stay unless purged
 //	PUT    /v1/objects/{kind}/{name}/routes  Attach → Changed
 //	DELETE /v1/objects/{kind}/{name}/routes?service=<s>[&name=<n>...]  → Changed; all routes to s if no n is given
-//	GET    /v1/units/{kind}/{name}         → conf.Config, for `cyac run` to start the unit with
+//	GET    /v1/units/{kind}/{name}         → conf.Config, for `cradle run` to start the unit with
 //
 //	GET    /v1/boxes                 → []Box
-//	POST   /v1/boxes/{name}/start    systemctl start cybox@<name>
-//	POST   /v1/boxes/{name}/stop     systemctl stop cybox@<name>
-//	POST   /v1/boxes/{name}/restart  systemctl restart cybox@<name>
+//	POST   /v1/boxes/{name}/start    systemctl start cradle-box@<name>
+//	POST   /v1/boxes/{name}/stop     systemctl stop cradle-box@<name>
+//	POST   /v1/boxes/{name}/restart  systemctl restart cradle-box@<name>
 //	PUT    /v1/boxes/{name}/route    Expose → Exposed
 //	DELETE /v1/boxes/{name}/route
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
@@ -53,7 +53,7 @@ package api
 
 import "time"
 
-const DefaultSocket = "/run/cyac/cyac.sock"
+const DefaultSocket = "/run/cradle/cradle.sock"
 
 // Setting is one key of an object. Some keys can repeat, such as Env.
 type Setting struct {
@@ -108,7 +108,7 @@ type Box struct {
 }
 
 // State is what a box is doing, as its supervisor (the
-// `cyac run` its unit runs) last said. Phase is one of the phases below;
+// `cradle run` its unit runs) last said. Phase is one of the phases below;
 // while it is Starting or Stopping, Op says what with, if anything takes
 // long enough to say. A workload no supervisor has spoken for is Stopped,
 // or Running if its runtime says so.
@@ -178,7 +178,7 @@ type BoxInfo struct {
 	Name     string             `json:"name"` // within its tenant
 	Tenant   string             `json:"tenant"`
 	Domain   string             `json:"domain"`   // the root domain
-	Internal string             `json:"internal"` // its name in cyac's DNS
+	Internal string             `json:"internal"` // its name in cradle's DNS
 	Ports    map[string]BoxPort `json:"ports"`    // by name; none until exposed
 }
 
@@ -213,9 +213,10 @@ type Exposed struct {
 	Hosts map[string]Host `json:"hosts"`
 }
 
-// Host is one exposed host: the port in the box, how many live tokens
-// open it, whether it takes none, and which endpoint serves it.
+// Host is one exposed host: its URL, the port in the box, how many live
+// tokens open it, whether it takes none, and which endpoint serves it.
 type Host struct {
+	URL      string `json:"url"`
 	Port     int    `json:"port"`
 	Tokens   int    `json:"tokens"`
 	Public   bool   `json:"public,omitempty"`
@@ -296,10 +297,10 @@ type Exec struct {
 }
 
 // ExecUpgrade is the Upgrade token for the exec stream.
-const ExecUpgrade = "cyac-exec"
+const ExecUpgrade = "cradle-exec"
 
 // ConsoleUpgrade is the Upgrade token for the console stream.
-const ConsoleUpgrade = "cyac-console"
+const ConsoleUpgrade = "cradle-console"
 
 type Error struct {
 	Error string `json:"error"`

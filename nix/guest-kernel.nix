@@ -19,7 +19,7 @@
 let
   # Cloud Hypervisor devices and boot (virtio-pci, ip=, serial console;
   # on x86_64 a PVH entry point and ACPI, which is how the guest powers the
-  # VM off), cyac-init's initramfs and vsock, the root fs, and what systemd
+  # VM off), cradle-init's initramfs and vsock, the root fs, and what systemd
   # wants.
   needed = [
     "PCI"
@@ -86,7 +86,7 @@ let
     "NETFILTER_XT_MATCH_CONNTRACK"
     "IP_NF_IPTABLES"
     "IP6_NF_IPTABLES"
-    # Testing cyac's own networking inside a box: links between network
+    # Testing cradle's own networking inside a box: links between network
     # namespaces, bridge and WireGuard devices, nftables reject and log,
     # netem for delay and loss, and /proc/config.gz.
     "VETH"
@@ -111,7 +111,7 @@ let
   ];
 in
 stdenv.mkDerivation {
-  pname = "cyac-guest-vmlinux";
+  pname = "cradle-guest-vmlinux";
   inherit src version;
   nativeBuildInputs = [
     bc

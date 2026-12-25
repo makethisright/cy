@@ -1,4 +1,4 @@
-// Package client talks to the cyac daemon over its unix socket.
+// Package client talks to the cradle daemon over its unix socket.
 package client
 
 import (
@@ -17,10 +17,10 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/api"
 )
 
-var baseURL = &url.URL{Scheme: "http", Host: "cyac", Path: "/"}
+var baseURL = &url.URL{Scheme: "http", Host: "cradle", Path: "/"}
 
 type Client struct {
 	socket string

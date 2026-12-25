@@ -2,13 +2,13 @@
 
 Status: **implemented**. [Networking, DNS, and Services](../networking-and-services.md) explains how to use it.
 
-This spec replaced `cygateway` and the container-based `cyservice` with one model:
+Networks reach everything outside through one model:
 
 - A network or a service has routes.
 - A route sends a DNS name, or all other traffic, to a service.
 - A service is a network namespace that runs one or more systemd units.
 
-`cyac` owns names, routes, namespaces and box identity. systemd owns processes, sandboxing, secrets and state. `cyac` must not add a key for something a systemd unit can already express.
+`cradle` owns names, routes, namespaces and box identity. systemd owns processes, sandboxing, secrets and state. `cradle` must not add a key for something a systemd unit can already express.
 
 ## Goals
 
@@ -20,25 +20,25 @@ This spec replaced `cygateway` and the container-based `cyservice` with one mode
 
 Not in v1: wildcard names, routes on single boxes, HTTPS interception, per-box keys, IPv6, sharing a service between tenants. A box that needs its own policy gets its own network.
 
-Services do not run from OCI images. Each service is built for this model, like `cyac-inject`.
+Services do not run from OCI images. Each service is built for this model, like `cradle-inject`.
 
 ## Configuration
 
-These are the settings of the objects, in the format that `cyac` stored them in when this was written. [State and Units in the Daemon](state.md) replaced the files with a database and commands, and `cyac-generator` with the daemon.
+These are the settings of the objects, as `cradle show` prints them. [State and Units in the Daemon](state.md) says where they are stored.
 
 ```ini
-# dev.cynetwork
+# network dev
 [Network]
 Route=nanogpt.cyac.internal service:nanogpt
 Route=github.com service:mullvad
 Route=default service:direct
 
-# nanogpt.cyservice
+# service nanogpt
 [Service]
 Unit=nanogpt.service
 Route=default service:mullvad
 
-# mullvad.cyservice
+# service mullvad
 [Service]
 Unit=mullvad.service
 Exit=wg0
@@ -47,15 +47,15 @@ Route=default service:direct
 
 | Kind | Key | Meaning |
 | :--- | :--- | :--- |
-| `cynetwork`, `cyservice` | `Route=<name>\|default service:<service>` | Repeatable. At most one route per name and one `default`. |
-| `cyservice` | `Unit=<unit>` | A systemd service that runs in the namespace. Repeatable. A template instance is allowed. |
-| `cyservice` | `Exit=<interface>` | The service forwards packets out of this interface. Without it, the service accepts connections. |
-| `cyservice` | `DNS=<address>` | The resolver for lookups that leave through this exit. Default **1.1.1.1** and **1.0.0.1**. |
-| `cyservice` | `Kind=direct`, `Uplink=<host interface>` | The built-in exit through the host. It has no `Unit=`. |
+| `network`, `service` | `Route=<name>\|default service:<service>` | Repeatable. At most one route per name and one `default`. |
+| `service` | `Unit=<unit>` | A systemd service that runs in the namespace. Repeatable. A template instance is allowed. |
+| `service` | `Exit=<interface>` | The service forwards packets out of this interface. Without it, the service accepts connections. |
+| `service` | `DNS=<address>` | The resolver for lookups that leave through this exit. Default **1.1.1.1** and **1.0.0.1**. |
+| `service` | `Kind=direct`, `Uplink=<host interface>` | The built-in exit through the host. It has no `Unit=`. |
 
-`service:direct` exists in every tenant. A `cyservice` called `direct` changes its `Uplink=` or `DNS=`. A `direct` service gets its host link and address lease only if a route uses it.
+`service:direct` exists in every tenant. A `service` called `direct` changes its `Uplink=` or `DNS=`. A `direct` service gets its host link and address lease only if a route uses it.
 
-`cyac` must reject:
+`cradle` must reject:
 
 - a route to a service that doesn't exist in the tenant;
 - a cycle of services;
@@ -83,7 +83,7 @@ Route=registry.npmjs.org service:direct
 
 | | Accepts connections | Exit |
 | :--- | :--- | :--- |
-| Example | `cyac-inject` | `direct`, WireGuard |
+| Example | `cradle-inject` | `direct`, WireGuard |
 | Receives | traffic to its virtual IPs | packets with real destination addresses |
 | Sees the box's address | yes | yes |
 | Usable as `default` | no | yes |
@@ -97,26 +97,26 @@ The daemon writes a drop-in for each `Unit=` that contains only what connects it
 
 ```ini
 [Unit]
-BindsTo=cyns@mullvad.service
-After=cyns@mullvad.service cydns@default.service
-Wants=cyattach@mullvad.service
+BindsTo=cradle-netns@mullvad.service
+After=cradle-netns@mullvad.service cradle-dns@default.service
+Wants=cradle-attach@mullvad.service
 
 [Service]
-NetworkNamespacePath=/run/netns/cysvc-mullvad
-BindReadOnlyPaths=/run/cyac-dns/mullvad.resolv.conf:/etc/resolv.conf
+NetworkNamespacePath=/run/netns/cradle-svc-mullvad
+BindReadOnlyPaths=/run/cradle-dns/mullvad.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 ```
 
 A network namespace doesn't isolate Unix sockets that have a path. Without the last line, glibc can send lookups to the host's `nscd` or `systemd-resolved`, and they bypass the service's routes. The line hides the `systemd-resolved` socket and not its directory, because `/etc/resolv.conf` can be a symlink into that directory.
 
-`cyns@` writes the `resolv.conf` before the unit starts. Its only nameserver is the router's end of the service's link, so it never changes while the unit runs.
+`cradle-netns@` writes the `resolv.conf` before the unit starts. Its only nameserver is the router's end of the service's link, so it never changes while the unit runs.
 
 The unit's author is responsible for its sandbox, with two limits:
 
 - `PrivateUsers=yes` removes the unit's capabilities in the service's namespace. A unit with `CAP_NET_ADMIN` must not use it.
 - A unit that configures interfaces needs `AF_NETLINK` in `RestrictAddressFamilies=`.
 
-Don't enable a service's unit yourself, such as with `WantedBy=`. The routes that lead to the service start it. If the `cyservice` is gone or invalid, the unit has no drop-in, and starting it runs it in the host's namespace.
+Don't enable a service's unit yourself, such as with `WantedBy=`. The routes that lead to the service start it. If the `service` is gone or invalid, the unit has no drop-in, and starting it runs it in the host's namespace.
 
 A service must not depend on local state, so that a restart is always safe.
 
@@ -124,37 +124,37 @@ A service must not depend on local state, so that a restart is always safe.
 
 | Unit | Does |
 | :--- | :--- |
-| `cyrouter@<tenant>` | Creates the tenant's router, with every policy rule and an `unreachable` route in every exit's table. `Wants=cyattach@` for every service that a route leads to, so a router that was stopped gets its routes back. |
-| `cydns@<tenant>` | Runs the tenant's resolver in the router. Active once it answers queries. |
-| `cymap@<tenant>` | Runs the helper that installs mappings (see [Resolver](#resolver)). |
-| `cyns@<service>` | Creates the namespace, its link to the router, its `resolv.conf` and its firewall. `Wants=` and `After=` the router. |
+| `cradle-router@<tenant>` | Creates the tenant's router, with every policy rule and an `unreachable` route in every exit's table. `Wants=cradle-attach@` for every service that a route leads to, so a router that was stopped gets its routes back. |
+| `cradle-dns@<tenant>` | Runs the tenant's resolver in the router. Active once it answers queries. |
+| `cradle-map@<tenant>` | Runs the helper that installs mappings (see [Resolver](#resolver)). |
+| `cradle-netns@<service>` | Creates the namespace, its link to the router, its `resolv.conf` and its firewall. `Wants=` and `After=` the router. |
 | `<Unit=>` | Runs the service, or creates the exit interface and stays active (`RemainAfterExit=yes`). |
-| `cyattach@<service>` | Adds the route to the service in the router, and the route to the exit interface in the service's namespace. `BindsTo=` and `After=` every `Unit=` of the service. `PartOf=` and `After=` the router, so a router restart adds the routes again. |
+| `cradle-attach@<service>` | Adds the route to the service in the router, and the route to the exit interface in the service's namespace. `BindsTo=` and `After=` every `Unit=` of the service. `PartOf=` and `After=` the router, so a router restart adds the routes again. |
 
-`cyattach@` adds and removes only these routes. The policy rules and `unreachable` routes stay for the life of the router. When a service stops, open connections still match its `unreachable` route.
+`cradle-attach@` adds and removes only these routes. The policy rules and `unreachable` routes stay for the life of the router. When a service stops, open connections still match its `unreachable` route.
 
-**Start.** `cynetwork@` has `Wants=cyattach@<service>` for each of its routes, and that pulls in the service's units. A service's units have `Wants=` and `After=` on `cyattach@` of each next hop, so a tunnel can resolve its `Endpoint=` through its own routes. Boxes don't wait for services: until a service is attached, its traffic is dropped.
+**Start.** `cradle-network@` has `Wants=cradle-attach@<service>` for each of its routes, and that pulls in the service's units. A service's units have `Wants=` and `After=` on `cradle-attach@` of each next hop, so a tunnel can resolve its `Endpoint=` through its own routes. Boxes don't wait for services: until a service is attached, its traffic is dropped.
 
-**Stop.** When any unit of the service stops, systemd stops `cyattach@` first. The namespace stays, so the unit can start again without the router changing. A unit that creates an interface must therefore replace one that is left from a failed stop. Starting the unit again starts `cyattach@` again. Clients of the service don't restart.
+**Stop.** When any unit of the service stops, systemd stops `cradle-attach@` first. The namespace stays, so the unit can start again without the router changing. A unit that creates an interface must therefore replace one that is left from a failed stop. Starting the unit again starts `cradle-attach@` again. Clients of the service don't restart.
 
 A service that needs setup privileges uses two `Unit=` lines: a oneshot that creates the interface, and a confined daemon ordered after it. They must be separate units because every command of a unit can read all of its `LoadCredential=` secrets.
 
 ### Exit namespaces
 
-`cyns@` prepares the namespace of a service with `Exit=`, before the interface exists:
+`cradle-netns@` prepares the namespace of a service with `Exit=`, before the interface exists:
 
 - It enables IPv4 forwarding.
 - It masquerades traffic that leaves through the exit interface. A WireGuard peer usually accepts only the tunnel's own address.
 - It drops new connections that arrive from the exit interface.
 
-### `cyac-inject`
+### `cradle-inject`
 
 The injector is a static host binary:
 
 ```ini
 # nanogpt.service
 [Service]
-ExecStart=/usr/bin/cyac-inject -listen :80 -upstream https://api.nano-gpt.com -value-file %d/key -prefix "Bearer "
+ExecStart=/usr/bin/cradle-inject -listen :80 -upstream https://api.nano-gpt.com -value-file %d/key -prefix "Bearer "
 LoadCredential=key:/var/lib/secrets/nanogpt
 Restart=on-failure
 DynamicUser=yes
@@ -162,7 +162,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 ```
 
-The unit should also have the sandbox settings that `cydns@` has. [Networking, DNS, and Services](../networking-and-services.md#cyac-inject) has a full example.
+The unit should also have the sandbox settings that `cradle-dns@` has. [Networking, DNS, and Services](../networking-and-services.md#cradle-inject) has a full example.
 
 The box uses `http://nanogpt.cyac.internal` as its base URL. The key comes from `LoadCredential=` and never enters the credential store that boxes read from.
 
@@ -175,17 +175,17 @@ A public name can also be routed to an injector, but plain HTTP makes this unsaf
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/cyac-wg up wg0 %d/conf
-ExecStop=/usr/bin/cyac-wg down wg0
+ExecStart=/usr/bin/cradle-wg up wg0 %d/conf
+ExecStop=/usr/bin/cradle-wg down wg0
 LoadCredential=conf:/etc/wg/mullvad.conf
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 ```
 
-`cyac-wg` is the current `wg-quick` parser as a small binary. It creates `wg0` inside the service's namespace, so the encrypted packets follow the service's own routes. WireGuard inside WireGuard is therefore one more route. It logs and ignores `DNS=` in the file: the resolver uses `DNS=` from the `cyservice`.
+`cradle-wg` is the current `wg-quick` parser as a small binary. It creates `wg0` inside the service's namespace, so the encrypted packets follow the service's own routes. WireGuard inside WireGuard is therefore one more route. It logs and ignores `DNS=` in the file: the resolver uses `DNS=` from the `service`.
 
-Each tenant that uses WireGuard has its own service, unit and key. Two interfaces must not use the same key: the peer keeps one endpoint per key, so they would interrupt each other. `cyac` doesn't read the key and can't detect this.
+Each tenant that uses WireGuard has its own service, unit and key. Two interfaces must not use the same key: the peer keeps one endpoint per key, so they would interrupt each other. `cradle` doesn't read the key and can't detect this.
 
 An endpoint on a private address doesn't work through `direct`, which drops private ranges.
 
@@ -208,7 +208,7 @@ Each pair of a name and a service in a tenant has a virtual IP from **198.18.0.0
 
 | Route target | What the router does with the virtual IP |
 | :--- | :--- |
-| Accepts connections | Forwards it unchanged. `cyac` adds the address as local (`/32`) in the service's namespace. |
+| Accepts connections | Forwards it unchanged. `cradle` adds the address as local (`/32`) in the service's namespace. |
 | Exit | Replaces it with the name's real address, and sends the packet to the exit. |
 
 The service's namespace must accept only its own virtual IPs. With the whole range as local, the service couldn't connect to names that its own routes resolve to a virtual IP. A new route to a running service adds a `/32` and doesn't restart it. A router restart also removes the addresses of routes that are gone.
@@ -250,7 +250,7 @@ The helper listens on a Unix socket that only root can open. The resolver's unit
 
 These rules prevent traffic from leaving through the wrong exit:
 
-1. Routing for `198.18.0.0/15` and `10.42.0.0/16` comes before every other policy rule.
+1. Routing for `198.18.0.0/15` and `10.44.0.0/16` comes before every other policy rule.
 2. The exit is chosen when a connection starts and stored in its connection mark. Later packets use the mark, so a changed DNS mapping can't move a connection.
 3. The mark applies only to packets in the connection's original direction. Applied to replies, it would send them back into the tunnel.
 4. Every exit's routing table ends in an `unreachable` route.
@@ -265,27 +265,11 @@ These rules prevent traffic from leaving through the wrong exit:
 - **A name is not a tenant boundary.** Allowing a name on a shared CDN may allow other sites on that CDN through domain fronting.
 - **A name route is not enforced on a network with a `default`.** A client that gets the real address another way, such as from its own resolver, uses the `default` exit. To enforce a route, omit `default`, or make `default` the stricter exit. `Egress=enforce` blocks addresses that a box didn't look up (see [Egress Audit](egress-audit.md)).
 
-## Migration
-
-This breaks the configuration format:
-
-| Before | After |
-| :--- | :--- |
-| `cygateway` with `Kind=direct` | `Route=default service:direct` |
-| `cygateway` with `Kind=wireguard` | `cyservice` with `Unit=` and `Exit=wg0` |
-| `Attach=gateway:<name>` | `Route=default service:<name>` |
-| `Attach=service:<name>` | `Route=<name>.cyac.internal service:<name>` |
-| `cyservice` with `Image=`, `Exec=`, `Secret=` | a unit with `ExecStart=`, `LoadCredential=` |
-
-This migration removes `cyservice` disks, reseeding, the `Confined` container mode, and the `runsc` runtime, which mainly ran services. The `runc` runtime goes too, so every box is a VM.
-
-`cyac routes` keeps its meaning: the ports that boxes expose. v1 adds no command for `Route=`. A service's state is the state of its units, in `systemctl status`, and it no longer reports to the daemon.
-
 ## Kubernetes
 
 The model must stay portable, but v1 doesn't include a port. This is a sketch, and the CNI rows need research:
 
-| `cyac` | Kubernetes |
+| `cradle` | Kubernetes |
 | :--- | :--- |
 | Service process | A Deployment. It has no local state. |
 | Setup unit, then confined daemon | An init container with `NET_ADMIN`, then an unprivileged container in the same pod |
@@ -294,7 +278,7 @@ The model must stay portable, but v1 doesn't include a port. This is a sketch, a
 | Name to virtual IP | Depends on the CNI or mesh |
 | `default` through an exit pod | Depends on the CNI. Egress features often select a node and not a pod. |
 
-To stay portable, a service must take its configuration from arguments and files. It must not call the `cyac` API or depend on the router's addresses.
+To stay portable, a service must take its configuration from arguments and files. It must not call the `cradle` API or depend on the router's addresses.
 
 ## Acceptance tests
 

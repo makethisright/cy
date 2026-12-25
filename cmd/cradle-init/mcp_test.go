@@ -11,7 +11,7 @@ import (
 
 // The host's answers arrive after stdin ended.
 func TestRelay(t *testing.T) {
-	dir, err := os.MkdirTemp("", "cyac")
+	dir, err := os.MkdirTemp("", "cradle")
 	if err != nil {
 		t.Fatal(err)
 	}

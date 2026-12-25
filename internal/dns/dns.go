@@ -7,7 +7,7 @@
 // exit, or is refused if it has none.
 //
 // The resolver can't read the conf (it is root's, and holds more than
-// names), so `cyac run start` writes each router's zone to a file the
+// names), so `cradle run start` writes each router's zone to a file the
 // resolver rereads: a name follows the conf as of the last start of any
 // object.
 package dns
@@ -28,12 +28,12 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Dir is where zone files live: on /run, world-readable, one per router.
-const Dir = "/run/cyac-dns"
+const Dir = "/run/cradle-dns"
 
 // inFlight caps concurrent UDP queries and concurrent TCP connections
 // separately, so idle TCP connections cannot starve UDP resolution.

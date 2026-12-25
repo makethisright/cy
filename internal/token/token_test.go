@@ -143,36 +143,3 @@ func TestApprove(t *testing.T) {
 		t.Errorf("%+v, %v", ts, err)
 	}
 }
-
-func TestMigrate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
-	// Simulate the first schema, then open with Open to verify migration.
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`DROP TABLE tokens; CREATE TABLE tokens (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		tenant TEXT NOT NULL,
-		box TEXT NOT NULL DEFAULT '',
-		port TEXT NOT NULL DEFAULT '',
-		secret TEXT NOT NULL UNIQUE,
-		format TEXT NOT NULL,
-		note TEXT NOT NULL DEFAULT '',
-		created INTEGER NOT NULL,
-		expires INTEGER
-	); INSERT INTO tokens (tenant, box, port, secret, format, note, created) VALUES ('default', 'b', '', 'sec', 'plain', '', 100);`); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-
-	s, err = Open(path)
-	if err != nil {
-		t.Fatalf("reopen migrated db: %v", err)
-	}
-	defer s.Close()
-	ts, err := s.List()
-	if err != nil || len(ts) != 1 || !ts[0].ForEdge("local") || ts[0].ForEdge("edge") || ts[0].Approve {
-		t.Fatalf("migrated list: %+v %v", ts, err)
-	}
-}

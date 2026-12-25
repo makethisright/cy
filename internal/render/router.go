@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // RouterNetns is tenant's router.
-func RouterNetns(tenant string) string { return "cyrt-" + tenant }
+func RouterNetns(tenant string) string { return "cradle-rt-" + tenant }
 
 const (
 	routerIf = "router" // a service's end of its link to the router
@@ -95,7 +95,7 @@ func linked(c *conf.Config, tenant string) []*conf.Service {
 	return out
 }
 
-// Router is the plan for cyrouter@<tenant>: a netns that sends each new
+// Router is the plan for cradle-router@<tenant>: a netns that sends each new
 // connection of tenant's networks and services where their routes say, and
 // drops it if none does. Until Attach adds a service's routes, its traffic
 // is unreachable. If the router comes back while networks and services
@@ -112,7 +112,7 @@ func Router(c *conf.Config, tenant string) Plan {
 	p.up(in(ns, "sysctl", "-q", "-w", "net.ipv4.icmp_ratelimit=0")...)
 	p.ip(ns, "link", "set", "lo", "up")
 	p.ip(ns, "rule", "add", "to", conf.VIPRange.String(), "lookup", "main", "priority", "100")
-	p.ip(ns, "rule", "add", "to", "10.42.0.0/16", "lookup", "main", "priority", "101")
+	p.ip(ns, "rule", "add", "to", "10.44.0.0/16", "lookup", "main", "priority", "101")
 	p.ip(ns, "route", "add", "unreachable", "default", "metric", lastMetric)
 
 	for _, s := range services {
@@ -124,7 +124,7 @@ func Router(c *conf.Config, tenant string) Plan {
 		p.ip(ns, "rule", "add", "from", l.router.Addr().String(), "lookup", l.table, "priority", "1001")
 		p.ip(ns, "route", "add", "unreachable", "default", "metric", lastMetric, "table", l.table)
 		if s.Direct {
-			hostIf := fmt.Sprintf("cygw%d", s.Index)
+			hostIf := fmt.Sprintf("crgw%d", s.Index)
 			p.veth("", hostIf, l.far, ns, l.ifname, l.router)
 			hostUplink(&p, s.Name, hostIf, l.router.Addr(), s.DNS, s.Uplink)
 			p.ip(ns, "route", "add", "default", "via", l.far.Addr().String(), "table", l.table)
@@ -239,7 +239,7 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 				fmt.Fprintf(&chains, "\t\tip daddr %s %s comment %q\n", c.VIPs[r], verdict, shorten(r.Name))
 			}
 		}
-		fmt.Fprintf(&chains, "\t\tip daddr { 10.42.0.0/16, %s } drop\n%s\t\t%s\n\t}\n", conf.VIPRange, beforeFallback, fallback)
+		fmt.Fprintf(&chains, "\t\tip daddr { 10.44.0.0/16, %s } drop\n%s\t\t%s\n\t}\n", conf.VIPRange, beforeFallback, fallback)
 	}
 	for _, n := range networks {
 		client(fmt.Sprintf("n%d", n.Index), n.Prefix(), n.Router(), n.Routes, otherDNS)
@@ -331,7 +331,7 @@ func addrSet(addrs []netip.Addr) string {
 	return "{ " + strings.Join(s, ", ") + " }"
 }
 
-// ServiceNetwork is the plan for cyns@<s>: the netns that s's units run
+// ServiceNetwork is the plan for cradle-netns@<s>: the netns that s's units run
 // in, with one link to the tenant's router. An exit's netns forwards from
 // the router to the exit interface, which a unit creates later.
 func ServiceNetwork(c *conf.Config, s *conf.Service) Plan {
@@ -385,7 +385,7 @@ func serviceLink(p *Plan, c *conf.Config, s *conf.Service) {
 	}
 }
 
-// Attach is the plan for cyattach@<s>: the routes that lead to s, for as
+// Attach is the plan for cradle-attach@<s>: the routes that lead to s, for as
 // long as its units run. A direct service has none, as its router has
 // them.
 func Attach(c *conf.Config, s *conf.Service) Plan {

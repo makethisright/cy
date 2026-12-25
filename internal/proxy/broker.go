@@ -41,10 +41,10 @@ import (
 // else, not the VMs' exec agents either.
 
 // DefaultBroker is where the daemon serves the local proxy.
-const DefaultBroker = "/run/cyac/proxy.sock"
+const DefaultBroker = "/run/cradle/proxy.sock"
 
 // DefaultEdgeBroker is where the daemon serves the edge connector.
-const DefaultEdgeBroker = "/run/cyac/edge.sock"
+const DefaultEdgeBroker = "/run/cradle/edge.sock"
 
 type brokerRequest struct {
 	Op   string `json:"op"`

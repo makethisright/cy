@@ -14,13 +14,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/client"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/client"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
-func apiClient() *client.Client { return client.New(env("CYAC_SOCKET", api.DefaultSocket)) }
+func apiClient() *client.Client { return client.New(env("CRADLE_SOCKET", api.DefaultSocket)) }
 
 func boxPath(arg, suffix string) string {
 	return "/v1/boxes/" + url.PathEscape(boxName(arg)) + suffix
@@ -55,7 +55,7 @@ func boxCmds() []*cobra.Command {
 	}
 	lsIn.flags(ls)
 
-	start := boxAction("start", "Start a box (systemctl start cybox@<box>)", func(a string) error {
+	start := boxAction("start", "Start a box (systemctl start cradle-box@<box>)", func(a string) error {
 		return apiClient().Do("POST", boxPath(a, "/start"), nil, nil)
 	})
 	stop := boxAction("stop", "Stop a box", func(a string) error {

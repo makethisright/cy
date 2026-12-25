@@ -2,12 +2,11 @@ package state
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 func request1(box string, names ...string) api.Request {
@@ -36,44 +35,8 @@ func setRoutes(t *testing.T, s *Store, name string, routes ...string) {
 	}
 }
 
-// A database of the first version gets the new tables and keeps the rest.
-func TestVersion2(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "state.db")
-	s, err := Open(path, oldIn(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddTenant("lab"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`DROP TABLE requests; DROP TABLE approvals; DROP TABLE policies; PRAGMA user_version = 1`); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	for range 2 {
-		if s, err = Open(path, oldIn(dir)); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.hasTables(); err != nil {
-			t.Error(err)
-		}
-		if all, err := s.Tenants(); err != nil || len(all) != 2 {
-			t.Errorf("tenants %v, %v", all, err)
-		}
-		s.Close()
-	}
-}
-
-func (s *Store) hasTables() error {
-	_, err1 := s.Requests()
-	_, err2 := s.Approvals()
-	_, err3 := s.Policy("lab")
-	return errors.Join(err1, err2, err3)
-}
-
 func TestRequests(t *testing.T) {
-	s := open(t, files)
+	s := open(t, objs)
 	a := addRequest(t, s, request1("web", "a.com", "b.com"))
 	b := addRequest(t, s, request1("web", "c.com"))
 	if a.Status != api.Pending || b.ID <= a.ID {
@@ -123,7 +86,7 @@ func TestRequests(t *testing.T) {
 }
 
 func TestRequestLimits(t *testing.T) {
-	s := open(t, files)
+	s := open(t, objs)
 	refused := func(want string) {
 		t.Helper()
 		if _, err := s.AddRequest(request1("web", "x.com")); err == nil || !strings.Contains(err.Error(), want) {

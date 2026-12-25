@@ -23,12 +23,12 @@ func TestWriteNetConfig(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "etc/systemd/network/10-cyac.network"), []byte("Address=10.88.0.2/16"), 0o644)
 	os.WriteFile(filepath.Join(dir, "etc/machine-id"), []byte("picked-by-the-box\n"), 0o444)
 
-	if err := WriteNetConfig(dir, Config{DNS: "1.1.1.1", Network: "Address=10.42.0.2/16\n", MachineID: "0123456789abcdef0123456789abcdef"}); err != nil {
+	if err := WriteNetConfig(dir, Config{DNS: "1.1.1.1", Network: "Address=10.44.0.2/16\n", MachineID: "0123456789abcdef0123456789abcdef"}); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"etc/resolv.conf":                     "# written by cyac on every start\nnameserver 1.1.1.1\n",
-		"etc/systemd/network/10-cyac.network": "Address=10.42.0.2/16\n",
+		"etc/resolv.conf":                     "# written by cradle on every start\nnameserver 1.1.1.1\n",
+		"etc/systemd/network/10-cyac.network": "Address=10.44.0.2/16\n",
 		"etc/machine-id":                      "0123456789abcdef0123456789abcdef\n",
 	} {
 		got, err := os.ReadFile(filepath.Join(dir, name))

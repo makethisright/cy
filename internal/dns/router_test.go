@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // routerServer serves the default tenant's router, next to a tenant whose
@@ -30,15 +30,15 @@ type routerServer struct {
 func newRouterServer(t *testing.T) *routerServer {
 	t.Helper()
 	c := loadConf(t, map[string]string{
-		"default/dev.cynetwork": "[Network]\nRoute=nanogpt.cyac.internal service:nanogpt\nRoute=api.example.com service:nanogpt\n" +
+		"default/dev.network": "[Network]\nRoute=nanogpt.cyac.internal service:nanogpt\nRoute=api.example.com service:nanogpt\n" +
 			"Route=github.com service:mullvad\nRoute=default service:direct\n",
-		"default/ci.cynetwork":      "[Network]\nRoute=github.com service:direct\n",
-		"default/lab.cynetwork":     "[Network]\n",
-		"default/nanogpt.cyservice": "[Service]\nUnit=nanogpt.service\nRoute=default service:mullvad\n",
-		"default/mullvad.cyservice": "[Service]\nUnit=mullvad.service\nExit=wg0\nDNS=10.64.0.1\nRoute=default service:direct\n",
-		"default/a.cybox":           "[Box]\nNetwork=dev\n",
-		"default/b.cybox":           "[Box]\nNetwork=ci\n",
-		"acme/web.cynetwork":        "[Network]\nRoute=secret.com service:direct\n",
+		"default/ci.network":      "[Network]\nRoute=github.com service:direct\n",
+		"default/lab.network":     "[Network]\n",
+		"default/nanogpt.service": "[Service]\nUnit=nanogpt.service\nRoute=default service:mullvad\n",
+		"default/mullvad.service": "[Service]\nUnit=mullvad.service\nExit=wg0\nDNS=10.64.0.1\nRoute=default service:direct\n",
+		"default/a.box":           "[Box]\nNetwork=dev\n",
+		"default/b.box":           "[Box]\nNetwork=ci\n",
+		"acme/web.network":        "[Network]\nRoute=secret.com service:direct\n",
 	})
 	r := &routerServer{zone: RouterZone(c, "default"), answers: map[string]string{}}
 	data, err := json.Marshal(r.zone)
@@ -79,10 +79,10 @@ func (r *routerServer) upstream(_ context.Context, exit Exit, query []byte) ([]b
 }
 
 var (
-	ciBox   = netip.MustParseAddr("10.42.0.3") // networks are leased in name order
-	devBox  = netip.MustParseAddr("10.42.1.3")
-	labBox  = netip.MustParseAddr("10.42.2.3")
-	acmeBox = netip.MustParseAddr("10.42.3.3")
+	ciBox   = netip.MustParseAddr("10.44.0.3") // networks are leased in name order
+	devBox  = netip.MustParseAddr("10.44.1.3")
+	labBox  = netip.MustParseAddr("10.44.2.3")
+	acmeBox = netip.MustParseAddr("10.44.3.3")
 )
 
 func TestRouterZone(t *testing.T) {
@@ -91,10 +91,10 @@ func TestRouterZone(t *testing.T) {
 	for _, cl := range r.zone.Clients {
 		from = append(from, cl.From.String())
 	}
-	if want := []string{"10.42.0.0/24", "10.42.1.0/24", "10.42.255.1/32", "10.42.255.3/32"}; !slices.Equal(from, want) {
+	if want := []string{"10.44.0.0/24", "10.44.1.0/24", "10.44.255.1/32", "10.44.255.3/32"}; !slices.Equal(from, want) {
 		t.Errorf("clients = %v, want %v", from, want)
 	}
-	if e := r.zone.Exits["mullvad"]; len(r.zone.Exits) != 2 || e.Source.String() != "10.42.255.0" || !slices.Equal(e.Upstreams, []string{"10.64.0.1"}) {
+	if e := r.zone.Exits["mullvad"]; len(r.zone.Exits) != 2 || e.Source.String() != "10.44.255.0" || !slices.Equal(e.Upstreams, []string{"10.64.0.1"}) {
 		t.Errorf("exits = %+v", r.zone.Exits)
 	}
 	if e := r.zone.Exits["direct"]; !slices.Equal(e.Upstreams, render.DefaultDNS) {
@@ -115,7 +115,7 @@ func TestRouterAnswers(t *testing.T) {
 		"mullvad other.com.":  "192.0.2.2",
 	}
 	dev, ci := r.zone.Clients[1], r.zone.Clients[0]
-	injector := netip.MustParseAddr("10.42.255.3")
+	injector := netip.MustParseAddr("10.44.255.3")
 	for _, tc := range []struct {
 		from  netip.Addr
 		name  string

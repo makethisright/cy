@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cradle/internal/agent"
 )
 
 // connectMCP connects stdin and stdout to the box's MCP server on the host.

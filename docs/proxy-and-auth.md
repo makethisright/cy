@@ -2,42 +2,42 @@
 
 ## Daemon and CLI
 
-`cyac daemon` serves the HTTP-over-Unix-socket API (`internal/api`), keeps the [state](configuration.md) and writes the systemd units, manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes, and starts the [MCP server](networking-and-services.md#access-requests) of boxes that have none. It locks `/var/lib/cyac`. A restart of the daemon leaves kernel state and running units untouched, so boxes stay running.
+`cradle daemon` serves the HTTP-over-Unix-socket API (`internal/api`), keeps the [state](configuration.md) and writes the systemd units, manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes, and starts the [MCP server](networking-and-services.md#access-requests) of boxes that have none. It locks `/var/lib/cradle`. A restart of the daemon leaves kernel state and running units untouched, so boxes stay running.
 
-- **Daemon flags**: `--domain` (required), `--group` (API socket group), `--proxy-group` (broker socket group), `--broker` (default `/run/cyac/proxy.sock`), `--model-key-file` (Anthropic API key for [decision models](networking-and-services.md#approving-with-a-model)).
-- **CLI commands** talk to `$CYAC_SOCKET` (default `/run/cyac/cyac.sock`).
-- `cyac start` and `cyac stop` call `systemctl start|stop cybox@<name>`.
-- `cyac exec` and `cyac console` upgrade the HTTP connection to a raw terminal stream.
-- Unit logs appear in `journalctl -u cybox@<name>`; daemon API logs appear in `journalctl -u cyac`.
-- `cyac completion bash|zsh|fish|powershell` queries the daemon socket for live completions.
+- **Daemon flags**: `--domain` (required), `--https-port` (the proxy's, default **443**), `--group` (API socket group), `--proxy-group` (broker socket group), `--broker` (default `/run/cradle/proxy.sock`), `--model-key-file` (Anthropic API key for [decision models](networking-and-services.md#approving-with-a-model)).
+- **CLI commands** talk to `$CRADLE_SOCKET` (default `/run/cradle/cradle.sock`).
+- `cradle start` and `cradle stop` call `systemctl start|stop cradle-box@<name>`.
+- `cradle exec` and `cradle console` upgrade the HTTP connection to a raw terminal stream.
+- Unit logs appear in `journalctl -u cradle-box@<name>`; daemon API logs appear in `journalctl -u cradle`.
+- `cradle completion bash|zsh|fish|powershell` queries the daemon socket for live completions.
 
 ### Socket Permissions
 
-The API socket is created with mode **0600** (root only). Passing `--group <g>` sets ownership to `root:<g>` with mode **0660** (the NixOS module creates group `cyac`). The API has no per-request authentication except `PUT /v1/state/{kind}/{name}`, which checks `SO_PEERCRED` (`uid == 0`, else **403**). Group members have daemon access equivalent to root.
+The API socket is created with mode **0600** (root only). Passing `--group <g>` sets ownership to `root:<g>` with mode **0660** (the NixOS module creates group `cradle`). The API has no per-request authentication except `PUT /v1/state/{kind}/{name}`, which checks `SO_PEERCRED` (`uid == 0`, else **403**). Group members have daemon access equivalent to root.
 
-## Reverse Proxy (`cyac proxy`)
+## Reverse Proxy (`cradle proxy`)
 
-`cyac proxy` runs an `httputil.ReverseProxy` on ports **80** and **443** as an unprivileged user off all box networks.
+`cradle proxy` runs an `httputil.ReverseProxy` on ports **80** and **443** (`--http-port` and `--https-port`) as an unprivileged user off all box networks.
 
-- **Proxy flags**: `--domain` (required), `--acme-email`, `--local-ca`, `--ca-cert`, `--ca-key`, `--broker` (default `/run/cyac/proxy.sock`), `--state` (default `$STATE_DIRECTORY` or `/var/lib/cyac-proxy`).
+- **Proxy flags**: `--domain` (required), `--http-port`, `--https-port`, `--acme-email`, `--local-ca`, `--ca-cert`, `--ca-key`, `--broker` (default `/run/cradle/proxy.sock`), `--state` (default `$STATE_DIRECTORY` or `/var/lib/cradle-proxy`).
 - It polls the daemon over `--broker` every **5 seconds** (dropping cached state after **15 seconds** of failure) to fetch exposed hosts and SHA-256 hashes of active tokens.
 - For each new backend connection (pooled up to **16** idle connections per host, **90s** idle timeout), the daemon opens the target socket inside the box over vsock and passes the file descriptor over `SCM_RIGHTS`.
-- Exposed ports are stored in `/var/lib/cyac/state.db` (root-readable only).
+- Exposed ports are stored in `/var/lib/cradle/state.db` (root-readable only).
 
 ### Exposing Ports
 
 ```sh
-cyac expose web app=8000              # https://app.web.<domain> + image default labels
-cyac expose --public web site=8788    # public port; app stays private
-cyac unexpose web site                # remove one port
-cyac unexpose web                     # remove all ports
+cradle expose web app=8000              # https://app.web.<domain> + image default labels
+cradle expose --public web site=8788    # public port; app stays private
+cradle unexpose web site                # remove one port
+cradle unexpose web                     # remove all ports
 ```
 
 - Each exposed port is served at `<name>.<box>.<root domain>`, covered by one `*.<root domain>` wildcard DNS record. Bare `<box>.<root domain>` returns **404**.
 - Images may declare default ports with `cyac.nullvoid.space/expose.<name>=<port>` labels, read at seed time. CLI ports override matching labels.
 - `--public` disables token checks for the specified ports while still stripping proxy credentials. Running `expose` again without `--public` makes a port private.
-- `/__cyac/` belongs to the proxy on every host, public ones included: nothing under it reaches a box. A private host answers its login handoff there and **404** for the rest.
-- The root domain serves a splash page at `/`, login at `/__cyac/login`, [access requests](networking-and-services.md#access-requests) at `/__cyac/requests`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
+- `/__cradle/` belongs to the proxy on every host, public ones included: nothing under it reaches a box. A private host answers its login handoff there and **404** for the rest.
+- The root domain serves a splash page at `/`, login at `/__cradle/login`, [access requests](networking-and-services.md#access-requests) at `/__cradle/requests`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
 
 ### Timeouts, Security Headers, and Error Pages
 
@@ -45,7 +45,7 @@ cyac unexpose web                     # remove all ports
 - Backend dial limits: **5s** vsock connect plus **10s** guest TCP dial; **30s** on the broker Unix socket. `ResponseHeaderTimeout` is unset (unlimited for long polls).
 - Token-authenticated (private) requests clear read and write deadlines to support uploads, streams, and WebSockets. Public hosts remain subject to the **30s** read and write timeouts.
 - Unavailable boxes return **502 Bad Gateway** with an HTML page (auto-retrying every **10s** on `GET`) for browsers and plain text for scripts. Pages are self-contained, with inlined styles and fonts and no scripts (`internal/proxy/web`, see [Nix and NixOS](installation.md#nix-and-nixos)).
-- The proxy strips `X-Cyac-*`, `X-Exedev-Authorization`, and any `Authorization` header holding a valid cyac token.
+- The proxy strips `X-Cradle-*`, `X-Exedev-Authorization`, and any `Authorization` header holding a valid cradle token.
 - The proxy sets `Origin-Agent-Cluster: ?1` and `Vary: Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest`, and strips `Domain` from box `Set-Cookie` headers.
 - Cross-origin requests authenticated by cookie or HTTP Basic return **403**.
 
@@ -54,22 +54,22 @@ cyac unexpose web                     # remove all ports
 Non-public hosts require a token scoped to the port (`<name>.<box>`), the box, or the tenant.
 
 ```sh
-cyac token create web --note laptop                  # box-scoped, default 90d expiry
-cyac token create web app --expires 12h              # port-scoped (also supports 30d, never)
-cyac token create --tenant default
-cyac token create --approve                          # approves access requests, opens no hosts
-cyac token ls [web [app]]
-cyac token expire <id> [<in>]
-cyac token rm <id>
+cradle token create web --note laptop                  # box-scoped, default 90d expiry
+cradle token create web app --expires 12h              # port-scoped (also supports 30d, never)
+cradle token create --tenant default
+cradle token create --approve                          # approves access requests, opens no hosts
+cradle token ls [web [app]]
+cradle token expire <id> [<in>]
+cradle token rm <id>
 ```
 
-- Tokens are stored in SQLite at `/var/lib/cyac/tokens.db` (root, mode **0600**); the proxy receives only SHA-256 hashes.
+- Tokens are stored in SQLite at `/var/lib/cradle/tokens.db` (root, mode **0600**); the proxy receives only SHA-256 hashes.
 - `unexpose` deletes port-scoped tokens for removed ports; box and tenant tokens remain.
-- Requests may authenticate via `X-Cyac-Authorization` (`Bearer <token>` or bare `<token>`), `X-Exedev-Authorization` (`Bearer <token>` or bare `<token>`), `Authorization: Bearer`, HTTP Basic password, or cookie. An `Authorization` header that is not a valid cyac token is forwarded to the box.
+- Requests may authenticate via `X-Cradle-Authorization` (`Bearer <token>` or bare `<token>`), `X-Exedev-Authorization` (`Bearer <token>` or bare `<token>`), `Authorization: Bearer`, HTTP Basic password, or cookie. An `Authorization` header that is not a valid cradle token is forwarded to the box.
 
 ### Browser Login Flow
 
-1. A browser visits `https://<root>/__cyac/login?token=…` or is redirected to the root login page.
+1. A browser visits `https://<root>/__cradle/login?token=…` or is redirected to the root login page.
 2. The root domain stores up to **8** tokens in its own cookie and redirects to the target host with a **1-minute** one-time ticket.
 3. The target host exchanges the ticket for an isolated `__Host-` cookie valid for **30 days** (or until token expiry).
 4. Expired or deleted tokens stop working within seconds regardless of existing cookies.
@@ -78,7 +78,7 @@ cyac token rm <id>
 
 ### Let's Encrypt (Default)
 
-On-demand ACME certificates are issued on the first TLS handshake for an exposed host or the root domain. Handshakes for unknown names or without SNI return `unrecognized_name`. Port **80** serves only ACME challenges and HTTPS redirects.
+On-demand ACME certificates are issued on the first TLS handshake for an exposed host or the root domain. Handshakes for unknown names or without SNI return `unrecognized_name`. Port **80** serves only ACME challenges and HTTPS redirects. Let's Encrypt only connects to ports **80** and **443**, so on other ports use a local CA.
 
 ### Local CA (Offline Hosts)
 

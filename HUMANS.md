@@ -2,7 +2,7 @@
 
 ## Introduction and AI Disclaimer
 
-`cy` is an exe-inspired VMM (virtual machine monitor) with some neatly integrated tooling.
+`cradle` is an exe-inspired VMM (virtual machine monitor) with some neatly integrated tooling.
 
 It is obviously made with quite heavy AI assistance. I like to think that my  professional 
 experience in writing this type of code for more than a decade has informed a lot of the
@@ -10,7 +10,7 @@ design decisions and that measured increments of change have minimized the typic
 of LLM-assisted coding, but there obviously is a different framework of "authorship" at work.
 
 The repo moves a lot faster and can outpace *deep* human understanding. This isn't all
-too unusual for one person working on a large codebase, but `cy` is not that large and it
+too unusual for one person working on a large codebase, but `cradle` is not that large and it
 could be wholly understood if it was written from scratch.
 
 I'm not happy about this development and the prospect of all future code being written like
@@ -20,7 +20,7 @@ for where the future of my career lies.
 
 ## Features that are cool
 
-I make `cy` for myself, and I break formats, APIs and conventions whenever it is convenient
+I make `cradle` for myself, and I break formats, APIs and conventions whenever it is convenient
 for me. Please do not expect stable footing, at least not yet.
 
 * every box is a VM, run by cloud-hypervisor

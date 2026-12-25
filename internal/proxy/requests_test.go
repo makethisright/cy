@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 // fakeAccess has request 7 for whoever has the token "yes", and records what
@@ -123,7 +123,7 @@ func TestRequestsPage(t *testing.T) {
 	if h := w.Header(); h.Get("X-Frame-Options") != "DENY" || h.Get("Cache-Control") != "no-store" {
 		t.Errorf("headers %v", h)
 	}
-	if body := visit(s, "GET", requestsPath, ownPage, "yes", nil).Body.String(); !strings.Contains(body, `href="https://boxes.example.com/__cyac/requests/7"`) || strings.Contains(body, `value="approve"`) {
+	if body := visit(s, "GET", requestsPath, ownPage, "yes", nil).Body.String(); !strings.Contains(body, `href="https://boxes.example.com/__cradle/requests/7"`) || strings.Contains(body, `value="approve"`) {
 		t.Errorf("the list: %s", body)
 	}
 	for _, path := range []string{"/8", "/x", "/-1", "/7/x"} {

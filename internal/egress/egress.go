@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/dns"
-	"github.com/makethisright/cy/internal/helper"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/helper"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Report tells the helper at the other end of c about l.

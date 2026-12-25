@@ -146,7 +146,7 @@ func TestImagesInconsistent(t *testing.T) {
 		{name: "file without zvol", file: true},
 	} {
 		log := fakeZFS(t, tc.vol)
-		i := Images{Dir: t.TempDir(), Dataset: "tank/cyac/images"}
+		i := Images{Dir: t.TempDir(), Dataset: "tank/cradle/images"}
 		if tc.file {
 			os.WriteFile(i.file(id), []byte("{}"), 0o600)
 		}

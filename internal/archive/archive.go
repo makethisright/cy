@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 const (
-	format  = "cyac-box/1"
+	format  = "cradle-box/1"
 	maxFile = 1 << 20
 )
 

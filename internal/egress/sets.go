@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/nftables"
 
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Sets is the sets in the boxes' tables, in the netns that the process is

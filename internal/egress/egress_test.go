@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/makethisright/cy/internal/dns"
+	"github.com/makethisright/cradle/internal/dns"
 )
 
 type fakeSets struct {
@@ -36,18 +36,18 @@ func (f *fakeSets) Unresolved(table string) (map[Destination]time.Time, error) {
 }
 
 var (
-	web = netip.MustParseAddr("10.42.1.3")
-	ci  = netip.MustParseAddr("10.42.1.4")
+	web = netip.MustParseAddr("10.44.1.3")
+	ci  = netip.MustParseAddr("10.44.1.4")
 )
 
 func newHelper(t *testing.T) (*Helper, *fakeSets) {
 	t.Helper()
 	data, err := json.Marshal(dns.Zone{Clients: []dns.Client{
-		{From: netip.MustParsePrefix("10.42.1.0/24"), Egress: "audit", Names: map[string]netip.Addr{
+		{From: netip.MustParsePrefix("10.44.1.0/24"), Egress: "audit", Names: map[string]netip.Addr{
 			"web.cyac.internal.": web, "ci.cyac.internal.": ci,
 			"api.cyac.internal.": netip.MustParseAddr("198.18.0.1"),
 		}},
-		{From: netip.MustParsePrefix("10.42.255.1/32")},
+		{From: netip.MustParsePrefix("10.44.255.1/32")},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -90,13 +90,13 @@ func TestHandle(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if want := []string{"cyb-web.acme [1.0.0.1 1.0.0.2]"}; !slices.Equal(sets.allowed, want) {
+	if want := []string{"cradle-box-web.acme [1.0.0.1 1.0.0.2]"}; !slices.Equal(sets.allowed, want) {
 		t.Errorf("allowed %q, want %q", sets.allowed, want)
 	}
 	if got := records(t, h, "web"); len(got) != 3 || !strings.Contains(got[0], `"name":"example.com.","type":"A","addresses":["1.0.0.1","10.0.0.1"`) {
 		t.Errorf("recorded %q", got)
 	}
-	for _, from := range []string{"10.42.1.5", "198.18.0.1", "10.42.255.1"} {
+	for _, from := range []string{"10.44.1.5", "198.18.0.1", "10.44.255.1"} {
 		if err := lookup(t, h, netip.MustParseAddr(from), "example.com.", "1.0.0.1"); err == nil {
 			t.Errorf("a lookup of %s, which is not a box, was accepted", from)
 		}
@@ -137,12 +137,12 @@ func TestCollect(t *testing.T) {
 		https := Destination{netip.MustParseAddr("1.0.0.1"), "tcp", 443}
 		ping := Destination{netip.MustParseAddr("1.0.0.1"), "icmp", 0}
 		found := map[Destination]time.Time{https: first}
-		sets.found["cyb-web.acme"] = found
+		sets.found["cradle-box-web.acme"] = found
 		h.collect()
 		found = map[Destination]time.Time{https: first.Add(3 * time.Millisecond), ping: first}
-		sets.found["cyb-web.acme"] = found
+		sets.found["cradle-box-web.acme"] = found
 		h.collect()
-		sets.found["cyb-web.acme"] = map[Destination]time.Time{https: first.Add(2 * time.Hour)}
+		sets.found["cradle-box-web.acme"] = map[Destination]time.Time{https: first.Add(2 * time.Hour)}
 		h.collect()
 
 		want := []string{

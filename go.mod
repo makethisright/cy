@@ -1,4 +1,4 @@
-module github.com/makethisright/cy
+module github.com/makethisright/cradle
 
 // Any 1.27 release builds this (NixOS 26.05 provides go_1_27).
 go 1.27.0

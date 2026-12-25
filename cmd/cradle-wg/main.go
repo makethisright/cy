@@ -1,7 +1,7 @@
-// Command cyac-wg creates or removes a WireGuard interface from a
+// Command cradle-wg creates or removes a WireGuard interface from a
 // wg-quick file, in the netns it runs in. It is meant for a unit of a
-// cyservice with Exit=, and needs CAP_NET_ADMIN, ip and wg. It adds no
-// routes: cyac does that once the unit is active.
+// service with Exit=, and needs CAP_NET_ADMIN, ip and wg. It adds no
+// routes: cradle does that once the unit is active.
 package main
 
 import (
@@ -12,10 +12,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/render"
 )
 
-const usage = "usage: cyac-wg up <interface> <wg-quick file> | cyac-wg down <interface>"
+const usage = "usage: cradle-wg up <interface> <wg-quick file> | cradle-wg down <interface>"
 
 func main() {
 	log.SetFlags(0)
@@ -46,7 +46,7 @@ func up(run func(render.Step) error, ifname, data string) error {
 		return err
 	}
 	if len(t.DNS) > 0 {
-		log.Printf("ignoring DNS = %s: set DNS= in the .cyservice to use it", strings.Join(t.DNS, ", "))
+		log.Printf("ignoring DNS = %s: set the service's DNS= to use it", strings.Join(t.DNS, ", "))
 	}
 	p := t.Interface(ifname)
 	remove := func() {

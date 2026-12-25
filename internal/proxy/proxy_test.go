@@ -25,8 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 func dialTestServer(srv *httptest.Server) func(context.Context, string, uint16) (net.Conn, error) {
@@ -34,7 +34,7 @@ func dialTestServer(srv *httptest.Server) func(context.Context, string, uint16) 
 	return func(context.Context, string, uint16) (net.Conn, error) { return net.Dial("tcp", addr) }
 }
 
-// source is a Source with boxes at 10.42.0.3 and up.
+// source is a Source with boxes at 10.44.0.3 and up.
 type source struct {
 	boxes   []string
 	exposed map[string]Route
@@ -43,7 +43,7 @@ type source struct {
 func (s *source) Load() (*conf.Config, []conf.Problem, error) {
 	c := &conf.Config{Boxes: map[string]*conf.Box{}}
 	for i, b := range s.boxes {
-		c.Boxes[b] = &conf.Box{Name: b, Address: netip.AddrFrom4([4]byte{10, 42, 0, byte(3 + i)})}
+		c.Boxes[b] = &conf.Box{Name: b, Address: netip.AddrFrom4([4]byte{10, 44, 0, byte(3 + i)})}
 	}
 	return c, nil, nil
 }
@@ -98,12 +98,12 @@ func TestTable(t *testing.T) {
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if tg, ok := s.Lookup("Web.A.boxes.example.com:443"); !ok || tg.Box != "a" || tg.Name != "web" || tg.Addr.String() != "10.42.0.3:8080" {
+	if tg, ok := s.Lookup("Web.A.boxes.example.com:443"); !ok || tg.Box != "a" || tg.Name != "web" || tg.Addr.String() != "10.44.0.3:8080" {
 		t.Errorf("a: %+v, %v", tg, ok)
 	}
 	for host, port := range map[string]int{"ui.b.boxes.example.com": 80, "api.b.boxes.example.com": 3000} {
 		tg, ok := s.Lookup(host)
-		if !ok || int(tg.Addr.Port()) != port || tg.Addr.Addr().String() != "10.42.0.4" || tg.Public != (port == 80) {
+		if !ok || int(tg.Addr.Port()) != port || tg.Addr.Addr().String() != "10.44.0.4" || tg.Public != (port == 80) {
 			t.Errorf("%s: %+v, %v", host, tg, ok)
 		}
 	}
@@ -293,9 +293,9 @@ func TestTokenSources(t *testing.T) {
 		code     int
 		wantAuth string // Authorization the box sees
 	}{
-		{"cyac header", map[string]string{"X-Cyac-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
+		{"cradle header", map[string]string{"X-Cradle-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
 		{"exe header", map[string]string{"X-Exedev-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
-		{"cyac header, wrong", map[string]string{"X-Cyac-Authorization": "Bearer nope"}, true, 401, ""},
+		{"cradle header, wrong", map[string]string{"X-Cradle-Authorization": "Bearer nope"}, true, 401, ""},
 		{"bearer", map[string]string{"Authorization": "Bearer tok"}, false, 200, ""},
 		{"basic", map[string]string{"Authorization": basic("tok")}, false, 200, ""},
 		{"app bearer and cookie", map[string]string{"Authorization": "Bearer app"}, true, 200, "Bearer app"},
@@ -307,7 +307,7 @@ func TestTokenSources(t *testing.T) {
 		{"app's and another box's token, and cookie", map[string]string{"Authorization": "Bearer app\nBearer cee"}, true, 200, ""},
 		{"another box's token as basic, and cookie", map[string]string{"Authorization": basic("cee")}, true, 200, ""},
 		{"app bearer alone", map[string]string{"Authorization": "Bearer app"}, false, 401, ""},
-		{"cyac header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cyac-Authorization": "tok"}, false, 200, ""},
+		{"cradle header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cradle-Authorization": "tok"}, false, 200, ""},
 		{"app bearer, cookie, from elsewhere", map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": "Bearer app"}, true, 403, ""},
 	} {
 		got = nil
@@ -332,7 +332,7 @@ func TestTokenSources(t *testing.T) {
 		if a := strings.Join(got.Values("Authorization"), ", "); a != c.wantAuth {
 			t.Errorf("%s: box got Authorization %q, want %q", c.name, a, c.wantAuth)
 		}
-		for _, k := range []string{"X-Cyac-Authorization", "X-Exedev-Authorization"} {
+		for _, k := range []string{"X-Cradle-Authorization", "X-Exedev-Authorization"} {
 			if got.Get(k) != "" {
 				t.Errorf("%s: box got %s", c.name, k)
 			}
@@ -361,7 +361,7 @@ func TestBroker(t *testing.T) {
 		}
 	}
 	table := &Table{Tokens: store, hosts: map[string]Target{
-		"web.a.boxes.example.com": {Box: "a", Name: "web", Addr: netip.MustParseAddrPort("10.42.0.3:8080")},
+		"web.a.boxes.example.com": {Box: "a", Name: "web", Addr: netip.MustParseAddrPort("10.44.0.3:8080")},
 	}}
 	sock := startTestBroker(t, table, func(tg Target) (net.Conn, error) {
 		if tg.Box != "a" || tg.Addr.Port() != 8080 {
@@ -516,9 +516,9 @@ func TestPublic(t *testing.T) {
 		}
 	}
 
-	// /__cyac/ is the proxy's even on a public host: an old login link's
+	// /__cradle/ is the proxy's even on a public host: an old login link's
 	// token never reaches the box.
-	for _, path := range []string{loginPath + "?token=all", "/__cyac/other"} {
+	for _, path := range []string{loginPath + "?token=all", "/__cradle/other"} {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil))
 		if w.Code != http.StatusNotFound {
@@ -633,7 +633,7 @@ func TestLogin(t *testing.T) {
 		t.Errorf("no token: to %s", u)
 	}
 	w = serve("GET", "https://pi.b.boxes.example.com/api", map[string]string{"Sec-Fetch-Dest": "empty"}, "", nil)
-	if w.Code != 401 || strings.Contains(w.Body.String(), "<html") || w.Header().Get("WWW-Authenticate") != `Bearer realm="cyac"` {
+	if w.Code != 401 || strings.Contains(w.Body.String(), "<html") || w.Header().Get("WWW-Authenticate") != `Bearer realm="cradle"` {
 		t.Errorf("script: %d %q", w.Code, w.Body.String())
 	}
 	// So does a cookie that no longer works.
@@ -855,5 +855,26 @@ func TestReassignedHostDoesNotReuseConnection(t *testing.T) {
 
 	if got := req(); got != "box-b" {
 		t.Fatalf("after reassignment = %q, want box-b", got)
+	}
+}
+
+// On another port than 443, every redirect of a login keeps the port.
+func TestLoginPort(t *testing.T) {
+	hosts := maps.Clone(testHosts)
+	hosts["site.b.boxes.example.com"] = HostRecord{Box: "b", Name: "site", Port: 80, Public: true}
+	s := &Server{Domain: "boxes.example.com", HTTPSPort: 8443, hosts: hosts, grants: testGrants()}
+	for u, want := range map[string]string{
+		"https://pi.b.boxes.example.com:8443/x":                                                       "https://boxes.example.com:8443" + loginPath,
+		"https://boxes.example.com:8443" + loginPath + "?token=box&to=pi.b.boxes.example.com&next=/x": "https://pi.b.boxes.example.com:8443" + loginPath,
+		"https://boxes.example.com:8443" + loginPath + "?to=site.b.boxes.example.com&next=/x":         "https://site.b.boxes.example.com:8443/x",
+	} {
+		r := httptest.NewRequest("GET", u, nil)
+		r.Header.Set("Accept", "text/html")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		got, _, _ := strings.Cut(w.Header().Get("Location"), "?")
+		if w.Code != http.StatusSeeOther || got != want {
+			t.Errorf("%s: %d to %q, want %s", u, w.Code, got, want)
+		}
 	}
 }

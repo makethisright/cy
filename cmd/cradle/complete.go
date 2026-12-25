@@ -11,11 +11,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
-// Shell completion (`cyac completion <shell>`) asks the daemon for
+// Shell completion (`cradle completion <shell>`) asks the daemon for
 // names. A user who can't reach its socket gets no suggestions rather
 // than an error, and a stuck daemon doesn't hang the shell for long.
 

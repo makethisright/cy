@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 // A box is unresponsive once silentAfter passes from the start of its run
@@ -89,7 +89,7 @@ func TestWatchedRun(t *testing.T) {
 	vm.hung = true
 	started := time.Now().Add(-time.Minute)
 	run := api.State{Phase: api.Running, Since: started}
-	s.states = map[string]api.State{"cybox/a": run}
+	s.states = map[string]api.State{"box/a": run}
 	s.watches["a"].last.At = started // its one answer, a minute ago
 	s.PollMetrics()
 	if last, unresp := s.watched("a", run); last == nil || !unresp {
@@ -266,11 +266,11 @@ func TestPollMetricsBalloonReconcileAfterRestart(t *testing.T) {
 	t.Run("stale watch does not resize replacement VM run", func(t *testing.T) {
 		vm := &fakeBalloonVM{fakeVM: fakeVM{avail: 3500 * MiB}, memSize: 4096 * MiB}
 		s := startFakeBox(t, vm)
-		s.states = map[string]api.State{"cybox/a": {Phase: api.Running, Since: time.Now().Add(-time.Minute)}}
+		s.states = map[string]api.State{"box/a": {Phase: api.Running, Since: time.Now().Add(-time.Minute)}}
 		s.PollMetrics()
 		oldWatch := s.watches["a"]
 
-		s.states["cybox/a"] = api.State{Phase: api.Running, Since: time.Now()}
+		s.states["box/a"] = api.State{Phase: api.Running, Since: time.Now()}
 		vm.resizes = nil
 		s.adjustBalloon("a", vm, &driver.Machine{Name: "a"}, oldWatch, 4096*MiB, 1024*MiB, api.Metrics{MemAvailable: 3500 * MiB})
 		if len(vm.resizes) != 0 {

@@ -13,8 +13,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/archive"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/archive"
 )
 
 // exportCmds are export, import and clone, which is the two in one.
@@ -25,7 +25,7 @@ func exportCmds() []*cobra.Command {
 		Use:     "export <box>",
 		GroupID: "box",
 		Short:   "Write a box, with its disks, to a file",
-		Long: `Writes box <box> to a file that cyac import makes a box of again, on
+		Long: `Writes box <box> to a file that cradle import makes a box of again, on
 this host or another: its file, its disks as they are now (a running box's
 as if its power was cut), and its exposed ports. Its own credentials go in
 only with --credentials, unencrypted. Its tokens and its address don't.`,
@@ -70,7 +70,7 @@ only with --credentials, unencrypted. Its tokens and its address don't.`,
 	imp := &cobra.Command{
 		Use:     "import [<file>]",
 		GroupID: "box",
-		Short:   "Make a box from a file cyac export wrote",
+		Short:   "Make a box from a file cradle export wrote",
 		Long: `Makes a box from an export, read from <file> or stdin, named <name>
 or as it was exported. --machine-id and --host-keys say whether it keeps
 its machine ID and its SSH host keys (keep, the default), as a box that
@@ -105,7 +105,7 @@ name. Run from a terminal, it asks for whatever the flags don't say.`,
 		Use:     "clone <box> <name>",
 		GroupID: "box",
 		Short:   "Copy a box, with its disks, to a new box",
-		Long: `Copies box <box> to a new box <name>, as cyac export and cyac import
+		Long: `Copies box <box> to a new box <name>, as cradle export and cradle import
 would. The copy gets its own machine ID and SSH host keys unless
 --machine-id or --host-keys say keep, and its own credentials only with
 --credentials. Run from a terminal, it asks for whatever the flags don't say.`,
@@ -181,7 +181,7 @@ func importBox(in io.Reader, name string, id identity) error {
 	if err := json.NewDecoder(body).Decode(&got); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "imported %s; cyac start %s starts it\n", got.Name, shortName(got.Name))
+	fmt.Fprintf(os.Stderr, "imported %s; cradle start %s starts it\n", got.Name, shortName(got.Name))
 	return nil
 }
 

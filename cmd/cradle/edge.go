@@ -22,11 +22,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/client"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/edge"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/client"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/edge"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func edgeCmd() *cobra.Command {
@@ -76,12 +76,12 @@ func edgeCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Serve :80 and :443 for tunneled edge peers (and optionally local boxes)",
 		Long: `Runs the edge proxy server, accepting PQC mTLS 1.3 + yamux backhaul
-tunnels from internal cyac hosts. With --broker, also serves local boxes on the
+tunnels from internal cradle hosts. With --broker, also serves local boxes on the
 same node alongside tunneled peers.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return serveEdge(so) },
 	}
-	so.flags(serve, "", env("STATE_DIRECTORY", "/var/lib/cyac-edge"))
+	so.flags(serve, "", env("STATE_DIRECTORY", "/var/lib/cradle-edge"))
 	f := serve.Flags()
 	f.StringVar(&so.TunnelName, "tunnel-name", "", "SNI hostname for demuxing edge tunnels on :443")
 	f.StringVar(&so.TunnelListen, "tunnel-listen", "", "optional dedicated TCP address for edge tunnels (e.g. 10.77.0.1:7443)")
@@ -103,7 +103,7 @@ same node alongside tunneled peers.`,
 	f.StringVar(&co.Key, "key", "", "edge private key PEM (ML-DSA-65+, ECDSA P-384+, or newer) (required)")
 	f.IntVar(&co.Sessions, "sessions", 2, "concurrent mTLS + yamux sessions")
 	f.StringVar(&co.Broker, "broker", proxy.DefaultEdgeBroker, "daemon's edge broker socket")
-	f.StringVar(&co.Socket, "socket", env("CYAC_SOCKET", api.DefaultSocket), "daemon API socket for attach/detach")
+	f.StringVar(&co.Socket, "socket", env("CRADLE_SOCKET", api.DefaultSocket), "daemon API socket for attach/detach")
 
 	status := &cobra.Command{
 		Use:   "status",

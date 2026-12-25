@@ -5,10 +5,10 @@ import "testing"
 func TestURL(t *testing.T) {
 	c := New("/nonexistent")
 	for _, tc := range []struct{ ref, want string }{
-		{"/v1/boxes", "http://cyac/v1/boxes"},
-		{"/v1/boxes?tenant=a&x=1", "http://cyac/v1/boxes?tenant=a&x=1"},
-		{"/v1/boxes/a%2Fb/start", "http://cyac/v1/boxes/a%2Fb/start"},
-		{"/v1/boxes/../../etc", "http://cyac/etc"},
+		{"/v1/boxes", "http://cradle/v1/boxes"},
+		{"/v1/boxes?tenant=a&x=1", "http://cradle/v1/boxes?tenant=a&x=1"},
+		{"/v1/boxes/a%2Fb/start", "http://cradle/v1/boxes/a%2Fb/start"},
+		{"/v1/boxes/../../etc", "http://cradle/etc"},
 	} {
 		u, err := c.url(tc.ref)
 		if err != nil || u.String() != tc.want {

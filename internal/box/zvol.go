@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/sh"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/sh"
 )
 
 // A workload's disks are sparse zvols with volmode=dev, under a dataset

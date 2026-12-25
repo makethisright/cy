@@ -21,18 +21,18 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/dns"
-	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/lease"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/lease"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Dir holds one record per running object. It lives on /run, so records
 // go away at reboot together with the kernel objects they describe. It is
-// not the daemon's /run/cyac, which systemd empties when the daemon stops.
-const Dir = "/run/cyac-run"
+// not the daemon's /run/cradle, which systemd empties when the daemon stops.
+const Dir = "/run/cradle-run"
 
 // Exec runs one step.
 type Exec func(render.Step) error

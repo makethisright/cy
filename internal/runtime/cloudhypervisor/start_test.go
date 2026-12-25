@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 func TestStartCleansUpOnTimeout(t *testing.T) {

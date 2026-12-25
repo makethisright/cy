@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 // The socket is where Cloud Hypervisor looks for it, and a daemon that
 // restarts takes it over.
 func TestListen(t *testing.T) {
-	dir, err := os.MkdirTemp("", "cyac")
+	dir, err := os.MkdirTemp("", "cradle")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,12 +14,12 @@ func TestRoundTrip(t *testing.T) {
 	t.Cleanup(func() { chunkSize = old })
 	long := bytes.Repeat([]byte("0123456789abcdef"), chunkSize/16*2+1)
 	var buf bytes.Buffer
-	w, err := NewWriter(&buf, Manifest{Name: "a.t", Snapshot: "cyac-export-1"})
+	w, err := NewWriter(&buf, Manifest{Name: "a.t", Snapshot: "cradle-export-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, err := range []error{
-		w.File("box.cybox", []byte("[Box]\n")),
+		w.File("box.ini", []byte("[Box]\n")),
 		w.Stream("long", bytes.NewReader(long)),
 		w.Stream("empty", bytes.NewReader(nil)),
 		w.Stream("short", bytes.NewReader([]byte("hi"))),
@@ -34,13 +34,13 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Manifest.Name != "a.t" || r.Manifest.Snapshot != "cyac-export-1" {
+	if r.Manifest.Name != "a.t" || r.Manifest.Snapshot != "cradle-export-1" {
 		t.Errorf("manifest %+v", r.Manifest)
 	}
 	want := []struct {
 		name string
 		data []byte
-	}{{"box.cybox", []byte("[Box]\n")}, {"long", long}, {"empty", nil}, {"short", []byte("hi")}}
+	}{{"box.ini", []byte("[Box]\n")}, {"long", long}, {"empty", nil}, {"short", []byte("hi")}}
 	for _, w := range want {
 		name, body, err := r.Next()
 		if err != nil {
@@ -73,7 +73,7 @@ func TestNotAnExport(t *testing.T) {
 func TestReadFileTooLong(t *testing.T) {
 	var buf bytes.Buffer
 	w, _ := NewWriter(&buf, Manifest{Name: "a", Snapshot: "s"})
-	w.Stream("box.cybox", bytes.NewReader(make([]byte, maxFile+1)))
+	w.Stream("box.ini", bytes.NewReader(make([]byte, maxFile+1)))
 	w.Close()
 	r, err := NewReader(&buf)
 	if err != nil {

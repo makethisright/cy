@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 const defaultGrace = 60 * time.Second

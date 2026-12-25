@@ -14,12 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/decision"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/decision"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 // Decider asks the decision model of a tenant about a request.
@@ -312,7 +312,7 @@ func (s *Server) await(ctx context.Context, id int64, modelOnly bool) (api.Reque
 
 func (s *Server) withURL(r api.Request) api.Request {
 	if r.ID != 0 {
-		r.URL = proxy.RequestURL(s.Domain, r.ID)
+		r.URL = proxy.RequestURL(proxy.AddPort(s.Domain, s.HTTPSPort), r.ID)
 	}
 	return r
 }

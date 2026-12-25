@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // Step is one command: argv, and what to feed its stdin (nft scripts).
@@ -95,17 +95,17 @@ func in(ns string, args ...string) []string {
 // Names of kernel objects. Interface names are capped at 15 bytes, so
 // they are built from indexes and addresses, never from object names;
 // netns and nft table names have no such limit.
-func ServiceNetns(s string) string { return "cysvc-" + s }
+func ServiceNetns(s string) string { return "cradle-svc-" + s }
 
 // BoxTable is the bridge table with the rules for box b's port.
-func BoxTable(b string) string { return "cyb-" + b }
+func BoxTable(b string) string { return "cradle-box-" + b }
 
-func bridge(n *conf.Network) string { return fmt.Sprintf("cyn%d", n.Index) }
+func bridge(n *conf.Network) string { return fmt.Sprintf("crn%d", n.Index) }
 
 // Port is the box's tap on its network's bridge.
 func Port(b *conf.Box) string {
 	a := b.Address.As4()
-	return fmt.Sprintf("cyb%d-%d", a[2], a[3])
+	return fmt.Sprintf("crb%d-%d", a[2], a[3])
 }
 
 // MAC is the address of the machine at addr. It is fixed by the address,
@@ -116,7 +116,7 @@ func MAC(addr netip.Addr) string {
 }
 
 // private is what no router forwards to an exit: other hosts' LANs, CGNAT,
-// link-local (cloud metadata), cyac's own range, Azure's WireServer
+// link-local (cloud metadata), cradle's own range, Azure's WireServer
 // (168.63.129.16, which hands out the VM's goal state and certificates),
 // and the special-use ranges that are never the internet: "this network",
 // loopback, IETF protocol assignments, benchmarking, multicast and
@@ -145,7 +145,7 @@ func Public(addr netip.Addr) bool {
 // whose traffic arrives on hostIf from addr.
 func hostUplink(p *Plan, name, hostIf string, addr netip.Addr, dns, uplink string) {
 	p.up("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
-	p.nft("inet", "cygw-"+name, fmt.Sprintf(`	chain input {
+	p.nft("inet", "cradle-gw-"+name, fmt.Sprintf(`	chain input {
 		type filter hook input priority 0; policy accept;
 		iifname %[1]q ct state established,related accept
 		iifname %[1]q drop
@@ -181,7 +181,7 @@ func hostForward(hostIf, dns, uplink string) string {
 	return b.String()
 }
 
-// Network is the plan for cynetwork@<n>: the bridge, which the host has
+// Network is the plan for cradle-network@<n>: the bridge, which the host has
 // no address on (the proxy reaches boxes from inside them, see
 // driver.Runtime.Dial), a host firewall in case it gets one anyway, and
 // the leg into the router (.1), if there is one. If it comes back while
@@ -194,7 +194,7 @@ func Network(c *conf.Config, n *conf.Network) Plan {
 	p.ip("", "link", "set", br, "addrgenmode", "none")
 	p.ip("", "link", "set", br, "up")
 	p.down("ip", "link", "del", br)
-	p.nft("inet", "cyn-"+n.Name, fmt.Sprintf(`	chain input {
+	p.nft("inet", "cradle-net-"+n.Name, fmt.Sprintf(`	chain input {
 		type filter hook input priority 0; policy accept;
 		iifname %[1]q drop
 	}
@@ -232,7 +232,7 @@ func networkLeg(p *Plan, n *conf.Network) {
 	p.addrUp(ns, leg, netip.PrefixFrom(n.Router(), 24))
 }
 
-func networkLegName(n *conf.Network) string { return fmt.Sprintf("cynl%d", n.Index) }
+func networkLegName(n *conf.Network) string { return fmt.Sprintf("crnl%d", n.Index) }
 
 // pin is the bridge-family rules that hold the port ifname to one MAC and
 // one IPv4 address, so a machine's source address is its identity.
@@ -274,7 +274,7 @@ func pinTable(rules, toOthers string) string {
 // NetnsPath is where `ip netns` keeps netns ns, which holds it open.
 func NetnsPath(ns string) string { return "/run/netns/" + ns }
 
-// Box is the plan for cybox@<b>'s link: a tap on the bridge. Its MAC goes
+// Box is the plan for cradle-box@<b>'s link: a tap on the bridge. Its MAC goes
 // into the VMM config.
 func Box(c *conf.Config, b *conf.Box) Plan {
 	var p Plan
@@ -287,12 +287,12 @@ func Box(c *conf.Config, b *conf.Box) Plan {
 	} else {
 		p.nft("bridge", BoxTable(b.Name), egress(n)+pinTable(pin(port, b.Address), fmt.Sprintf("\t\tiifname %q ether type ip jump egress\n", port)))
 	}
-	p.nft("inet", "cyb-"+b.Name, detached(port))
+	p.nft("inet", "cradle-box-"+b.Name, detached(port))
 	p.down("ip", "link", "del", port)
 	return p
 }
 
-// Networkd is the systemd-networkd config cyac writes into the box for
+// Networkd is the systemd-networkd config cradle writes into the box for
 // eth0 on every start. DNS is the router's resolver (.1);
 // a sealed network has neither. Networks are IPv4-only, so eth0 gets
 // no IPv6 address at all: with even a link-local one, glibc's
@@ -301,7 +301,7 @@ func Box(c *conf.Config, b *conf.Box) Plan {
 func Networkd(c *conf.Config, b *conf.Box) string {
 	n := c.Networks[b.Network]
 	var s strings.Builder
-	s.WriteString("# written by cyac on every start\n[Match]\nName=eth0\n\n[Network]\n")
+	s.WriteString("# written by cradle on every start\n[Match]\nName=eth0\n\n[Network]\n")
 	fmt.Fprintf(&s, "Address=%s\n", netip.PrefixFrom(b.Address, 24))
 	if !n.Sealed() {
 		fmt.Fprintf(&s, "Gateway=%[1]s\nDNS=%[1]s\nDomains=%[2]s\n", n.Router(), Domain)

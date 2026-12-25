@@ -7,16 +7,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/dns"
+	"github.com/makethisright/cradle/internal/dns"
 )
 
 func routesRunner(t *testing.T) (*Runner, *fake) {
 	t.Helper()
 	r, f := runner(t, map[string]string{
-		"dev.cynetwork":     "[Network]\nRoute=api.cyac.internal service:api\n",
-		"api.cyservice":     "[Service]\nUnit=api.service\nRoute=default service:direct\n",
-		"old.cynetwork":     "[Network]\nRoute=default service:direct\n",
-		"another.cyservice": "[Service]\nUnit=another.service\n",
+		"dev.network":     "[Network]\nRoute=api.cyac.internal service:api\n",
+		"api.service":     "[Service]\nUnit=api.service\nRoute=default service:direct\n",
+		"old.network":     "[Network]\nRoute=default service:direct\n",
+		"another.service": "[Service]\nUnit=another.service\n",
 	})
 	r.DNS = t.TempDir()
 	return r, f
@@ -24,9 +24,9 @@ func routesRunner(t *testing.T) (*Runner, *fake) {
 
 func TestStartRoutes(t *testing.T) {
 	for _, tt := range []struct{ kind, name, first, down string }{
-		{"cyrouter", "default", "ip netns add cyrt-default", "ip netns del cyrt-default"},
-		{"cyns", "api", "ip netns add cysvc-api", "ip netns del cysvc-api"},
-		{"cyattach", "api", "ip -n cyrt-default route", "ip -n cyrt-default route del"},
+		{"router", "default", "ip netns add cradle-rt-default", "ip netns del cradle-rt-default"},
+		{"netns", "api", "ip netns add cradle-svc-api", "ip netns del cradle-svc-api"},
+		{"attach", "api", "ip -n cradle-rt-default route", "ip -n cradle-rt-default route del"},
 	} {
 		t.Run(tt.kind, func(t *testing.T) {
 			r, f := routesRunner(t)
@@ -49,9 +49,9 @@ func TestStartRoutes(t *testing.T) {
 
 func TestStartRoutesRefuses(t *testing.T) {
 	for _, tt := range []struct{ kind, name, want string }{
-		{"cyrouter", "other", "no cyrouter other"},
-		{"cyns", "direct", "no cyns direct"},
-		{"cyattach", "direct", "no cyattach direct"},
+		{"router", "other", "no router other"},
+		{"netns", "direct", "no netns direct"},
+		{"attach", "direct", "no attach direct"},
 	} {
 		r, f := routesRunner(t)
 		err := r.Start(context.Background(), tt.kind, tt.name)
@@ -61,10 +61,10 @@ func TestStartRoutesRefuses(t *testing.T) {
 	}
 }
 
-// The unit's drop-in mounts the resolv.conf, so it exists once cyns@ is up.
+// The unit's drop-in mounts the resolv.conf, so it exists once cradle-netns@ is up.
 func TestNetnsWritesResolvConf(t *testing.T) {
 	r, _ := routesRunner(t)
-	if err := r.Start(context.Background(), "cyns", "api"); err != nil {
+	if err := r.Start(context.Background(), "netns", "api"); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(dns.ResolvConf(r.DNS, "api"))
@@ -79,21 +79,21 @@ func TestInUse(t *testing.T) {
 	r, _ := routesRunner(t)
 	check := func(want bool) {
 		t.Helper()
-		for _, owner := range [][2]string{{"cynetwork", "old"}, {"cyservice", "another"}, {"vip", "api/api.cyac.internal"}} {
+		for _, owner := range [][2]string{{"network", "old"}, {"service", "another"}, {"vip", "api/api.cyac.internal"}} {
 			if got := r.InUse(owner[0], owner[1]); got != want {
 				t.Errorf("%s in use: %v, want %v", owner, got, want)
 			}
 		}
 	}
 	check(false)
-	if err := r.Start(context.Background(), "cyrouter", "default"); err != nil {
+	if err := r.Start(context.Background(), "router", "default"); err != nil {
 		t.Fatal(err)
 	}
 	check(true)
-	if r.InUse("cybox", "a") || r.InUse("cynetwork", "old.acme") {
+	if r.InUse("box", "a") || r.InUse("network", "old.acme") {
 		t.Error("a box, or another tenant's network, is in use")
 	}
-	if err := r.Stop("cyrouter", "default"); err != nil {
+	if err := r.Stop("router", "default"); err != nil {
 		t.Fatal(err)
 	}
 	check(false)

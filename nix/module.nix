@@ -1,7 +1,7 @@
-# Host setup for cyac on NixOS. Import via the flake:
+# Host setup for cradle on NixOS. Import via the flake:
 #
-#   imports = [ cyacrt.nixosModules.default ];
-#   services.cyac = { enable = true; buildGuestKernel = true; dataset = "rpool/cyac"; };
+#   imports = [ cradle.nixosModules.default ];
+#   services.cradle = { enable = true; buildGuestKernel = true; dataset = "rpool/cradle"; };
 self:
 {
   config,
@@ -11,7 +11,7 @@ self:
 }:
 
 let
-  cfg = config.services.cyac;
+  cfg = config.services.cradle;
   edgeServe = cfg.edge.serve;
   edgeConnects = lib.filterAttrs (_: ec: ec.enable) cfg.edge.connect;
   hasEdgeConnect = edgeConnects != { };
@@ -24,6 +24,13 @@ let
       "${name}=${pin}"
     ]) edgeServe.peers
   );
+  portArgs = [
+    "--http-port"
+    (toString cfg.proxy.httpPort)
+    "--https-port"
+    (toString cfg.proxy.httpsPort)
+  ];
+  cyac = config.services.cyac or { enable = false; };
   proxyExecStart =
     if edgeServe.enable then
       lib.escapeShellArgs (
@@ -36,9 +43,10 @@ let
           "--key"
           "%d/edge.key"
         ]
+        ++ portArgs
         ++ lib.optionals cfg.enable [
           "--broker"
-          "/run/cyac/proxy.sock"
+          "/run/cradle/proxy.sock"
         ]
         ++ lib.optionals (edgeServe.tunnelName != null) [
           "--tunnel-name"
@@ -69,6 +77,7 @@ let
           "--domain"
           cfg.proxy.domain
         ]
+        ++ portArgs
         ++ lib.optionals (!localCA.enable && config.security.acme.defaults.email != null) [
           "--acme-email"
           config.security.acme.defaults.email
@@ -88,7 +97,7 @@ let
       "ca.key:${localCA.keyFile}"
     ]
     ++ lib.optional edgeServe.enable "edge.key:${edgeServe.keyFile}";
-  # For the generated cybox@ units: added to them, not replacing them.
+  # For the generated cradle-box@ units: added to them, not replacing them.
   boxDropin = {
     overrideStrategy = "asDropin";
     # The host's zfs, which matches its kernel module, for the disks, which
@@ -96,39 +105,29 @@ let
     path = [ config.boot.zfs.package ];
     wants = [ "zfs.target" ];
     after = [ "zfs.target" ];
-    environment.CYAC_ZFS = cfg.dataset;
+    environment.CRADLE_ZFS = cfg.dataset;
   };
 in
 {
-  options.services.cyac = {
-    enable = lib.mkEnableOption "the cyac runtime (daemon and proxy, CLI, kernel modules, sysctls, state dir)";
+  options.services.cradle = {
+    enable = lib.mkEnableOption "the cradle runtime (daemon and proxy, CLI, kernel modules, sysctls, state dir)";
 
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
         inherit (cfg.proxy) theme;
       };
-      defaultText = lib.literalMD "the flake's `cyac`, built with `proxy.theme`";
-      description = "The cyac package. Its wrapper already carries cloud-hypervisor, iproute2, nftables and friends.";
-    };
-
-    confDir = lib.mkOption {
-      type = lib.types.str;
-      default = "/var/lib/cyac/conf";
-      description = ''
-        Where the box, network and service files were before cyac had a
-        database, one subdirectory per tenant (CYAC_CONF). The daemon imports
-        them on its first start, and never reads them again.
-      '';
+      defaultText = lib.literalMD "the flake's `cradle`, built with `proxy.theme`";
+      description = "The cradle package. Its wrapper already carries cloud-hypervisor, iproute2, nftables and friends.";
     };
 
     dataset = lib.mkOption {
       type = lib.types.str;
-      example = "rpool/cyac";
+      example = "rpool/cradle";
       description = ''
         ZFS dataset that boxes live under, each in a dataset of its own
-        with its disks as sparse zvols (<dataset>/boxes/<name>; CYAC_ZFS).
-        Its pool must exist; cyac creates the datasets below it as needed.
+        with its disks as sparse zvols (<dataset>/boxes/<name>; CRADLE_ZFS).
+        Its pool must exist; cradle creates the datasets below it as needed.
       '';
     };
 
@@ -150,7 +149,7 @@ in
       '';
       description = ''
         Guest kernel (uncompressed vmlinux) for Cloud Hypervisor, linked to
-        /var/lib/cyac/vmlinux.
+        /var/lib/cradle/vmlinux.
       '';
     };
 
@@ -160,7 +159,7 @@ in
       example = "/run/secrets/anthropic-api-key";
       description = ''
         File with the Anthropic API key that tenants' decision models use
-        (`cyac request policy`). A path as a string, read at runtime through
+        (`cradle request policy`). A path as a string, read at runtime through
         systemd's LoadCredential, so it stays out of the nix store.
       '';
     };
@@ -170,11 +169,28 @@ in
         type = lib.types.str;
         example = "boxes.example.com";
         description = ''
-          Root domain for exposed boxes: `cyac expose web app=8000`
+          Root domain for exposed boxes: `cradle expose web app=8000`
           serves https://app.web.<domain>. Point a wildcard DNS record
-          (*.<domain>) at this host. The proxy always serves :80 and :443 and gets Let's Encrypt
+          (*.<domain>) at this host. The proxy gets Let's Encrypt
           certificates on demand, using security.acme.defaults.email when
           set; it requires security.acme.acceptTerms, unless localCA is on.
+        '';
+      };
+
+      httpPort = lib.mkOption {
+        type = lib.types.port;
+        default = 80;
+        description = "Port the proxy, or the edge, redirects HTTP on.";
+      };
+
+      httpsPort = lib.mkOption {
+        type = lib.types.port;
+        default = 443;
+        example = 8443;
+        description = ''
+          Port the proxy, or the edge, serves HTTPS on; the links cradle
+          prints include it. Let's Encrypt only connects to 80 and 443, so
+          other ports need localCA, unless something forwards 443 to this one.
         '';
       };
 
@@ -195,21 +211,21 @@ in
           certificates from a local CA instead of Let's Encrypt, for hosts
           without internet access. Without certFile and keyFile, the proxy
           makes a CA on first start, limited to the root domain, in
-          /var/lib/cyac-proxy/ca. Clients trust it by fetching
+          /var/lib/cradle-proxy/ca. Clients trust it by fetching
           http://<domain>/ca.crt and checking it against the SHA-256 the
           proxy logs'';
 
         certFile = lib.mkOption {
           type = lib.types.nullOr lib.types.path;
           default = null;
-          example = "/etc/cyac/ca.crt";
+          example = "/etc/cradle/ca.crt";
           description = "Your own CA certificate (PEM), with keyFile.";
         };
 
         keyFile = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
-          example = "/run/secrets/cyac-ca.key";
+          example = "/run/secrets/cradle-ca.key";
           description = ''
             Private key (PEM) of certFile. A path as a string, read at
             runtime through systemd's LoadCredential, so it stays out of
@@ -221,23 +237,23 @@ in
       openFirewall = lib.mkOption {
         type = lib.types.bool;
         default = false;
-        description = "Open TCP 80 and 443.";
+        description = "Open httpPort and httpsPort.";
       };
     };
 
     edge = {
       serve = {
         enable = lib.mkEnableOption ''
-          serving as a remote cyac edge proxy. Can run standalone (with
-          services.cyac.enable = false, no ZFS or daemon needed) or combined
-          with a local cyac node so one :80/:443 proxy serves both local boxes
+          serving as a remote cradle edge proxy. Can run standalone (with
+          services.cradle.enable = false, no ZFS or daemon needed) or combined
+          with a local cradle node so one :80/:443 proxy serves both local boxes
           and tunneled peers'';
 
         domain = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
           example = "edge.example.com";
-          description = "Root domain served by the edge. Defaults to services.cyac.proxy.domain when services.cyac.enable is true.";
+          description = "Root domain served by the edge. Defaults to services.cradle.proxy.domain when services.cradle.enable is true.";
         };
 
         tunnelName = lib.mkOption {
@@ -256,7 +272,7 @@ in
 
         keyFile = lib.mkOption {
           type = lib.types.str;
-          example = "/run/secrets/cyac-edge.key";
+          example = "/run/secrets/cradle-edge.key";
           description = "Path to the edge private key PEM (loaded via systemd LoadCredential).";
         };
 
@@ -272,7 +288,7 @@ in
         openFirewall = lib.mkOption {
           type = lib.types.bool;
           default = false;
-          description = "Open TCP 80 and 443 for the edge proxy.";
+          description = "Open proxy.httpPort and proxy.httpsPort for the edge proxy.";
         };
       };
 
@@ -307,7 +323,7 @@ in
 
               keyFile = lib.mkOption {
                 type = lib.types.str;
-                example = "/run/secrets/cyac-edge.key";
+                example = "/run/secrets/cradle-edge.key";
                 description = "Path to this host's edge private key PEM (loaded via systemd LoadCredential).";
               };
 
@@ -321,10 +337,10 @@ in
         );
         default = { };
         description = ''
-          Named remote cyac edge servers to connect this host's edge broker
-          (/run/cyac/edge.sock) to. Each attribute name becomes the endpoint
-          name passed to `cyac expose --edge <name>` and spawns a
-          `cyedge-<name>.service` unit.
+          Named remote cradle edge servers to connect this host's edge broker
+          (/run/cradle/edge.sock) to. Each attribute name becomes the endpoint
+          name passed to `cradle expose --edge <name>` and spawns a
+          `cradle-edge-<name>.service` unit.
         '';
       };
     };
@@ -336,12 +352,12 @@ in
         [
           {
             assertion = !hasEdgeConnect || cfg.enable;
-            message = "services.cyac.edge.connect requires services.cyac.enable = true.";
+            message = "services.cradle.edge.connect requires services.cradle.enable = true.";
           }
         ]
         ++ lib.mapAttrsToList (name: _: {
           assertion = name != "local" && builtins.match "^[a-z][a-z0-9-]{0,30}$" name != null;
-          message = "services.cyac.edge.connect.${name}: edge name must match ^[a-z][a-z0-9-]{0,30}$ and must not be \"local\".";
+          message = "services.cradle.edge.connect.${name}: edge name must match ^[a-z][a-z0-9-]{0,30}$ and must not be \"local\".";
         }) edgeConnects;
     }
 
@@ -351,49 +367,59 @@ in
       assertions = [
         {
           assertion = localCA.enable || config.security.acme.acceptTerms;
-          message = "services.cyac: the proxy uses Let's Encrypt, so it needs security.acme.acceptTerms = true (or proxy.localCA.enable).";
+          message = "services.cradle: the proxy uses Let's Encrypt, so it needs security.acme.acceptTerms = true (or proxy.localCA.enable).";
         }
         {
           assertion = (localCA.certFile == null) == (localCA.keyFile == null);
-          message = "services.cyac: proxy.localCA.certFile and keyFile go together.";
+          message = "services.cradle: proxy.localCA.certFile and keyFile go together.";
         }
         {
           assertion = localCA.certFile == null || localCA.enable;
-          message = "services.cyac: proxy.localCA.certFile is set, but proxy.localCA.enable is not.";
+          message = "services.cradle: proxy.localCA.certFile is set, but proxy.localCA.enable is not.";
         }
         {
           assertion = !edgeServe.enable || edgeServe.tunnelName != null || edgeServe.tunnelListen != null;
-          message = "services.cyac.edge.serve: set tunnelName (to share :443) or tunnelListen.";
+          message = "services.cradle.edge.serve: set tunnelName (to share :443) or tunnelListen.";
         }
         {
           assertion = !edgeServe.enable || cfg.enable || edgeServe.domain != null;
-          message = "services.cyac.edge.serve: domain is required when services.cyac.enable is false.";
+          message = "services.cradle.edge.serve: domain is required when services.cradle.enable is false.";
         }
         {
           assertion = !(cfg.enable && edgeServe.enable) || edgeServe.domain == null || edgeServe.domain == cfg.proxy.domain;
-          message = "services.cyac.edge.serve: in combined mode (services.cyac.enable = true), edge.serve.domain must be null or match services.cyac.proxy.domain.";
+          message = "services.cradle.edge.serve: in combined mode (services.cradle.enable = true), edge.serve.domain must be null or match services.cradle.proxy.domain.";
+        }
+        {
+          assertion =
+            !(cyac.enable || cyac.edge.serve.enable or false)
+            || lib.intersectLists [ cfg.proxy.httpPort cfg.proxy.httpsPort ] [ 80 443 ] == [ ];
+          message = "services.cradle: cyac's proxy serves :80 and :443 on this host, so set proxy.httpPort and proxy.httpsPort to others.";
+        }
+        {
+          assertion = !(cfg.enable && cyac.enable) || cfg.dataset != cyac.dataset;
+          message = "services.cradle: dataset is also services.cyac.dataset; boxes of the same name would share disks.";
         }
       ];
 
-      # The proxy faces the internet, so it gets nothing but :80/:443, the
-      # broker socket (when local cyac is enabled) and its own state dir
+      # The proxy faces the internet, so it gets nothing but its ports, the
+      # broker socket (when local cradle is enabled) and its own state dir
       # (certificates).
-      users.users.cyac-proxy = {
+      users.users.cradle-proxy = {
         isSystemUser = true;
-        group = "cyac-proxy";
+        group = "cradle-proxy";
       };
-      users.groups.cyac-proxy = { };
-      systemd.services.cyac-proxy = {
-        description = if edgeServe.enable then "cyac edge proxy" else "cyac proxy";
+      users.groups.cradle-proxy = { };
+      systemd.services.cradle-proxy = {
+        description = if edgeServe.enable then "cradle edge proxy" else "cradle proxy";
         wantedBy = [ "multi-user.target" ];
-        wants = [ "network-online.target" ] ++ lib.optional cfg.enable "cyac.service";
-        after = [ "network-online.target" ] ++ lib.optional cfg.enable "cyac.service";
+        wants = [ "network-online.target" ] ++ lib.optional cfg.enable "cradle.service";
+        after = [ "network-online.target" ] ++ lib.optional cfg.enable "cradle.service";
         serviceConfig = {
           ExecStart = proxyExecStart;
           LoadCredential = lib.mkIf (proxyCredentials != [ ]) proxyCredentials;
-          User = "cyac-proxy";
-          Group = "cyac-proxy";
-          StateDirectory = "cyac-proxy";
+          User = "cradle-proxy";
+          Group = "cradle-proxy";
+          StateDirectory = "cradle-proxy";
           StateDirectoryMode = "0700";
           AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
           CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
@@ -426,13 +452,13 @@ in
       };
 
       networking.firewall.allowedTCPPorts = lib.mkIf (cfg.proxy.openFirewall || edgeServe.openFirewall) [
-        80
-        443
+        cfg.proxy.httpPort
+        cfg.proxy.httpsPort
       ];
     })
 
     (lib.mkIf cfg.enable {
-      environment.variables.CYAC_ZFS = cfg.dataset;
+      environment.variables.CRADLE_ZFS = cfg.dataset;
 
       # Disks are zvols. This needs networking.hostId, as any ZFS host does.
       boot.supportedFilesystems.zfs = true;
@@ -441,29 +467,29 @@ in
         "tun"
         "bridge"
       ];
-      # cyac sets this itself on start; declaring it keeps NixOS from fighting it.
-      boot.kernel.sysctl."net.ipv4.ip_forward" = lib.mkDefault 1;
+      # cradle sets this itself on start; declaring it keeps NixOS from fighting it.
+      # Weaker than mkDefault, which cyac's module uses for the same sysctl.
+      boot.kernel.sysctl."net.ipv4.ip_forward" = lib.mkOverride 1100 1;
 
       systemd.tmpfiles.rules = [
-        "d /var/lib/cyac 0700 root root -"
+        "d /var/lib/cradle 0700 root root -"
       ]
-      ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cyac/vmlinux - - - - ${cfg.guestKernel}";
-      # The daemon owns /var/lib/cyac and serves the CLI's API on /run/cyac/cyac.sock
-      # (root and the cyac group, no other auth for now), and the proxy its
-      # routes and connections to boxes on /run/cyac/proxy.sock (root and
-      # the cyac-proxy group).
+      ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cradle/vmlinux - - - - ${cfg.guestKernel}";
+      # The daemon owns /var/lib/cradle and serves the CLI's API on /run/cradle/cradle.sock
+      # (root and the cradle group, no other auth for now), and the proxy its
+      # routes and connections to boxes on /run/cradle/proxy.sock (root and
+      # the cradle-proxy group).
       # Like the docker group: members can drive the daemon, which is as good as
-      # root. Add users with users.users.<name>.extraGroups = [ "cyac" ].
-      users.groups.cyac = { };
-      systemd.services.cyac = {
-        description = "cyac daemon";
+      # root. Add users with users.users.<name>.extraGroups = [ "cradle" ].
+      users.groups.cradle = { };
+      systemd.services.cradle = {
+        description = "cradle daemon";
         wantedBy = [ "multi-user.target" ];
         # Export and import run zfs send and receive.
         path = [ config.boot.zfs.package ];
         wants = [ "zfs.target" ];
         after = [ "zfs.target" ];
-        environment.CYAC_CONF = cfg.confDir;
-        environment.CYAC_ZFS = cfg.dataset;
+        environment.CRADLE_ZFS = cfg.dataset;
         serviceConfig = {
           # Up once the units of the boxes, networks and services are written.
           Type = "notify";
@@ -473,14 +499,16 @@ in
               "daemon"
               "--domain"
               cfg.proxy.domain
+              "--https-port"
+              (toString cfg.proxy.httpsPort)
               "--group"
-              "cyac"
+              "cradle"
               "--proxy-group"
-              "cyac-proxy"
+              "cradle-proxy"
             ]
             ++ lib.optionals hasEdgeConnect [
               "--edge-group"
-              "cyac-edge"
+              "cradle-edge"
             ]
             ++ lib.optionals (cfg.decisionModel.apiKeyFile != null) [
               "--model-key-file"
@@ -490,8 +518,8 @@ in
           LoadCredential = lib.mkIf (
             cfg.decisionModel.apiKeyFile != null
           ) "model.key:${cfg.decisionModel.apiKeyFile}";
-          RuntimeDirectory = "cyac";
-          # The sockets inside are 0660 root:cyac, root:cyac-proxy, and root:cyac-edge.
+          RuntimeDirectory = "cradle";
+          # The sockets inside are 0660 root:cradle, root:cradle-proxy, and root:cradle-edge.
           RuntimeDirectoryMode = "0755";
           Restart = "on-failure";
         };
@@ -499,34 +527,34 @@ in
 
       # The daemon writes the box units to /run/systemd/system. The drop-in
       # gives them the ZFS dataset.
-      systemd.services."cybox@" = boxDropin;
+      systemd.services."cradle-box@" = boxDropin;
 
       warnings =
         lib.optional (config.networking.nftables.enable && config.networking.nftables.flushRuleset)
           ''
-            services.cyac: networking.nftables.flushRuleset wipes the nft tables cyac's network, box
+            services.cradle: networking.nftables.flushRuleset wipes the nft tables cradle's network, box
             and router units load on the host, on every firewall reload, until those units restart. Consider flushRuleset = false.
           '';
     })
 
     (lib.mkIf hasEdgeConnect {
-      users.users.cyac-edge = {
+      users.users.cradle-edge = {
         isSystemUser = true;
-        group = "cyac-edge";
+        group = "cradle-edge";
       };
-      users.groups.cyac-edge = { };
+      users.groups.cradle-edge = { };
       systemd.services = lib.mapAttrs' (
         name: ec:
-        lib.nameValuePair "cyedge-${name}" {
-          description = "cyac edge connector (${name})";
+        lib.nameValuePair "cradle-edge-${name}" {
+          description = "cradle edge connector (${name})";
           wantedBy = [ "multi-user.target" ];
           wants = [
             "network-online.target"
-            "cyac.service"
+            "cradle.service"
           ];
           after = [
             "network-online.target"
-            "cyac.service"
+            "cradle.service"
           ];
           serviceConfig = {
             ExecStart = lib.escapeShellArgs (
@@ -551,9 +579,9 @@ in
               ]
             );
             LoadCredential = [ "edge.key:${ec.keyFile}" ];
-            User = "cyac-edge";
-            Group = "cyac-edge";
-            SupplementaryGroups = [ "cyac" ];
+            User = "cradle-edge";
+            Group = "cradle-edge";
+            SupplementaryGroups = [ "cradle" ];
             NoNewPrivileges = true;
             ProtectSystem = "strict";
             ProtectHome = true;

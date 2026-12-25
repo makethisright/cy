@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 func (s *Server) listTokens(r *http.Request) (any, error) {
@@ -45,36 +44,35 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 		Created: t.Created, Expires: t.Expires, Hosts: []string{}, Approve: t.Approve,
 	}
 	if t.Approve {
-		v.Login = proxy.ApproverURL(s.Domain, t.Secret)
+		v.Login = proxy.ApproverURL(proxy.AddPort(s.Domain, s.HTTPSPort), t.Secret)
 		return v
 	}
-	var fallbackDomain, hostDomain string
+	var login endpoint // the first with a host that t opens, or else the first
+	var host string    // the first host that t opens
 	for _, ep := range s.activeEndpoints() {
 		if !t.ForEdge(ep.Name) {
 			continue
 		}
-		if fallbackDomain == "" {
-			fallbackDomain = ep.Domain
+		if login.Domain == "" {
+			login = ep
 		}
 		for _, box := range slices.Sorted(maps.Keys(routes)) {
 			forRouteHosts(ep, box, routes[box], func(n, h string) {
 				if t.Covers(conf.TenantOf(box), box, n) {
-					if hostDomain == "" {
-						hostDomain = ep.Domain
+					if host == "" {
+						login, host = ep, h
 					}
-					v.Hosts = append(v.Hosts, "https://"+h)
+					v.Hosts = append(v.Hosts, ep.url(h))
 				}
 			})
 		}
 	}
-	if loginDomain := cmp.Or(hostDomain, fallbackDomain); loginDomain != "" {
+	if login.Domain != "" {
 		to := ""
-		if len(v.Hosts) == 1 {
-			if h := strings.TrimPrefix(v.Hosts[0], "https://"); strings.HasSuffix(h, "."+loginDomain) {
-				to = h
-			}
+		if len(v.Hosts) == 1 && strings.HasSuffix(host, "."+login.Domain) {
+			to = host
 		}
-		v.Login = proxy.LoginURL(loginDomain, t.Secret, to)
+		v.Login = proxy.LoginURL(proxy.AddPort(login.Domain, login.port), t.Secret, to)
 	}
 	return v
 }

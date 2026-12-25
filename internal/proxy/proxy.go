@@ -1,6 +1,6 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
-// `cyac expose` (see Hosts), and it carries a token that covers that
+// `cradle expose` (see Hosts), and it carries a token that covers that
 // host: one for that named port, its box, or its tenant (see package
 // token). A host exposed as public takes no token at all, and everything
 // but the proxy's own credentials is the box's. The root domain itself
@@ -44,17 +44,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 const (
 	// cookieName's __Host- prefix makes browsers refuse it with a Domain,
 	// so no other host can set or shadow it.
-	cookieName = "__Host-cyac_token"
+	cookieName = "__Host-cradle_token"
 	// ownPrefix is the proxy's on every host: nothing under it reaches a
 	// box, public or not.
-	ownPrefix = "/__cyac/"
+	ownPrefix = "/__cradle/"
 	loginPath = ownPrefix + "login"
 )
 
@@ -269,6 +269,8 @@ type Server struct {
 	Domain  string  // the root domain
 	Backend Backend // supplies routes, grants, and box connections
 	Access  Access  // approves requests; nil: not here
+	// HTTPSPort is where browsers reach it, if not on 443 (see AddPort).
+	HTTPSPort int
 
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
@@ -338,6 +340,15 @@ func hostname(host string) string {
 		host = h
 	}
 	return strings.ToLower(host)
+}
+
+// AddPort is host as links have it: with the proxy's HTTPS port, unless that
+// is 443, or 0 for the default.
+func AddPort(host string, port int) string {
+	if port == 0 || port == 443 {
+		return host
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func (s *Server) isRoot(host string) bool {
@@ -465,7 +476,7 @@ func (s *Server) reverseProxy() *httputil.ReverseProxy {
 				pr.Out.Host = pr.In.Host // apps see the public hostname
 				pr.SetXForwarded()
 				for k := range pr.Out.Header {
-					if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cyac-") {
+					if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cradle-") {
 						pr.Out.Header.Del(k)
 					}
 				}
@@ -560,7 +571,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// other hosts, which this box mustn't see.
 	ours := src == fromBasic || src == fromBearer || hasAuthToken(r, func(t string) bool { return s.hasGrant(nil, t) })
 	if !authed {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="cradle"`)
 		if wantsPage(r) {
 			s.toRoot(w, r, hostname(r.Host), r.URL.RequestURI())
 			return
@@ -589,7 +600,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, o
 }
 
 // rootLogin is the root domain's login: it takes a token from a link
-// (GET ?token=, as `cyac token` prints) or the token page's form (POST),
+// (GET ?token=, as `cradle token` prints) or the token page's form (POST),
 // keeps it in the root's cookie, and sends the browser on to host to
 // (with a ticket, see hop) if any token it has covers to. Without to, it
 // goes on to next on the root itself. Without a token, it shows the token
@@ -608,7 +619,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e.Public { // takes no token: no ticket for the box to see
-			http.Redirect(w, r, "https://"+to+next, http.StatusSeeOther)
+			http.Redirect(w, r, "https://"+AddPort(to, s.HTTPSPort)+next, http.StatusSeeOther)
 			return
 		}
 		h = &e
@@ -674,7 +685,7 @@ func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok, next strin
 	maps.DeleteFunc(s.tickets, func(_ string, t ticket) bool { return now.After(t.exp) })
 	s.tickets[id] = ticket{host: to, tok: tok, exp: now.Add(time.Minute)}
 	s.ticketMu.Unlock()
-	u := url.URL{Scheme: "https", Host: to, Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
+	u := url.URL{Scheme: "https", Host: AddPort(to, s.HTTPSPort), Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
 
@@ -735,8 +746,8 @@ func loginForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	return nil, false
 }
 
-// LoginURL is a link that logs a browser in with tok on the root domain,
-// and goes on to host to, unless that's empty.
+// LoginURL is a link that logs a browser in with tok on the root domain
+// (with its port, see AddPort), and goes on to host to, unless that's empty.
 func LoginURL(domain, tok, to string) string {
 	q := url.Values{"token": {tok}}
 	if to != "" {
@@ -754,7 +765,7 @@ func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, to, next string)
 	if next != "" {
 		q.Set("next", next)
 	}
-	u := url.URL{Scheme: "https", Host: strings.ToLower(s.Domain), Path: loginPath, RawQuery: q.Encode()}
+	u := url.URL{Scheme: "https", Host: AddPort(strings.ToLower(s.Domain), s.HTTPSPort), Path: loginPath, RawQuery: q.Encode()}
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
 
@@ -771,19 +782,19 @@ const (
 	fromCookie = iota
 	fromBasic  // Authorization: Basic
 	fromBearer // Authorization: Bearer
-	fromHeader // X-Cyac-Authorization or X-Exedev-Authorization
+	fromHeader // X-Cradle-Authorization or X-Exedev-Authorization
 )
 
 // The headers that carry only our token, so Authorization can stay the
 // app's: ours, and exe.dev's, so clients written for it work unchanged.
 const (
-	cyacHeader = "X-Cyac-Authorization"
-	exeHeader  = "X-Exedev-Authorization"
+	cradleHeader = "X-Cradle-Authorization"
+	exeHeader    = "X-Exedev-Authorization"
 )
 
 // authFrom checks whether r carries a valid token for h, and reports its source.
 func (s *Server) authFrom(r *http.Request, h *HostRecord) (bool, int) {
-	for _, k := range []string{cyacHeader, exeHeader} {
+	for _, k := range []string{cradleHeader, exeHeader} {
 		if v := r.Header.Get(k); v != "" {
 			if b, ok := bearer(v); ok {
 				v = b

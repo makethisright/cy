@@ -1,7 +1,9 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 // started makes units look started, each <kind>/<name>.
@@ -51,12 +53,12 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// cyac.target starts once per boot, and only then.
+// cradle.target starts once per boot, and only then.
 func TestSync(t *testing.T) {
 	s := testServer(t)
 	add(t, s, conf.KindNetwork, "out", "Route=default service:direct")
 	f := fakeSystemctl(t)
-	for _, want := range [][]string{{"daemon-reload", "start --no-block cyac.target"}, {"daemon-reload"}} {
+	for _, want := range [][]string{{"daemon-reload", "start --no-block cradle.target"}, {"daemon-reload"}} {
 		f.calls = nil
 		if err := s.Sync(); err != nil {
 			t.Fatal(err)
@@ -65,7 +67,7 @@ func TestSync(t *testing.T) {
 			t.Errorf("systemctl %q, want %q", f.calls, want)
 		}
 	}
-	for _, path := range []string{filepath.Join(s.Units, "cybox@a.service"), filepath.Join(s.Zones, "default.json")} {
+	for _, path := range []string{filepath.Join(s.Units, "cradle-box@a.service"), filepath.Join(s.Zones, "default.json")} {
 		if !exists(path) {
 			t.Errorf("no %s", path)
 		}
@@ -74,7 +76,7 @@ func TestSync(t *testing.T) {
 
 // Each change does no more to running routers and services than it needs.
 func TestApply(t *testing.T) {
-	const object, routes = "/v1/objects/", "/v1/objects/cynetwork/dev/routes"
+	const object, routes = "/v1/objects/", "/v1/objects/network/dev/routes"
 	unit := func(settings ...string) []api.Setting {
 		var out []api.Setting
 		for _, s := range settings {
@@ -83,7 +85,7 @@ func TestApply(t *testing.T) {
 		}
 		return out
 	}
-	running := []string{"cynetwork/dev", "cyrouter/default"}
+	running := []string{"network/dev", "router/default"}
 	for name, c := range map[string]struct {
 		services []string // <name> <setting>,...
 		routes   string   // of the network dev, separated by commas
@@ -95,9 +97,9 @@ func TestApply(t *testing.T) {
 		want     []string // systemctl calls after daemon-reload
 	}{
 		"first route": {
-			started: []string{"cynetwork/dev"},
+			started: []string{"network/dev"},
 			method:  "PUT", path: routes, body: api.Attach{Service: "direct"},
-			want: []string{"start cyrouter@default.service"},
+			want: []string{"start cradle-router@default.service"},
 		},
 		"first route, network stopped": {
 			method: "PUT", path: routes, body: api.Attach{Service: "direct"},
@@ -106,49 +108,49 @@ func TestApply(t *testing.T) {
 			routes:  "default service:direct",
 			started: running,
 			method:  "PUT", path: routes, body: api.Attach{Service: "direct", Names: []string{"a.com"}},
-			want: []string{"reload cyrouter@default.service"},
+			want: []string{"reload cradle-router@default.service"},
 		},
 		"new service": {
 			routes:  "default service:direct",
 			started: running, active: []string{"api.service"},
-			method: "POST", path: object + "cyservice/api", body: unit("Unit=api.service"),
-			want: []string{"reload cyrouter@default.service", "restart api.service"},
+			method: "POST", path: object + "service/api", body: unit("Unit=api.service"),
+			want: []string{"reload cradle-router@default.service", "restart api.service"},
 		},
 		"first route to a service": {
 			services: []string{"api Unit=api.service"},
 			routes:   "default service:direct",
 			started:  running,
 			method:   "PUT", path: routes, body: api.Attach{Service: "api"},
-			want: []string{"reload cyrouter@default.service", "start cyattach@api.service"},
+			want: []string{"reload cradle-router@default.service", "start cradle-attach@api.service"},
 		},
 		"another name to a service": {
 			services: []string{"api Unit=api.service"},
 			routes:   "api.cyac.internal service:api",
-			started:  append(running, "cyns/api", "cyattach/api"),
+			started:  append(running, "netns/api", "attach/api"),
 			method:   "PUT", path: routes, body: api.Attach{Service: "api", Names: []string{"api.com"}},
-			want: []string{"reload cyrouter@default.service", "restart cyattach@api.service"},
+			want: []string{"reload cradle-router@default.service", "restart cradle-attach@api.service"},
 		},
 		"new exit": {
 			routes:  "default service:direct",
 			started: running,
-			method:  "POST", path: object + "cyservice/vpn", body: unit("Unit=vpn.service", "Exit=wg0"),
-			want: []string{"restart cyrouter@default.service"},
+			method:  "POST", path: object + "service/vpn", body: unit("Unit=vpn.service", "Exit=wg0"),
+			want: []string{"restart cradle-router@default.service"},
 		},
 		"other units": {
 			services: []string{"api Unit=api.service,Unit=log.service"},
 			routes:   "api.cyac.internal service:api",
-			started:  append(running, "cyns/api", "cyattach/api"),
-			method:   "PATCH", path: object + "cyservice/api", body: api.Patch{"Unit": {"api.service"}},
-			want: []string{"stop log.service", "restart cyns@api.service", "start cyattach@api.service"},
+			started:  append(running, "netns/api", "attach/api"),
+			method:   "PATCH", path: object + "service/api", body: api.Patch{"Unit": {"api.service"}},
+			want: []string{"stop log.service", "restart cradle-netns@api.service", "start cradle-attach@api.service"},
 		},
 		"another tenant": {
 			routes:  "default service:direct",
 			started: running,
-			method:  "POST", path: object + "cynetwork/lab.acme", body: unit("Route=default service:direct"),
+			method:  "POST", path: object + "network/lab.acme", body: unit("Route=default service:direct"),
 		},
 		"box gone": {
-			method: "DELETE", path: object + "cybox/a",
-			want: []string{"stop cybox@a.service"},
+			method: "DELETE", path: object + "box/a",
+			want: []string{"stop cradle-box@a.service"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -159,7 +161,7 @@ func TestApply(t *testing.T) {
 				add(t, s, conf.KindService, name, strings.Split(settings, ",")...)
 			}
 			if c.routes != "" {
-				mustCall(t, s.Handler(), "PATCH", object+"cynetwork/dev", api.Patch{"Route": strings.Split(c.routes, ",")}, nil)
+				mustCall(t, s.Handler(), "PATCH", object+"network/dev", api.Patch{"Route": strings.Split(c.routes, ",")}, nil)
 			}
 			if err := s.Sync(); err != nil {
 				t.Fatal(err)
@@ -179,7 +181,7 @@ func TestApply(t *testing.T) {
 func TestObjects(t *testing.T) {
 	s := testServer(t)
 	h := s.Handler()
-	const a = "/v1/objects/cybox/a"
+	const a = "/v1/objects/box/a"
 
 	mustCall(t, h, "PATCH", a, api.Patch{"Memory": {"4G"}, "Env": {"A=1", "B=2"}, "Image": {"j"}}, nil)
 	var o api.Object
@@ -193,7 +195,7 @@ func TestObjects(t *testing.T) {
 		t.Errorf("Env wasn't removed: %+v", o)
 	}
 	var list []api.Object
-	if mustCall(t, h, "GET", "/v1/objects/cybox?tenant=default", nil, &list); len(list) != 2 {
+	if mustCall(t, h, "GET", "/v1/objects/box?tenant=default", nil, &list); len(list) != 2 {
 		t.Errorf("listed %+v", list)
 	}
 
@@ -203,17 +205,17 @@ func TestObjects(t *testing.T) {
 		want         string
 	}{
 		{"POST", a, []api.Setting{{Key: "Network", Value: "dev"}}, "box a already exists"},
-		{"POST", "/v1/objects/cybox/c", []api.Setting{{Key: "Network", Value: "nope"}}, "box c: "},
-		{"POST", "/v1/objects/cybox/c.nope", []api.Setting{{Key: "Network", Value: "dev"}}, "box c.nope: "},
-		{"POST", "/v1/objects/cynetwork/c.nope", nil, `no tenant "nope"`},
-		{"POST", "/v1/objects/cyrouter/c", nil, "unknown kind"},
+		{"POST", "/v1/objects/box/c", []api.Setting{{Key: "Network", Value: "nope"}}, "box c: "},
+		{"POST", "/v1/objects/box/c.nope", []api.Setting{{Key: "Network", Value: "dev"}}, "box c.nope: "},
+		{"POST", "/v1/objects/network/c.nope", nil, `no tenant "nope"`},
+		{"POST", "/v1/objects/router/c", nil, "unknown kind"},
 		{"PATCH", a, api.Patch{"Memory": {"lots"}}, "want a size"},
-		{"PATCH", "/v1/objects/cybox/nope", api.Patch{}, "no box nope"},
-		{"DELETE", "/v1/objects/cynetwork/dev", nil, "this would break box a"},
-		{"DELETE", "/v1/objects/cynetwork/dev?purge=yes", nil, "only a box"},
-		{"DELETE", "/v1/objects/cybox/nope", nil, "no box nope"},
-		{"PUT", "/v1/objects/cynetwork/dev/routes", api.Attach{Service: "nope"}, "no service nope"},
-		{"DELETE", "/v1/objects/cynetwork/dev/routes?service=direct", nil, "no route to service direct"},
+		{"PATCH", "/v1/objects/box/nope", api.Patch{}, "no box nope"},
+		{"DELETE", "/v1/objects/network/dev", nil, "this would break box a"},
+		{"DELETE", "/v1/objects/network/dev?purge=yes", nil, "only a box"},
+		{"DELETE", "/v1/objects/box/nope", nil, "no box nope"},
+		{"PUT", "/v1/objects/network/dev/routes", api.Attach{Service: "nope"}, "no service nope"},
+		{"DELETE", "/v1/objects/network/dev/routes?service=direct", nil, "no route to service direct"},
 	} {
 		if got := refused(t, s, c.method, c.path, c.body); !strings.Contains(got, c.want) {
 			t.Errorf("%s %s: %q, want %q", c.method, c.path, got, c.want)
@@ -224,13 +226,13 @@ func TestObjects(t *testing.T) {
 func TestAttachDetach(t *testing.T) {
 	s := testServer(t)
 	add(t, s, conf.KindService, "api", "Unit=api.service")
-	const path = "/v1/objects/cynetwork/dev/routes"
+	const path = "/v1/objects/network/dev/routes"
 	mustCall(t, s.Handler(), "PUT", path, api.Attach{Service: "direct"}, nil)
 	mustCall(t, s.Handler(), "PUT", path, api.Attach{Service: "api"}, nil)
 	mustCall(t, s.Handler(), "PUT", path, api.Attach{Service: "api", Names: []string{"a.com", "b.com"}}, nil)
 	mustCall(t, s.Handler(), "DELETE", path+"?service=api&name=a.com", nil, nil)
 	var o api.Object
-	mustCall(t, s.Handler(), "GET", "/v1/objects/cynetwork/dev", nil, &o)
+	mustCall(t, s.Handler(), "GET", "/v1/objects/network/dev", nil, &o)
 	want := []api.Setting{{Key: "Route", Value: "default service:direct"}, {Key: "Route", Value: "api.cyac.internal service:api"}, {Key: "Route", Value: "b.com service:api"}}
 	if !slices.Equal(o.Settings, want) {
 		t.Errorf("got %+v, want %+v", o.Settings, want)
@@ -247,13 +249,13 @@ func TestRestartNeeded(t *testing.T) {
 		patch api.Patch
 		want  []string
 	}{
-		{"cybox/a", api.Patch{"Autostart": {"yes"}, "MemoryMin": {"512M"}}, nil},
-		{"cybox/a", api.Patch{"CPU": {"2"}}, []string{"a"}},
-		{"cybox/b", api.Patch{"CPU": {"2"}}, nil},
-		{"cynetwork/lab", api.Patch{"Route": {"default service:direct"}}, nil},
-		{"cynetwork/dev", api.Patch{"Route": {"default service:direct"}}, []string{"a"}},
-		{"cynetwork/dev", api.Patch{"Route": {"default service:direct", "a.com service:direct"}}, nil},
-		{"cynetwork/dev", api.Patch{"Egress": {"enforce"}}, []string{"a"}},
+		{"box/a", api.Patch{"Autostart": {"yes"}, "MemoryMin": {"512M"}}, nil},
+		{"box/a", api.Patch{"CPU": {"2"}}, []string{"a"}},
+		{"box/b", api.Patch{"CPU": {"2"}}, nil},
+		{"network/lab", api.Patch{"Route": {"default service:direct"}}, nil},
+		{"network/dev", api.Patch{"Route": {"default service:direct"}}, []string{"a"}},
+		{"network/dev", api.Patch{"Route": {"default service:direct", "a.com service:direct"}}, nil},
+		{"network/dev", api.Patch{"Egress": {"enforce"}}, []string{"a"}},
 	} {
 		var ch api.Changed
 		mustCall(t, s.Handler(), "PATCH", "/v1/objects/"+c.path, c.patch, &ch)
@@ -298,7 +300,7 @@ func TestRemoveBox(t *testing.T) {
 
 	setUp("a")
 	setUp("b")
-	mustCall(t, h, "DELETE", "/v1/objects/cybox/b", nil, nil)
+	mustCall(t, h, "DELETE", "/v1/objects/box/b", nil, nil)
 	if _, ok := exposed(t, s)["b"]; ok {
 		t.Error("b is still exposed")
 	}
@@ -306,7 +308,7 @@ func TestRemoveBox(t *testing.T) {
 		t.Errorf("without purge: %d tokens, %d credentials", toks, creds)
 	}
 
-	mustCall(t, h, "DELETE", "/v1/objects/cybox/a?purge=yes", nil, nil)
+	mustCall(t, h, "DELETE", "/v1/objects/box/a?purge=yes", nil, nil)
 	if toks, creds := left(); toks != 1 || creds != 1 {
 		t.Errorf("after purge: %d tokens, %d credentials", toks, creds)
 	}
@@ -350,33 +352,39 @@ func TestTenants(t *testing.T) {
 	refused(t, s, "DELETE", "/v1/tenants/lab", nil)
 }
 
-// `cyac run` gets the objects with their leases, or why its own can't be
+// `cradle run` gets the objects with their leases, or why its own can't be
 // used.
 func TestUnitConfig(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "default"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for file, content := range map[string]string{"api.cyservice": "[Service]\n", "dev.cynetwork": "[Network]\n", "a.cybox": "[Box]\nNetwork=dev\n"} {
-		if err := os.WriteFile(filepath.Join(dir, "default", file), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	st, err := state.Open(filepath.Join(dir, "state.db"), state.Old{Conf: dir})
+	path := filepath.Join(t.TempDir(), "state.db")
+	st, err := state.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	if _, _, err := st.Assign(nil); err != nil {
+	if _, err := st.Change(func(string, string) bool { return false }, func(objs state.Objects) error {
+		return errors.Join(
+			objs.Add(conf.Object{Kind: conf.KindNetwork, Name: "dev"}),
+			objs.Add(conf.Object{Kind: conf.KindBox, Name: "a", Settings: []conf.Setting{{Key: "Network", Value: "dev"}}}),
+		)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Change refuses an object that can't be used.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO objects (kind, name, tenant) VALUES ('service', 'api', 'default')`); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{State: st}
 	var c conf.Config
-	mustCall(t, s.Handler(), "GET", "/v1/units/cybox/a", nil, &c)
+	mustCall(t, s.Handler(), "GET", "/v1/units/box/a", nil, &c)
 	if b := c.Boxes["a"]; b == nil || !b.Address.IsValid() || c.Networks["dev"] == nil {
 		t.Errorf("got %+v", c)
 	}
-	for _, kind := range []string{"cyns", "cyattach", "cyservice"} {
+	for _, kind := range []string{"netns", "attach", "service"} {
 		if got := refused(t, s, "GET", "/v1/units/"+kind+"/api", nil); got != "service api: needs Unit=" {
 			t.Errorf("%s: %q", kind, got)
 		}
