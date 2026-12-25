@@ -56,10 +56,12 @@ Run `cyac help <command>` for full CLI options, or `cyac completion bash|zsh|fis
 
 ## Documentation
 
+- [Component Communication Architecture](docs/architecture.md) — execution contexts, sockets and protocols, and per-component Mermaid diagrams for `user`, `cyac proxy`, `cyac edge serve`, `cyac edge connect`, `cyac daemon`, and `box`.
 - [Configuration and Lifecycle](docs/configuration.md) — object kinds, tenants, key reference, systemd units, leases, states, resizing, and removal.
 - [Boxes, Disks, and Runtimes](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, runtimes, `cyac-init`, shell/console, `box.json`, and credentials.
 - [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, direct and WireGuard gateways, `cydns`, `cyservice`, and `cyac-inject`.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, tokens, browser login, ACME, and local CA.
+- [Remote Edge Proxy](docs/edge.md) — PQC mTLS 1.3 + `yamux` backhaul, selective `--edge` exposure, hostname allocation, and NixOS configuration.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 
 ## Code Layout
