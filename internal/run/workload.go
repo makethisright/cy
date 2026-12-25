@@ -127,6 +127,16 @@ func (r *Runner) store() box.Store {
 		Images: box.Images{Dir: filepath.Join(r.State, "images"), Dataset: r.Dataset + "/images"}}
 }
 
+// DestroyDisks destroys the disks and files of box name, which must not run,
+// if it has any.
+func (r *Runner) DestroyDisks(name string) error {
+	st := r.store()
+	if ok, err := st.HasDataset(name); err != nil || !ok {
+		return err
+	}
+	return st.DestroyAll(name)
+}
+
 // PruneImages destroys the images no box needs (see box.Images.Prune).
 func (r *Runner) PruneImages(before time.Time) ([]string, error) {
 	return r.store().Images.Prune(before)

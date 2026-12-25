@@ -1,7 +1,9 @@
 package conf
 
 import (
+	"encoding/json"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -45,8 +47,7 @@ func TestRouteFileErrors(t *testing.T) {
 		{"x.cynetwork", "[Network]\nRoute=default service:gone\n", "service gone: not usable"},
 		{"x.cynetwork", "[Network]\nRoute=default service:nanogpt\n", "not an exit"},
 		{"x.cynetwork", "[Network]\nRoute=default service:direct\nEgress=drop\n", "want audit or enforce"},
-		{"x.cynetwork", "[Network]\nEgress=enforce\n", "Egress= needs a Route="},
-		{"x.cygateway", "[Gateway]\nKind=direct\n", "replaced by Route="},
+		{"x.cynetwork", "[Network]\nEgress=enforce\n", "Egress=enforce: needs a Route="},
 		{"x.cyservice", "[Service]\nImage=i\nUnit=x.service\n", "unknown key Image="},
 		{"x.cyservice", "[Service]\n", "needs Unit="},
 		{"x.cyservice", "[Service]\nUnit=x\n", "want a .service unit"},
@@ -123,6 +124,76 @@ func TestBrokenDirect(t *testing.T) {
 	})
 	if errs["direct.cyservice"] == "" || errs["dev.cynetwork"] != "service direct: not usable" || len(c.Services) != 0 {
 		t.Errorf("problems = %v, services = %v", errs, c.Services)
+	}
+}
+
+func TestAttach(t *testing.T) {
+	n := Object{Kind: KindNetwork, Name: "dev"}
+	attach := func(service, names string, replace bool) func() error {
+		return func() error { return n.Attach(service, strings.Fields(names), replace) }
+	}
+	detach := func(service, names string) func() error {
+		return func() error { return n.Detach(service, strings.Fields(names)) }
+	}
+	for _, step := range []struct {
+		do        func() error
+		err, want string
+	}{
+		{attach("direct", "default", false), "", "default service:direct"},
+		{attach("vpn", "github.com GitLab.com.", false), "", "default service:direct, github.com service:vpn, gitlab.com service:vpn"},
+		{attach("vpn", "default", false), "network dev already has the route default service:direct", ""},
+		{attach("direct", "default", false), "", "default service:direct, github.com service:vpn, gitlab.com service:vpn"},
+		{attach("tor", "GITHUB.com", false), "", "default service:direct, github.com service:tor, gitlab.com service:vpn"},
+		{attach("vpn", "default", true), "", "default service:vpn, github.com service:tor, gitlab.com service:vpn"},
+		{attach("vpn", "nodots", false), "want a full DNS name or default", ""},
+		{attach("no.pe", "a.com", false), "want <name>|default service:<name>", ""},
+		{detach("vpn", "gitlab.com github.com"), "network dev has no route github.com service:vpn", ""},
+		{detach("vpn", "default"), "", "github.com service:tor, gitlab.com service:vpn"},
+		{detach("vpn", ""), "", "github.com service:tor"},
+		{detach("vpn", ""), "network dev has no route to service vpn", ""},
+		{detach("tor", "github.com."), "", ""},
+	} {
+		before := strings.Join(n.Get("Route"), ", ")
+		err := step.do()
+		if step.err != "" {
+			step.want = before
+		}
+		if got := strings.Join(n.Get("Route"), ", "); got != step.want {
+			t.Errorf("got %q, want %q", got, step.want)
+		}
+		if step.err == "" && err != nil || step.err != "" && (err == nil || !strings.Contains(err.Error(), step.err)) {
+			t.Errorf("got %v, want %q", err, step.err)
+		}
+	}
+}
+
+func TestRouteName(t *testing.T) {
+	for _, c := range []struct {
+		service Object
+		want    string
+	}{
+		{Object{Name: "vpn", Settings: []Setting{{"Unit", "vpn.service"}, {"Exit", "wg0"}}}, "default"},
+		{Object{Name: "lan", Settings: []Setting{{"Kind", "direct"}}}, "default"},
+		{Object{Name: "direct.acme"}, "default"},
+		{Object{Name: "api.acme", Settings: []Setting{{"Unit", "api.service"}}}, "api.cyac.internal"},
+	} {
+		if got := c.service.RouteName(); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.service.Name, got, c.want)
+		}
+	}
+}
+
+// The daemon sends a Config to `cyac run` as JSON.
+func TestConfigJSON(t *testing.T) {
+	c, _ := load(t, map[string]string{"dev.cynetwork": dev, "nanogpt.cyservice": injector, "mullvad.cyservice": tunnel, "a.cybox": bx})
+	c.VIPs = map[Route]netip.Addr{{"github.com", "mullvad"}: VIPAddr(1)}
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *Config
+	if err := json.Unmarshal(data, &got); err != nil || !reflect.DeepEqual(got, c) {
+		t.Errorf("got %+v, %v; want %+v", got, err, c)
 	}
 }
 

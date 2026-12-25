@@ -8,23 +8,10 @@ import (
 	"strings"
 )
 
-type entry struct {
-	key, value string
-	line       int
-}
-
-// fields holds the parsed key/value pairs of one expected INI section, with a
-// sticky first error so callers can read typed keys without repeated checks.
-type fields struct {
-	section string
-	byKey   map[string][]entry
-	err     error
-}
-
 // parseSection reads systemd-style INI syntax containing at most one [want]
 // section (comments starting with # or ;, trailing backslash continuations).
-func parseSection(r io.Reader, want string) (*fields, error) {
-	f := &fields{section: want, byKey: map[string][]entry{}}
+func parseSection(r io.Reader, want string) ([]Setting, error) {
+	var settings []Setting
 	seen := false
 	sc := bufio.NewScanner(r)
 	for n := 0; sc.Scan(); {
@@ -58,10 +45,30 @@ func parseSection(r io.Reader, want string) (*fields, error) {
 			if !seen {
 				return nil, fmt.Errorf("line %d: %s= outside a section", start, k)
 			}
-			f.byKey[k] = append(f.byKey[k], entry{k, strings.TrimSpace(v), start})
+			settings = append(settings, Setting{k, strings.TrimSpace(v)})
 		}
 	}
-	return f, sc.Err()
+	return settings, sc.Err()
+}
+
+// fields holds the settings of one object, with a sticky first error so
+// callers can read typed keys without repeated checks.
+type fields struct {
+	settings []Setting
+	byKey    map[string][]string // those not read yet
+	err      error
+}
+
+func newFields(settings []Setting) *fields {
+	f := &fields{settings: settings, byKey: map[string][]string{}}
+	for _, s := range settings {
+		// Parse would read these back as something else.
+		if s.Value != strings.TrimSpace(s.Value) || strings.ContainsAny(s.Value, "\r\n") || strings.HasSuffix(s.Value, `\`) {
+			f.fail(fmt.Errorf("%s=%q: want one line, without spaces around it or a backslash at the end", s.Key, s.Value))
+		}
+		f.byKey[s.Key] = append(f.byKey[s.Key], s.Value)
+	}
+	return f
 }
 
 func (f *fields) fail(err error) {
@@ -71,23 +78,19 @@ func (f *fields) fail(err error) {
 }
 
 func (f *fields) one(key string) string {
-	es := f.byKey[key]
-	delete(f.byKey, key)
-	if len(es) > 1 {
-		f.fail(fmt.Errorf("line %d: [%s] %s= given more than once", es[1].line, f.section, key))
+	vs := f.all(key)
+	if len(vs) > 1 {
+		f.fail(fmt.Errorf("%s= given more than once", key))
 		return ""
 	}
-	if len(es) == 1 {
-		return es[0].value
+	if len(vs) == 1 {
+		return vs[0]
 	}
 	return ""
 }
 
 func (f *fields) all(key string) []string {
-	var vs []string
-	for _, e := range f.byKey[key] {
-		vs = append(vs, e.value)
-	}
+	vs := f.byKey[key]
 	delete(f.byKey, key)
 	return vs
 }
@@ -143,14 +146,10 @@ func (f *fields) done() error {
 	if f.err != nil {
 		return f.err
 	}
-	var first *entry
-	for _, es := range f.byKey {
-		if first == nil || es[0].line < first.line {
-			first = &es[0]
+	for _, s := range f.settings {
+		if _, left := f.byKey[s.Key]; left {
+			return fmt.Errorf("unknown key %s=", s.Key)
 		}
-	}
-	if first != nil {
-		return fmt.Errorf("line %d: [%s] unknown key %s=", first.line, f.section, first.key)
 	}
 	return nil
 }

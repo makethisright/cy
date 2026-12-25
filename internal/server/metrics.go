@@ -46,7 +46,7 @@ func (w *watch) unresponsive(now time.Time) bool {
 // answers for listing. A box whose agent stays silent is logged, and
 // listed, as unresponsive: a watchdog that only tells, for now.
 func (s *Server) PollMetrics() {
-	c, _, err := conf.Load(s.Conf)
+	c, _, err := s.State.Load()
 	if err != nil {
 		slog.Error("metrics", "err", err)
 		return

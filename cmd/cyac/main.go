@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/makethisright/cy/internal/agent"
 	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cy/internal/client"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/credential"
 	"github.com/makethisright/cy/internal/dns"
@@ -47,7 +49,9 @@ import (
 	"github.com/makethisright/cy/internal/run"
 	"github.com/makethisright/cy/internal/runtime/cloudhypervisor"
 	"github.com/makethisright/cy/internal/server"
+	"github.com/makethisright/cy/internal/state"
 	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cy/internal/units"
 )
 
 // version is the release, set at build time from VERSION (the Nix package
@@ -67,9 +71,10 @@ func rootCmd() *cobra.Command {
 		Short: "Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy",
 		Long: `Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy.
 
-Boxes, networks and services are files in $CYAC_CONF/<tenant>
-(default /var/lib/cyac/conf), default/ for the default tenant (see cyac-generator);
-write them by hand for now, then systemctl daemon-reload.
+A box is in one network, and its network's routes say what it can reach:
+  cyac network new dev
+  cyac attach dev direct
+  cyac new web --network dev --image ghcr.io/me/web --start
 
 The CLI talks to the daemon on $CYAC_SOCKET (default /run/cyac/cyac.sock).
 The daemon keeps state in /var/lib/cyac, and box disks as zvols
@@ -84,10 +89,12 @@ under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).`,
 	}
 	root.AddGroup(
 		&cobra.Group{ID: "box", Title: "Boxes:"},
+		&cobra.Group{ID: "network", Title: "Networks and services:"},
 		&cobra.Group{ID: "access", Title: "Access:"},
 		&cobra.Group{ID: "host", Title: "Run by the host's units:"},
 	)
 	root.AddCommand(boxCmds()...)
+	root.AddCommand(objectCmds()...)
 	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
 	root.AddCommand(tokenCmd(), credentialCmd(), edgeCmd())
@@ -107,9 +114,13 @@ func hostCmds() []*cobra.Command {
 	daemonCmd := &cobra.Command{
 		Use:     "daemon",
 		GroupID: "host",
-		Short:   "Serve the API",
+		Short:   "Serve the API and write the units",
 		Long: `Serves the API on $CYAC_SOCKET, and the proxy its routes and connections
-to boxes on the broker socket.`,
+to boxes on the broker socket. Writes the units of every box, network and
+service to /run/systemd/system.
+
+The first start imports the files that were in $CYAC_CONF (default
+/var/lib/cyac/conf) before cyac had a database.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return daemon(env("CYAC_SOCKET", api.DefaultSocket), d) },
 	}
@@ -135,12 +146,12 @@ the daemon.`,
 	p.flags(proxyCmd, proxy.DefaultBroker, env("STATE_DIRECTORY", "/var/lib/cyac-proxy"))
 
 	return []*cobra.Command{daemonCmd, proxyCmd, {
-		Use:       "run (start|stop) <kind> <name>",
+		Use:       "run (start|stop|reload) <kind> <name>",
 		GroupID:   "host",
-		Short:     "Start or stop one object; run by the units cyac-generator writes",
-		Long:      "Starts or stops one object. A box runs in the foreground.",
+		Short:     "Start or stop one object; run by the units the daemon writes",
+		Long:      "Starts or stops one object, or gives a running router its new routes. A box runs in the foreground.",
 		Args:      cobra.ExactArgs(3),
-		ValidArgs: []string{"start", "stop"},
+		ValidArgs: []string{"start", "stop", "reload"},
 		RunE:      func(_ *cobra.Command, args []string) error { return runUnit(args) },
 	}, {
 		Use:     "dns <tenant>",
@@ -182,31 +193,61 @@ const stateDir = "/var/lib/cyac"
 
 var errNoDataset = errors.New("CYAC_ZFS must name the ZFS dataset for disks, e.g. rpool/cyac")
 
-// runUnit is ExecStart/ExecStop of a generated unit.
+// runUnit is ExecStart, ExecStop or ExecReload of a unit that the daemon
+// wrote (see package units).
 func runUnit(args []string) error {
-	if args[0] != "start" && args[0] != "stop" {
-		return errors.New("usage: cyac run start|stop <kind> <name>")
-	}
-	dir := stateDir
-	rt, err := newRuntime(dir)
+	verb, kind, name := args[0], args[1], args[2]
+	rt, err := newRuntime(stateDir)
 	if err != nil {
 		return err
 	}
 	ds := os.Getenv("CYAC_ZFS")
-	if ds == "" && args[1] == conf.KindBox {
+	if ds == "" && kind == conf.KindBox {
 		return errNoDataset
 	}
-	r := &run.Runner{Conf: conf.Dir(), Dir: run.Dir, DNS: dns.Dir, Leases: filepath.Join(dir, "leases"), Exec: run.Command(os.Stderr), State: dir, Dataset: ds, Runtime: rt}
 	c := apiClient().WithTimeout(5 * time.Second)
-	r.Report = func(kind, name string, st api.State) error {
-		return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
+	r := &run.Runner{
+		Dir: run.Dir, DNS: dns.Dir, Exec: run.Command(os.Stderr), State: stateDir, Dataset: ds, Runtime: rt,
+		Load: func(ctx context.Context, kind, name string) (*conf.Config, error) {
+			return loadUnit(ctx, c, kind, name)
+		},
+		Report: func(kind, name string, st api.State) error {
+			return c.Do("PUT", "/v1/state/"+kind+"/"+name, st, nil)
+		},
 	}
-	if args[0] == "start" {
+	switch verb {
+	case "start":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
-		return r.Start(ctx, args[1], args[2])
+		return r.Start(ctx, kind, name)
+	case "stop":
+		return r.StopUnit(kind, name)
+	case "reload":
+		return r.Reload(context.Background(), kind, name)
 	}
-	return r.StopUnit(args[1], args[2])
+	return errors.New("usage: cyac run start|stop|reload <kind> <name>")
+}
+
+// loadUnit asks the daemon for the objects to start kind/name with. The
+// daemon may be restarting, so it gets 30 seconds to answer.
+func loadUnit(ctx context.Context, c *client.Client, kind, name string) (*conf.Config, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var out conf.Config
+		err := c.Do("GET", "/v1/units/"+url.PathEscape(kind)+"/"+url.PathEscape(name), nil, &out)
+		if err == nil {
+			return &out, nil
+		}
+		var unreachable *url.Error // rather than the daemon's answer
+		if !errors.As(err, &unreachable) || time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // serveDNS is cydns@<tenant>.service: the tenant's resolver, on port 53 of
@@ -370,7 +411,11 @@ func daemon(socket string, o daemonOptions) error {
 		return errNoDataset
 	}
 
-	dir, confDir := stateDir, conf.Dir()
+	dir := stateDir
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
 	rt, err := newRuntime(dir)
 	if err != nil {
 		return err
@@ -380,13 +425,18 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	defer lockFile.Close()
-	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "conf", confDir, "socket", socket)
-	routes := filepath.Join(dir, "routes")
+	slog.Info("cyac daemon starting", "version", version, "state_dir", dir, "socket", socket)
+	st, err := state.Open(filepath.Join(dir, "state.db"), state.Old{
+		Conf: conf.Dir(), Leases: filepath.Join(dir, "leases"), Routes: filepath.Join(dir, "routes"),
+	})
+	if err != nil {
+		return err
+	}
 	tokens, err := token.Open(filepath.Join(dir, "tokens.db"))
 	if err != nil {
 		return err
 	}
-	table := &proxy.Table{Conf: confDir, Leases: filepath.Join(dir, "leases"), Routes: routes, Tokens: tokens, Domain: o.Domain, Edge: proxy.LocalEdge}
+	table := &proxy.Table{Source: st, Tokens: tokens, Domain: o.Domain, Edge: proxy.LocalEdge}
 	var edgeTablesMu sync.Mutex
 	edgeTables := map[string]*proxy.Table{}
 	reloadTables := func() error {
@@ -406,12 +456,6 @@ func daemon(socket string, o daemonOptions) error {
 	if err := reloadTables(); err != nil {
 		return err
 	}
-	// Boxes come and go with their units and their files; pick that up.
-	every(context.Background(), 5*time.Second, func() {
-		if err := reloadTables(); err != nil {
-			slog.Error("routes reload", "err", err)
-		}
-	})
 	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: ds, Runtime: rt}
 
 	ln, err := listenUnix(socket, o.Group)
@@ -419,8 +463,11 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	srv := &server.Server{
-		Conf: confDir, Leases: table.Leases, Routes: routes, Domain: o.Domain, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
+		State: st, Domain: o.Domain, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
 		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
+		Units:       units.Dir, Zones: dns.Dir,
+		// Not self: the Nix package wraps cyac, for its PATH.
+		Cyac: filepath.Join(filepath.Dir(self), "cyac"),
 	}
 	edgeTableFor := func(edge string) (*proxy.Table, error) {
 		if edge == "" {
@@ -435,7 +482,7 @@ func daemon(socket string, o daemonOptions) error {
 			return et, nil
 		}
 		et := &proxy.Table{
-			Conf: confDir, Leases: table.Leases, Routes: routes, Tokens: tokens, Edge: edge,
+			Source: st, Tokens: tokens, Edge: edge,
 			HostFunc: func(box, port string) (string, bool) { return srv.EndpointHost(edge, box, port) },
 		}
 		if err := et.Reload(); err != nil {
@@ -471,9 +518,17 @@ func daemon(socket string, o daemonOptions) error {
 		go func() { log.Fatal(proxy.ServeBrokerFunc(ebl, edgeTableFor, dialBox)) }()
 	}
 
-	// Boxes are their units' business; they outlive the daemon.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	if err := srv.Sync(); err != nil {
+		// What runs is still served, and the next change tries again.
+		slog.Error("updating the units", "error", err)
+	}
+	if err := ready(); err != nil {
+		return err
+	}
+
+	// Boxes are their units' business; they outlive the daemon.
 	slog.Info("exiting", "signal", <-sigs)
 	return nil
 }

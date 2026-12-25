@@ -18,7 +18,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,7 +26,6 @@ import (
 	"time"
 
 	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/lease"
 	"github.com/makethisright/cy/internal/token"
 )
 
@@ -36,24 +34,21 @@ func dialTestServer(srv *httptest.Server) func(context.Context, string, uint16) 
 	return func(context.Context, string, uint16) (net.Conn, error) { return net.Dial("tcp", addr) }
 }
 
-func setupTableConf(t *testing.T, boxes ...string) (confDir, leases, routes string) {
-	t.Helper()
-	confDir, leases, routes = t.TempDir(), t.TempDir(), t.TempDir()
-	def := filepath.Join(confDir, "default")
-	os.MkdirAll(def, 0o755)
-	os.WriteFile(filepath.Join(def, "dev.cynetwork"), []byte("[Network]\n"), 0o644)
-	for _, b := range boxes {
-		os.WriteFile(filepath.Join(def, b+".cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
-	}
-	c, _, err := conf.Load(confDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Assign(leases, c, func(string, string) bool { return false }); err != nil {
-		t.Fatal(err)
-	}
-	return confDir, leases, routes
+// source is a Source with boxes at 10.42.0.3 and up.
+type source struct {
+	boxes   []string
+	exposed map[string]Route
 }
+
+func (s *source) Load() (*conf.Config, []conf.Problem, error) {
+	c := &conf.Config{Boxes: map[string]*conf.Box{}}
+	for i, b := range s.boxes {
+		c.Boxes[b] = &conf.Box{Name: b, Address: netip.AddrFrom4([4]byte{10, 42, 0, byte(3 + i)})}
+	}
+	return c, nil, nil
+}
+
+func (s *source) Exposed() (map[string]Route, error) { return s.exposed, nil }
 
 func startTestBroker(t *testing.T, table *Table, dial func(Target) (net.Conn, error)) string {
 	t.Helper()
@@ -91,25 +86,15 @@ func testGrants() map[string][]Grant {
 	return m
 }
 
-// Routes come from the route dir, addresses from the leases, and a route
-// whose box has no file isn't served. Each named port gets its own host,
-// and the bare box host gets nothing.
+// The ports of a box that doesn't exist aren't served. Each named port
+// gets its own host, and the bare box host gets nothing.
 func TestTable(t *testing.T) {
-	confDir, leases, routes := setupTableConf(t, "a", "b")
-	for name, r := range map[string]*Route{
+	src := &source{boxes: []string{"a", "b"}, exposed: map[string]Route{
 		"a":    {Ports: map[string]int{"web": 8080}},
 		"b":    {Ports: map[string]int{"ui": 80, "api": 3000}, Public: map[string]bool{"ui": true}},
 		"gone": {Ports: map[string]int{"web": 80}},
-	} {
-		if err := SaveRoute(routes, name, r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := SaveRoute(routes, "../x", &Route{Ports: map[string]int{"web": 80}}); err == nil {
-		t.Error("saved a route under a path")
-	}
-
-	s := &Table{Conf: confDir, Leases: leases, Routes: routes, Domain: "Boxes.Example.com"}
+	}}
+	s := &Table{Source: src, Domain: "Boxes.Example.com"}
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -128,9 +113,7 @@ func TestTable(t *testing.T) {
 		}
 	}
 
-	if err := SaveRoute(routes, "a", nil); err != nil {
-		t.Fatal(err)
-	}
+	delete(src.exposed, "a")
 	s.Reload()
 	if _, ok := s.Lookup("web.a.boxes.example.com"); ok {
 		t.Error("removed route still served")
@@ -769,13 +752,10 @@ func TestLogin(t *testing.T) {
 }
 
 func TestTableEdgeFilter(t *testing.T) {
-	confDir, leases, routes := setupTableConf(t, "b")
-	if err := SaveRoute(routes, "b", &Route{
+	src := &source{boxes: []string{"b"}, exposed: map[string]Route{"b": {
 		Ports: map[string]int{"localonly": 8080, "both": 8081, "edgeonly": 8082},
 		Edges: map[string][]string{"both": {LocalEdge, RemoteEdge}, "edgeonly": {RemoteEdge}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}}}
 	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -807,11 +787,11 @@ func TestTableEdgeFilter(t *testing.T) {
 		}
 	}
 
-	check("local", &Table{Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Domain: "local.test", Edge: LocalEdge},
+	check("local", &Table{Source: src, Tokens: store, Domain: "local.test", Edge: LocalEdge},
 		[]string{"both.b.local.test", "localonly.b.local.test"}, token.Hash(localTok.Secret))
 
 	edgeTable := &Table{
-		Conf: confDir, Leases: leases, Routes: routes, Tokens: store, Edge: RemoteEdge,
+		Source: src, Tokens: store, Edge: RemoteEdge,
 		HostFunc: func(box, port string) (string, bool) {
 			if box == "b" && port == "both" {
 				return "both.b-abcd.edge.test", true

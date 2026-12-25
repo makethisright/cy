@@ -49,7 +49,6 @@ buildGoModule {
   vendorHash = "sha256-+T8921Y2Lq4+W52GINXNdjJjapYlvKQnN2cqDmDhjFk=";
   subPackages = [
     "cmd/cyac"
-    "cmd/cyac-generator"
     "cmd/cyac-init"
     "cmd/cyac-inject"
     "cmd/cyac-wg"

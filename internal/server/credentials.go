@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 
 	"github.com/makethisright/cy/internal/api"
 	"github.com/makethisright/cy/internal/conf"
@@ -29,10 +28,8 @@ func (s *Server) scopeTenant(tenant, box string) (string, error) {
 		return t, nil
 	case tenant == "":
 		return "", errors.New("name a box, or the tenant for every box")
-	case !conf.HasTenant(s.Conf, tenant):
-		return "", fmt.Errorf("no tenant %q (no %s)", tenant, filepath.Join(s.Conf, tenant))
 	}
-	return tenant, nil
+	return tenant, s.hasTenant(tenant)
 }
 
 // credentialScope is the scope of a credential request (see scopeTenant).
@@ -43,8 +40,8 @@ func (s *Server) credentialScope(tenant, box string) (credential.Scope, error) {
 
 func (s *Server) listCredentials(r *http.Request) (any, error) {
 	tenant := cmp.Or(r.URL.Query().Get("tenant"), conf.DefaultTenant)
-	if !conf.HasTenant(s.Conf, tenant) {
-		return nil, fmt.Errorf("no tenant %q", tenant)
+	if err := s.hasTenant(tenant); err != nil {
+		return nil, err
 	}
 	infos, err := s.Credentials.List(tenant)
 	out := []api.Credential{}

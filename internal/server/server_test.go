@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,32 +22,85 @@ import (
 	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/proxy"
 	"github.com/makethisright/cy/internal/run"
+	"github.com/makethisright/cy/internal/state"
 	"github.com/makethisright/cy/internal/token"
 )
 
+// testServer has the network dev and the boxes a and b. Its systemctl does
+// nothing.
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	confDir := t.TempDir()
-	os.MkdirAll(filepath.Join(confDir, "default"), 0o755)
-	for name, content := range map[string]string{
-		"default/dev.cynetwork": "[Network]\n",
-		"default/a.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
-		"default/b.cybox":       "[Box]\nImage=i\nNetwork=dev\n",
-	} {
-		if err := os.WriteFile(filepath.Join(confDir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	fakeSystemctl(t)
+	dir := t.TempDir()
+	st, err := state.Open(filepath.Join(dir, "state.db"), state.Old{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
+	t.Cleanup(func() { st.Close() })
+	store, err := token.Open(filepath.Join(dir, "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	return &Server{
-		Conf: confDir, Leases: t.TempDir(), Routes: filepath.Join(t.TempDir(), "routes"), Domain: "X.test", Tokens: store,
+	s := &Server{
+		State: st, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cyac: "/bin/cyac", Domain: "X.test", Tokens: store,
 		Credentials: credential.Store{Dir: t.TempDir()},
-		Run:         &run.Runner{State: t.TempDir()}, RoutesChanged: func() error { return nil },
+		Run:         &run.Runner{State: t.TempDir(), Dir: filepath.Join(dir, "run")}, RoutesChanged: func() error { return nil },
 	}
+	add(t, s, conf.KindNetwork, "dev")
+	add(t, s, conf.KindBox, "a", "Image=i", "Network=dev")
+	add(t, s, conf.KindBox, "b", "Image=i", "Network=dev")
+	return s
+}
+
+// systemd is a systemctl that runs nothing but keeps what it was asked.
+type systemd struct {
+	calls  []string
+	active []string // the units is-active finds
+	fail   string   // calls that start with it fail
+}
+
+func fakeSystemctl(t *testing.T) *systemd {
+	f, old := &systemd{}, systemctl
+	systemctl = func(args ...string) error {
+		if args[0] == "is-active" {
+			if slices.ContainsFunc(args, func(a string) bool { return slices.Contains(f.active, a) }) {
+				return nil
+			}
+			return errors.New("inactive")
+		}
+		call := strings.Join(args, " ")
+		f.calls = append(f.calls, call)
+		if f.fail != "" && strings.HasPrefix(call, f.fail) {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	t.Cleanup(func() { systemctl = old })
+	return f
+}
+
+// add saves an object with settings, each <key>=<value>, without applying
+// it.
+func add(t *testing.T, s *Server, kind, name string, settings ...string) {
+	t.Helper()
+	o := conf.Object{Kind: kind, Name: name}
+	for _, st := range settings {
+		k, v, _ := strings.Cut(st, "=")
+		o.Settings = append(o.Settings, conf.Setting{Key: k, Value: v})
+	}
+	if _, err := s.State.Change(s.Run.InUse, func(objs state.Objects) error { return objs.Add(o) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func addAcme(t *testing.T, s *Server) {
+	t.Helper()
+	if err := s.State.AddTenant("acme"); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, conf.KindNetwork, "dev.acme")
+	add(t, s, conf.KindBox, "a.acme", "Image=i", "Network=dev")
 }
 
 func startFakeBox(t *testing.T, rt driver.Runtime) *Server {
@@ -92,9 +147,7 @@ func mustCall(t *testing.T, h http.Handler, method, path string, in, out any) {
 
 func TestListTenant(t *testing.T) {
 	s := testServer(t)
-	os.MkdirAll(filepath.Join(s.Conf, "acme"), 0o755)
-	os.WriteFile(filepath.Join(s.Conf, "acme", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
-	os.WriteFile(filepath.Join(s.Conf, "acme", "a.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
+	addAcme(t, s)
 	for q, want := range map[string][]string{
 		"":                {"a", "a.acme", "b"},
 		"?tenant=acme":    {"a.acme"},
@@ -166,9 +219,7 @@ func TestTokens(t *testing.T) {
 		return ids
 	}
 	all := []int64{port.ID, box.ID, tenant.ID}
-	os.MkdirAll(filepath.Join(s.Conf, "acme"), 0o755)
-	os.WriteFile(filepath.Join(s.Conf, "acme", "dev.cynetwork"), []byte("[Network]\n"), 0o644)
-	os.WriteFile(filepath.Join(s.Conf, "acme", "a.cybox"), []byte("[Box]\nImage=i\nNetwork=dev\n"), 0o644)
+	addAcme(t, s)
 	var other api.Token
 	if call(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: "acme"}, &other) != 200 {
 		t.Fatal("create acme tenant token")
@@ -222,6 +273,15 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+func exposed(t *testing.T, s *Server) map[string]proxy.Route {
+	t.Helper()
+	routes, err := s.State.Exposed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routes
+}
+
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // A stale report doesn't overwrite a newer one, and an error stays until
@@ -257,11 +317,7 @@ func TestExposeMerge(t *testing.T) {
 	}
 	route := func() map[string]proxy.Route {
 		t.Helper()
-		routes, err := proxy.LoadRoutes(s.Routes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return routes
+		return exposed(t, s)
 	}
 
 	expose(true, map[string]int{"service-a": 8080, "service-b": 8081})

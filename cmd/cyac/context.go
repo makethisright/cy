@@ -68,8 +68,9 @@ func checkContext(cmd *cobra.Command) error {
 	return err
 }
 
-// boxName is the full name of the box arg names in the context. An arg
-// that is no box name goes to the daemon as it is, which refuses it.
+// boxName is the full name of the box, network or service that arg is in
+// the context. An arg that is no such name goes to the daemon as it is,
+// which refuses it.
 func boxName(arg string) string {
 	name, tenant, dot := strings.Cut(arg, ".")
 	if !conf.ValidName(name) {
@@ -99,8 +100,8 @@ func shortName(full string) string {
 	return full
 }
 
-// tenants is which tenants' boxes a listing shows: --tenant's, every
-// one's with -A, else the context's, as kubectl -n and -A pick namespaces.
+// tenants is which tenants a listing shows: --tenant, every one with -A,
+// else the context's, as kubectl -n and -A pick namespaces.
 type tenants struct {
 	tenant string
 	all    bool
@@ -108,8 +109,8 @@ type tenants struct {
 }
 
 func (t *tenants) flags(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&t.tenant, "tenant", "", "list this tenant's boxes instead of the context's")
-	cmd.Flags().BoolVarP(&t.all, "all-tenants", "A", false, "list every tenant's boxes")
+	cmd.Flags().StringVar(&t.tenant, "tenant", "", "list this tenant's instead of the context's")
+	cmd.Flags().BoolVarP(&t.all, "all-tenants", "A", false, "list every tenant's")
 	cmd.MarkFlagsMutuallyExclusive("tenant", "all-tenants")
 	cmd.RegisterFlagCompletionFunc("tenant", completeTenant)
 	t.cmd = cmd

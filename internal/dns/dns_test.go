@@ -27,11 +27,15 @@ func loadConf(t *testing.T, files map[string]string) *conf.Config {
 			t.Fatal(err)
 		}
 	}
-	c, probs, err := conf.Load(dir)
-	if err != nil || len(probs) > 0 {
-		t.Fatal(err, probs)
+	_, objs, err := conf.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := lease.Assign(t.TempDir(), c, func(string, string) bool { return false }); err != nil {
+	c, probs := conf.Build(objs)
+	if len(probs) > 0 {
+		t.Fatal(probs)
+	}
+	if err := (lease.Pools{}).Assign(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	return c

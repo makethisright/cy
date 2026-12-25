@@ -2,10 +2,10 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,10 +63,7 @@ func TestExportImport(t *testing.T) {
 	s := testServer(t)
 	s.Run.Dataset = "tank"
 	h := s.Handler()
-	var reloads int
-	old := systemctl
-	systemctl = func(args ...string) error { reloads++; return nil }
-	t.Cleanup(func() { systemctl = old })
+	systemd := fakeSystemctl(t)
 
 	imgPath := writeImageRecord(t, s, "a", box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
 	log := fakeHost(t, imgPath)
@@ -103,12 +100,11 @@ func TestExportImport(t *testing.T) {
 	if data, _, _ := s.Credentials.For("default", "c", "ssh"); string(data) != "secret" {
 		t.Errorf("credential %q", data)
 	}
-	var e struct{ Ports map[string]int }
-	if data, err := os.ReadFile(filepath.Join(s.Routes, "c.json")); err != nil || json.Unmarshal(data, &e) != nil || e.Ports["web"] != 80 {
-		t.Errorf("route %s, %v", data, err)
+	if rt := exposed(t, s)["c"]; rt.Ports["web"] != 80 || !rt.Public["web"] {
+		t.Errorf("exposed %+v", rt)
 	}
-	if reloads != 1 {
-		t.Errorf("%d daemon-reloads", reloads)
+	if !slices.Equal(systemd.calls, []string{"daemon-reload"}) {
+		t.Errorf("systemctl %q", systemd.calls)
 	}
 	calls, _ := os.ReadFile(log)
 	for _, want := range []string{
@@ -149,7 +145,16 @@ func TestExportImport(t *testing.T) {
 			t.Errorf("imported with %q", query)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(s.Conf, "default", "e.cybox")); err == nil {
-		t.Error("a failed import left its file")
+	if _, err := s.box("e"); err == nil {
+		t.Error("a failed import left its box")
+	}
+
+	// The box is saved, so its disks must stay.
+	systemd.fail = "daemon-reload"
+	if code, body := importAs(withCreds, "name=f"); code != 500 || !strings.Contains(body, "saved, but not applied") {
+		t.Errorf("import that wasn't applied: %d %s", code, body)
+	}
+	if _, err := s.box("f"); err != nil || s.Run.Image("f") == nil {
+		t.Errorf("import that wasn't applied: %v", err)
 	}
 }

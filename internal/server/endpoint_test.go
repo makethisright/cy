@@ -101,10 +101,7 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 		t.Errorf("edge token: %+v", edgeTok)
 	}
 
-	routes, err := proxy.LoadRoutes(s.Routes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	routes := exposed(t, s)
 	info := boxInfoForEndpoints("a", s.Domain, s.activeEndpoints(), routes["a"])
 	if info.Ports["web"].Host != "web.a-1234.perimeter.test" || !reflect.DeepEqual(info.Ports["web"].Hosts, []string{"web.a-1234.perimeter.test", "web.a.x.test"}) {
 		t.Errorf("boxInfo web: %+v", info.Ports["web"])
@@ -118,12 +115,12 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	}
 
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=web&edge=perimeter", nil, nil)
-	routes, _ = proxy.LoadRoutes(s.Routes)
+	routes = exposed(t, s)
 	if !routes["a"].OnEdge("web", "local") || routes["a"].OnEdge("web", "perimeter") {
 		t.Errorf("web edges after unexpose --edge perimeter: %+v", routes["a"].Edges)
 	}
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=api&edge=perimeter", nil, nil)
-	routes, _ = proxy.LoadRoutes(s.Routes)
+	routes = exposed(t, s)
 	if _, ok := routes["a"].Ports["api"]; ok {
 		t.Errorf("perimeter-only api still present: %+v", routes["a"])
 	}

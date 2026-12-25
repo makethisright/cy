@@ -63,13 +63,12 @@ func Command(log io.Writer) Exec {
 
 // Runner starts and stops objects.
 type Runner struct {
-	Conf string // conf dir to render from
+	// Load asks the daemon for the objects, with their leases, to start
+	// kind/name. It fails if kind/name can't be used.
+	Load func(ctx context.Context, kind, name string) (*conf.Config, error)
 	Dir  string // where records go
-	DNS  string // where the resolvers' zone files go (see package dns); "" writes none
-	// Leases is where package lease keeps the numbers that pick
-	// networks', services' and boxes' addresses.
-	Leases string
-	Exec   Exec
+	DNS  string // where services' resolv.conf files go (see package dns); "" writes none
+	Exec Exec
 	// Boxes: where run dirs and console logs live, the ZFS dataset their
 	// disks are zvols under (see package box), and what boots them.
 	State   string
@@ -106,29 +105,9 @@ func (r *Runner) Start(ctx context.Context, kind, name string) error {
 }
 
 func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) error {
-	c, probs, err := conf.Load(r.Conf)
+	c, err := r.Load(ctx, kind, name)
 	if err != nil {
 		return err
-	}
-	file := kind // the kind of file that kind comes from
-	if kind == conf.KindNetns || kind == conf.KindAttach {
-		file = conf.KindService
-	}
-	for _, p := range probs {
-		if p.Kind == file && p.Name == name {
-			return p.Err
-		}
-	}
-	// Every start gives new objects their numbers, and frees those of
-	// objects that are gone and no longer running.
-	if err := lease.Assign(r.Leases, c, r.running); err != nil {
-		return err
-	}
-	// Every start brings the resolvers' zones up to date with the conf.
-	if r.DNS != "" {
-		if err := dns.Write(c, r.DNS); err != nil {
-			return err
-		}
 	}
 	switch kind {
 	case conf.KindNetwork:
@@ -159,25 +138,47 @@ func (r *Runner) start(ctx context.Context, kind, name string, sup *supervisor) 
 	default:
 		return fmt.Errorf("unknown kind %q", kind)
 	}
-	return fmt.Errorf("no %s %s in the conf", kind, name)
+	return fmt.Errorf("no %s %s", kind, name)
 }
 
-// running reports whether the owner of a lease still uses it. A tenant's
+// Reload gives the running router of a tenant the routes that the daemon
+// has now. Nothing else can be reloaded.
+func (r *Runner) Reload(ctx context.Context, kind, name string) error {
+	if kind != conf.KindRouter {
+		return fmt.Errorf("%s can't be reloaded", kind)
+	}
+	if !r.Started(kind, name) {
+		return fmt.Errorf("%s %s isn't running", kind, name)
+	}
+	c, err := r.Load(ctx, kind, name)
+	if err != nil {
+		return err
+	}
+	// The new Down removes more than what is there if a step below fails,
+	// which Down steps tolerate.
+	if err := r.record(kind, name, render.Router(c, name).Down); err != nil {
+		return err
+	}
+	return r.steps(render.ReloadRouter(c, name).Up)
+}
+
+// Started reports whether kind/name was started and not stopped since.
+func (r *Runner) Started(kind, name string) bool {
+	return exists(r.path(kind, name))
+}
+
+// InUse reports whether the owner of a lease still uses it. A tenant's
 // router has rules for the addresses of all its networks and services, so
 // those stay in use until it stops.
-func (r *Runner) running(kind, name string) bool {
-	exists := func(kind, name string) bool {
-		_, err := os.Stat(r.path(kind, name))
-		return err == nil
-	}
+func (r *Runner) InUse(kind, name string) bool {
 	switch kind {
 	case conf.KindNetwork:
-		return exists(kind, name) || exists(conf.KindRouter, conf.TenantOf(name))
+		return r.Started(kind, name) || r.Started(conf.KindRouter, conf.TenantOf(name))
 	case conf.KindService, lease.VIP:
 		service, _, _ := strings.Cut(name, "/")
-		return exists(conf.KindNetns, service) || exists(conf.KindRouter, conf.TenantOf(service))
+		return r.Started(conf.KindNetns, service) || r.Started(conf.KindRouter, conf.TenantOf(service))
 	}
-	return exists(kind, name)
+	return r.Started(kind, name)
 }
 
 // up clears an earlier run of kind/name, records p's Down, and runs its Up.
@@ -188,23 +189,36 @@ func (r *Runner) up(kind, name string, p render.Plan) error {
 	if err := r.record(kind, name, p.Down); err != nil {
 		return err
 	}
+	if err := r.steps(p.Up); err != nil {
+		r.Stop(kind, name)
+		return err
+	}
+	return nil
+}
+
+// steps runs steps until one fails (see render.Step for IfExists).
+func (r *Runner) steps(steps []render.Step) error {
 	skip := "" // a rejoin that failed: the rest of its steps stay out too
-	for _, s := range p.Up {
+	for _, s := range steps {
 		if s.IfExists != "" {
 			if s.IfExists == skip {
 				continue
 			}
-			if _, err := os.Stat(s.IfExists); err != nil || r.Exec(s) != nil {
+			if !exists(s.IfExists) || s.Unless != "" && exists(s.Unless) || r.Exec(s) != nil {
 				skip = s.IfExists // whatever no longer fits stays out
 			}
 			continue
 		}
 		if err := r.Exec(s); err != nil {
-			r.Stop(kind, name)
 			return fmt.Errorf("%s: %w", strings.Join(s.Args, " "), err)
 		}
 	}
 	return nil
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // StopUnit is a unit's ExecStop or ExecStopPost: Stop, reported to the
