@@ -9,16 +9,16 @@ A network's routes say which DNS names its boxes reach, and through which servic
 - An agent finds out what its box can reach, and asks for more, with MCP tools.
 - A tenant can have a decision model: a model and a prompt with the tenant's rules.
 - A person approves with one click on a page of the root domain. The page also shows what was approved before, and can revoke it.
-- An approval adds the same `Route=` that `cyac attach` adds. The firewall has no second list of permissions.
+- An approval adds the same `Route=` that `cradle attach` adds. The firewall has no second list of permissions.
 
 Not in v1: requests for a `default` route, for IP addresses or wildcards, for exposed ports or credentials, approvals that expire, routes for a single box, notifications, and approval through a [remote edge](../edge.md).
 
 ## The MCP server
 
-The server runs in `cyac daemon`. The box needs no network for it, so it also works in a network without a `default` route.
+The server runs in `cradle daemon`. The box needs no network for it, so it also works in a network without a `default` route.
 
 ```json
-{"mcpServers": {"cyac": {"command": "/run/cyac/init", "args": ["mcp"]}}}
+{"mcpServers": {"cradle": {"command": "/run/cyac/init", "args": ["mcp"]}}}
 ```
 
 `/run/cyac/init mcp` connects its stdin and stdout to the host on vsock port **53**. Cloud Hypervisor connects this to the Unix socket `v.sock_53` in the box's run directory, where the daemon listens. The daemon knows the box by the socket. The box sends no name and no secret.
@@ -38,7 +38,7 @@ The daemon refuses a request if:
 - the network is sealed, that is, it has no routes at all;
 - a name is not a full DNS name;
 - a name already has a route, to this service or another one;
-- `cyac attach` would refuse the route, for example because the service does not exist;
+- `cradle attach` would refuse the route, for example because the service does not exist;
 - a name is `<service>.cyac.internal`, and the request is for another service;
 - no service is given, and the network doesn't use exactly one exit. For `<service>.cyac.internal`, that service is the default;
 - no service is given, and the network has a `default` route: the name is reachable already;
@@ -50,12 +50,12 @@ A request has up to **20** names, and a reason of up to **1000** characters. A b
 
 A request is `pending`, and then `approved` or `denied`. The first decision is final. A box can ask again.
 
-To approve, the daemon checks that the box is still in the same network, and that none of the names got a route in the meantime. It then changes the network as `cyac attach` does. The route applies to **every box of the network**. The page and the model's input say this.
+To approve, the daemon checks that the box is still in the same network, and that none of the names got a route in the meantime. It then changes the network as `cradle attach` does. The route applies to **every box of the network**. The page and the model's input say this.
 
 ### The decision model
 
 ```sh
-cyac request policy set --model claude-opus-5-5 --prompt-file rules.md
+cradle request policy set --model claude-opus-5-5 --prompt-file rules.md
 ```
 
 The policy belongs to a tenant. Without one, people decide. The daemon sends each new request to the Anthropic Messages API, with:
@@ -71,26 +71,26 @@ A model can be persuaded. A box controls the reason and the names, and a name ca
 
 ### The page
 
-`https://<root domain>/__cyac/requests/<id>` shows a request with **Approve** and **Deny**, and then the access that the tenant's networks have:
+`https://<root domain>/__cradle/requests/<id>` shows a request with **Approve** and **Deny**, and then the access that the tenant's networks have:
 
 - approved requests, with who approved them and when, and **Revoke**. Those for a name in the request come first;
-- routes that were set with `cyac attach`, without **Revoke**.
+- routes that were set with `cradle attach`, without **Revoke**.
 
-`/__cyac/requests` shows the same for all pending requests.
+`/__cradle/requests` shows the same for all pending requests.
 
-Approving needs an approver token, which `cyac token create --approve` makes for a tenant. It opens no hosts. The tokens that open hosts don't approve: they are shared to let someone use a box, and may be stored in one.
+Approving needs an approver token, which `cradle token create --approve` makes for a tenant. It opens no hosts. The tokens that open hosts don't approve: they are shared to let someone use a box, and may be stored in one.
 
 - The proxy sends the approver tokens in the browser's cookie to the daemon with each request, and the daemon checks them. The proxy can't decide anything on its own.
 - A GET changes nothing. A POST must come from a page of the root domain itself (`Sec-Fetch-Site: same-origin`, or `Origin`). A box's page is on another origin.
 - Only the local proxy has the page. The edge broker refuses these operations.
 
-`cyac request ls`, `approve` and `deny` do the same from the host.
+`cradle request ls`, `approve` and `deny` do the same from the host.
 
 ### Revoking
 
-Revoking removes the route, as `cyac detach` does. Open connections stay open.
+Revoking removes the route, as `cradle detach` does. Open connections stay open.
 
-The daemon forgets an approval when its route is gone, also after `cyac detach`. A route that is attached again by hand is then not shown as approved.
+The daemon forgets an approval when its route is gone, also after `cradle detach`. A route that is attached again by hand is then not shown as approved.
 
 ## State
 

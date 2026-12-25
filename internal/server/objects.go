@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/units"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 func (s *Server) listTenants(*http.Request) (any, error) { return s.State.Tenants() }
@@ -301,7 +301,7 @@ func (s *Server) detach(r *http.Request) (any, error) {
 	})
 }
 
-// unitConfig answers `cyac run`, which starts unit kind/name, with every
+// unitConfig answers `cradle run`, which starts unit kind/name, with every
 // object that can be used, or with why this one can't.
 func (s *Server) unitConfig(r *http.Request) (any, error) {
 	kind, name := r.PathValue("kind"), r.PathValue("name")

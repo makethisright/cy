@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // A supervisor reports its last state, answers on its socket while it
@@ -36,7 +36,7 @@ func TestSupervisor(t *testing.T) {
 	if err := r.Supervised(func(kind, name string, st api.State) { asked[kind+"/"+name] = st }); err != nil {
 		t.Fatal(err)
 	}
-	if st := asked["cybox/a"]; st.Phase != api.Running || st.Op != "" || st.Since.IsZero() {
+	if st := asked["box/a"]; st.Phase != api.Running || st.Op != "" || st.Since.IsZero() {
 		t.Errorf("asked: %+v", asked)
 	}
 

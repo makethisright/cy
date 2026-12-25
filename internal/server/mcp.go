@@ -13,9 +13,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/time/rate"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // What a box can use of the daemon through its MCP server. A box is
@@ -174,7 +174,7 @@ func toResult(r api.Request) requestResult {
 
 // mcpServer is the MCP server of box.
 func (s *Server) mcpServer(box string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "cyac", Version: "1"}, &mcp.ServerOptions{Instructions: mcpInstructions})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "cradle", Version: "1"}, &mcp.ServerOptions{Instructions: mcpInstructions})
 	calls := make(chan struct{}, mcpCalls)
 
 	addTool(srv, calls, &mcp.Tool{

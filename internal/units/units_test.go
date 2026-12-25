@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/conf/conftest"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/units.golden")
@@ -17,16 +18,13 @@ var update = flag.Bool("update", false, "rewrite testdata/units.golden")
 // TestGenerate renders testdata/conf and compares every file and symlink
 // with testdata/units.golden, which is meant to be read in review.
 func TestGenerate(t *testing.T) {
-	_, objs, err := conf.ReadDir("testdata/conf")
-	if err != nil {
-		t.Fatal(err)
-	}
+	objs := conftest.Objects(t, "testdata/conf")
 	c, probs := conf.Build(objs)
-	o := Generate(c, probs, "/bin/cyac")
+	o := Generate(c, probs, "/bin/cradle")
 	for _, names := range []map[string]string{o.Files, o.Symlinks} {
 		for name := range names {
 			if !ours.MatchString(name) {
-				t.Errorf("%s isn't recognized as cyac's", name)
+				t.Errorf("%s isn't recognized as cradle's", name)
 			}
 		}
 	}
@@ -57,7 +55,7 @@ func TestGenerate(t *testing.T) {
 // software's units alone.
 func TestSync(t *testing.T) {
 	dir := t.TempDir()
-	others := []string{"cyac.service", "cyedge-home.service", "vpn.service", "web.service.d/override.conf"}
+	others := []string{"cradle.service", "cradle-edge-home.service", "vpn.service", "web.service.d/override.conf"}
 	for _, name := range others {
 		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
@@ -75,21 +73,21 @@ func TestSync(t *testing.T) {
 	}
 	o := Output{
 		Files: map[string]string{
-			"cyac.target": "x", "cybox@a.service": "y", "cyns@vpn.service": "z",
-			"vpn.service.d/50-cyac.conf": "z", "web.service.d/50-cyac.conf": "z",
+			"cradle.target": "x", "cradle-box@a.service": "y", "cradle-netns@vpn.service": "z",
+			"vpn.service.d/50-cradle.conf": "z", "web.service.d/50-cradle.conf": "z",
 		},
-		Symlinks: map[string]string{"cyac.target.wants/cybox@a.service": "../cybox@a.service"},
+		Symlinks: map[string]string{"cradle.target.wants/cradle-box@a.service": "../cradle-box@a.service"},
 	}
 	sync(o, nil, true)
 	sync(o, nil, false)
-	if got, err := os.ReadFile(filepath.Join(dir, "cyac.target.wants", "cybox@a.service")); err != nil || string(got) != "y" {
+	if got, err := os.ReadFile(filepath.Join(dir, "cradle.target.wants", "cradle-box@a.service")); err != nil || string(got) != "y" {
 		t.Errorf("symlink resolves to %q, %v", got, err)
 	}
 
-	o = Output{Files: map[string]string{"cyac.target": "x", "cybox@a.service": "new"}}
-	sync(o, []string{"cyns@vpn.service", "vpn.service", "web.service"}, true)
-	if got, _ := os.ReadFile(filepath.Join(dir, "cybox@a.service")); string(got) != "new" {
-		t.Errorf("cybox@a.service contains %q", got)
+	o = Output{Files: map[string]string{"cradle.target": "x", "cradle-box@a.service": "new"}}
+	sync(o, []string{"cradle-netns@vpn.service", "vpn.service", "web.service"}, true)
+	if got, _ := os.ReadFile(filepath.Join(dir, "cradle-box@a.service")); string(got) != "new" {
+		t.Errorf("cradle-box@a.service contains %q", got)
 	}
 	var left []string
 	filepath.WalkDir(dir, func(path string, _ os.DirEntry, err error) error {
@@ -98,7 +96,7 @@ func TestSync(t *testing.T) {
 		}
 		return err
 	})
-	want := append(others, "cyac.target", "cybox@a.service", "web.service.d")
+	want := append(others, "cradle.target", "cradle-box@a.service", "web.service.d")
 	slices.Sort(want)
 	slices.Sort(left)
 	if !slices.Equal(left, want) {

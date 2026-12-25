@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 const requestsSchema = `

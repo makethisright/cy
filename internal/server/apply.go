@@ -11,16 +11,16 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/dns"
-	"github.com/makethisright/cy/internal/render"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/units"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/render"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 // Sync writes the units and the resolvers' zones for the saved objects. The
-// first time after a boot, it also starts cyac.target. The API must be
+// first time after a boot, it also starts cradle.target. The API must be
 // served before: units ask it what to start.
 func (s *Server) Sync() error {
 	s.changeMu.Lock()
@@ -47,12 +47,9 @@ func (s *Server) Sync() error {
 	if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// It is active if an older cyac, without a daemon that starts it, ran.
-	if systemctl("is-active", "--quiet", units.Target) != nil {
-		// The units wait for cyac.service, which is still starting.
-		if err := systemctl("start", "--no-block", units.Target); err != nil {
-			return err
-		}
+	// The units wait for cradle.service, which is still starting.
+	if err := systemctl("start", "--no-block", units.Target); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(s.Run.Dir, 0o700); err != nil {
 		return err
@@ -63,7 +60,7 @@ func (s *Server) Sync() error {
 // writeUnits makes the units on the host those for c and probs, and stops
 // the ones that are gone.
 func (s *Server) writeUnits(c *conf.Config, probs []conf.Problem) error {
-	out := units.Generate(c, probs, s.Cyac)
+	out := units.Generate(c, probs, s.Cradle)
 	stale, err := out.Stale(s.Units)
 	if err != nil {
 		return err

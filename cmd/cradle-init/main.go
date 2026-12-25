@@ -1,6 +1,6 @@
-// Command cyac-init is the /init of a box's initramfs. It mounts the
+// Command cradle-init is the /init of a box's initramfs. It mounts the
 // box's disk, writes its resolv.conf and networkd config, switches root to
-// it, and starts the exec agent ("cyac-init agent", see agent.go). Then it
+// it, and starts the exec agent ("cradle-init agent", see agent.go). Then it
 // runs the box's init, its command, or nothing (see agent.Config.Mode).
 //
 // It must be a static binary: it runs before, and beside, any image.
@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cradle/internal/agent"
 )
 
 const (
@@ -60,7 +60,7 @@ func main() {
 }
 
 // switchRoot mounts the box's disk at /newroot, mounts its volumes, sets up its API
-// filesystems and /run/cyac, and makes it the root.
+// filesystems and /run/cradle, and makes it the root.
 func switchRoot() (agent.Config, error) {
 	var cfg agent.Config
 	if err := syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, ""); err != nil {
@@ -69,7 +69,7 @@ func switchRoot() (agent.Config, error) {
 	if err := syscall.Mount("/dev/vda", "/newroot", "ext4", 0, ""); err != nil {
 		return cfg, fmt.Errorf("mount /dev/vda: %w", err)
 	}
-	data, err := os.ReadFile("/cyac.json")
+	data, err := os.ReadFile("/cradle.json")
 	if err != nil {
 		return cfg, err
 	}
@@ -152,7 +152,7 @@ func mountVolumes(paths []string) error {
 var agentPid int
 
 func startAgent() error {
-	p, err := os.StartProcess(self, []string{"cyac-init", "agent"}, &os.ProcAttr{
+	p, err := os.StartProcess(self, []string{"cradle-init", "agent"}, &os.ProcAttr{
 		Dir: "/", Env: []string{defaultEnv}, Files: []*os.File{nil, os.Stdout, os.Stderr},
 	})
 	if err == nil {
@@ -346,7 +346,7 @@ func atoi(s string) uint32 { n, _ := strconv.ParseUint(s, 10, 32); return uint32
 // powerOff ends the box: it stops everything, syncs, and powers off,
 // which ends the VMM.
 func powerOff(reason string) {
-	fmt.Fprintf(os.Stderr, "cyac-init: powering off: %s\n", reason)
+	fmt.Fprintf(os.Stderr, "cradle-init: powering off: %s\n", reason)
 	syscall.Kill(-1, syscall.SIGTERM)
 	time.Sleep(2 * time.Second)
 	syscall.Kill(-1, syscall.SIGKILL)
@@ -357,7 +357,7 @@ func powerOff(reason string) {
 }
 
 func logf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "cyac-init: "+format+"\n", args...)
+	fmt.Fprintf(os.Stderr, "cradle-init: "+format+"\n", args...)
 }
 
 func fatal(err error) {

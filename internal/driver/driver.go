@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
 )
 
 // Machine is everything a driver needs to know about one box.

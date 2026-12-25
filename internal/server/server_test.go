@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/credential"
-	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/run"
-	"github.com/makethisright/cy/internal/state"
-	"github.com/makethisright/cy/internal/token"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/state"
+	"github.com/makethisright/cradle/internal/token"
 )
 
 // testServer has the network dev and the boxes a and b. Its systemctl does
@@ -32,7 +32,7 @@ func testServer(t *testing.T) *Server {
 	t.Helper()
 	fakeSystemctl(t)
 	dir := t.TempDir()
-	st, err := state.Open(filepath.Join(dir, "state.db"), state.Old{})
+	st, err := state.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func testServer(t *testing.T) *Server {
 	}
 	t.Cleanup(func() { store.Close() })
 	s := &Server{
-		State: st, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cyac: "/bin/cyac", Domain: "X.test", Tokens: store,
+		State: st, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cradle: "/bin/cradle", Domain: "X.test", Tokens: store,
 		Credentials: credential.Store{Dir: t.TempDir()},
 		Run:         &run.Runner{State: t.TempDir(), Dir: filepath.Join(dir, "run")}, RoutesChanged: func() error { return nil },
 	}
@@ -186,11 +186,11 @@ func TestTokens(t *testing.T) {
 		call(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: "default"}, &tenant) != 200 {
 		t.Fatal("create")
 	}
-	if port.Secret == "" || port.Login != "https://x.test/__cyac/login?to=web.a.x.test&token="+port.Secret ||
+	if port.Secret == "" || port.Login != "https://x.test/__cradle/login?to=web.a.x.test&token="+port.Secret ||
 		!slices.Equal(port.Hosts, []string{"https://web.a.x.test"}) || !port.Expires.Equal(in.Truncate(time.Second)) {
 		t.Errorf("port token %+v", port)
 	}
-	if box.Login != "https://x.test/__cyac/login?token="+box.Secret || !slices.Equal(box.Hosts, []string{"https://api.a.x.test", "https://web.a.x.test"}) || box.Note != "phone" {
+	if box.Login != "https://x.test/__cradle/login?token="+box.Secret || !slices.Equal(box.Hosts, []string{"https://api.a.x.test", "https://web.a.x.test"}) || box.Note != "phone" {
 		t.Errorf("box token %+v", box)
 	}
 	if tenant.Tenant != conf.DefaultTenant || len(tenant.Hosts) != 3 {
@@ -288,19 +288,19 @@ func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 // the next start.
 func TestSetState(t *testing.T) {
 	s := &Server{Run: &run.Runner{State: t.TempDir()}}
-	if st := s.state("cybox", "a"); st.Phase != api.Stopped {
+	if st := s.state("box", "a"); st.Phase != api.Stopped {
 		t.Errorf("unreported: %+v", st)
 	}
-	report := func(st api.State) { s.setState("cybox", "a", st, true) }
+	report := func(st api.State) { s.setState("box", "a", st, true) }
 	report(api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "boom"})
-	s.Recovered("cybox", "a", api.State{Phase: api.Running})
+	s.Recovered("box", "a", api.State{Phase: api.Running})
 	report(api.State{Phase: api.Stopped})
-	if st := s.state("cybox", "a"); st.Phase != api.Stopped || st.Error != "boom" {
+	if st := s.state("box", "a"); st.Phase != api.Stopped || st.Error != "boom" {
 		t.Errorf("after stop: %+v", st)
 	}
 	// Starting was skipped: the next start's first report is Running.
 	report(api.State{Phase: api.Running})
-	if st := s.state("cybox", "a"); st.Error != "" {
+	if st := s.state("box", "a"); st.Error != "" {
 		t.Errorf("error outlived a start: %+v", st)
 	}
 }

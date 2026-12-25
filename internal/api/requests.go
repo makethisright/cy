@@ -35,7 +35,7 @@ type Access struct {
 	Service string `json:"service"`
 	Name    string `json:"name"`
 	// The request it comes from: which box asked, and who approved it when.
-	// Empty if it was set with `cyac attach`.
+	// Empty if it was set with `cradle attach`.
 	Box      string    `json:"box,omitempty"`
 	By       string    `json:"by,omitempty"`
 	Approved time.Time `json:"approved,omitzero"`

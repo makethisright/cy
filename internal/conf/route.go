@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Domain is the DNS zone for names that only exist inside cyac.
+// Domain is the DNS zone for names that only exist inside cradle.
 const Domain = "cyac.internal"
 
 // DirectService is the exit through the host that every tenant has,

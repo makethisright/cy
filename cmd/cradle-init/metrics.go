@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
 )
 
 // measure reads the load and memory from the procfs at proc, and how

@@ -16,15 +16,15 @@ Not in v1: detecting suspicious patterns, alerts, reading TLS handshakes, a comm
 
 | Kind | Key | Meaning |
 | :--- | :--- | :--- |
-| `cynetwork` | `Egress=audit\|enforce` | What happens to connections to addresses that were not looked up. `audit` (default) records and allows them. `enforce` records and drops them. |
+| `network` | `Egress=audit\|enforce` | What happens to connections to addresses that were not looked up. `audit` (default) records and allows them. `enforce` records and drops them. |
 
-`cyac` must reject `Egress=` on a network without routes. A change applies to a box when it starts again.
+`cradle` must reject `Egress=` on a network without routes. A change applies to a box when it starts again.
 
 On a network without a `default` route, the router drops these connections in both modes. The records show the attempts.
 
 ## Rules at the box's port
 
-Each box on a network with routes has two sets in its nftables table on the host (`table bridge cyb-<box>`):
+Each box on a network with routes has two sets in its nftables table on the host (`table bridge cradle-box-<box>`):
 
 | Set | Contains | Entries expire | Size |
 | :--- | :--- | :--- | :--- |
@@ -55,13 +55,13 @@ The helper writes the addresses for every answer, also if they are already in th
 
 ## The helper
 
-`cyegress@<tenant>` runs on the host's network with `CAP_NET_ADMIN`, because the sets are on the host. It has no other privileges. Like `cymap@`, it listens on a socket that only root can open, and systemd passes the connection to `cydns@`.
+`cradle-egress@<tenant>` runs on the host's network with `CAP_NET_ADMIN`, because the sets are on the host. It has no other privileges. Like `cradle-map@`, it listens on a socket that only root can open, and systemd passes the connection to `cradle-dns@`.
 
 It finds the box by its address in the tenant's zone file, which root writes. The resolver can't name a table, another tenant's box, or an address that is not public.
 
 ## Records
 
-Records are lines of JSON in `/var/log/cyac-egress/<tenant>/<box>.jsonl`. Only root can read them.
+Records are lines of JSON in `/var/log/cradle-egress/<tenant>/<box>.jsonl`. Only root can read them.
 
 ```json
 {"time":"2026-12-24T10:00:00Z","name":"github.com.","type":"A","addresses":["140.82.121.4"]}

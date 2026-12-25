@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 const file = "[Interface]\nPrivateKey = K\nAddress = 10.64.0.2/32\nMTU = 1380\n"

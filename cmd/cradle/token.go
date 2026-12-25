@@ -11,13 +11,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/api"
 )
 
 // defaultExpiry is how long a new token works unless --expires says.
 const defaultExpiry = "90d"
 
-// tokenCmd is `cyac token`.
+// tokenCmd is `cradle token`.
 func tokenCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "token",

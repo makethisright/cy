@@ -12,20 +12,20 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/api"
 )
 
-// requestCmd is `cyac request`.
+// requestCmd is `cradle request`.
 func requestCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "request",
 		GroupID: "access",
 		Short:   "Decide on the access that boxes request",
 		Long: `Decides on the DNS names that boxes request for their networks. Approving
-adds the routes as cyac attach does, for every box of the network.
+adds the routes as cradle attach does, for every box of the network.
 
 People can also approve in a browser, with a token from
-cyac token create --approve.`,
+cradle token create --approve.`,
 	}
 	cmd.AddCommand(requestLsCmd(),
 		decideCmd("approve", "Give a network the names that one of its boxes requested"),
@@ -141,7 +141,7 @@ person. Without one, people decide.`,
 	set := &cobra.Command{
 		Use:   "set --model <model> (--prompt <rules> | --prompt-file <file>)",
 		Short: "Let a model decide by the rules in a prompt",
-		Example: `  cyac request policy set --model claude-opus-5-5 \
+		Example: `  cradle request policy set --model claude-opus-5-5 \
     --prompt "Approve package registries and their CDNs. Deny file sharing."`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {

@@ -26,7 +26,7 @@ func TestHandler(t *testing.T) {
 
 	req, _ := http.NewRequest("POST", proxy.URL+"/chat/completions?x=1", nil)
 	req.Header.Set("Authorization", "Bearer from-the-box")
-	req.Header.Set("X-Forwarded-For", "10.42.0.10")
+	req.Header.Set("X-Forwarded-For", "10.44.0.10")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

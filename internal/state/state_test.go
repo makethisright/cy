@@ -1,6 +1,7 @@
 package state
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,134 +9,81 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func none(string, string) bool { return false }
 
-func writeFiles(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for name, content := range files {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+var objs = []conf.Object{
+	{Kind: conf.KindNetwork, Name: "dev", Settings: []conf.Setting{{Key: "Route", Value: "default service:direct"}}},
+	{Kind: conf.KindBox, Name: "web", Settings: []conf.Setting{
+		{Key: "Image", Value: "i"}, {Key: "Env", Value: "A=1"}, {Key: "Env", Value: "B=2"}, {Key: "Network", Value: "dev"},
+	}},
+	{Kind: conf.KindBox, Name: "bad", Settings: []conf.Setting{{Key: "Network", Value: "gone"}}},
+	{Kind: conf.KindNetwork, Name: "dev.acme"},
 }
 
-// open imports files from a directory with conf, leases and routes in it.
-func open(t *testing.T, files map[string]string) *Store {
+// open makes a database with the tenant acme and objs in it, also the ones
+// that can't be used, which Change would refuse.
+func open(t *testing.T, objs []conf.Object) *Store {
 	t.Helper()
-	dir := t.TempDir()
-	writeFiles(t, dir, files)
-	s, err := Open(filepath.Join(dir, "state.db"), oldIn(dir))
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	if err := s.tx(func(tx *sql.Tx) error {
+		if err := addTenant(tx, "acme"); err != nil {
+			return err
+		}
+		for _, o := range objs {
+			if err := saveObject(tx, o); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Assign(none); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
-func oldIn(dir string) Old {
-	return Old{Conf: filepath.Join(dir, "conf"), Leases: filepath.Join(dir, "leases"), Routes: filepath.Join(dir, "routes")}
-}
-
-var files = map[string]string{
-	"conf/default/dev.cynetwork": "[Network]\nRoute=default service:direct\n",
-	"conf/default/web.cybox":     "[Box]\n# a comment\nImage=i\nEnv=A=1\nEnv=B=2\nNetwork=dev\n",
-	"conf/default/bad.cybox":     "[Box]\nNetwork=gone\n",
-	"conf/acme/dev.cynetwork":    "[Network]\n",
-	"conf/empty/README":          "a tenant without objects",
-	"leases/network/4":           "cynetwork/dev",
-	"leases/on-dev/9":            "cybox/web",
-	"leases/on-dev/3":            "",
-	"routes/web.json":            `{"ports":{"api":3000,"ui":80},"public_ports":{"ui":true},"edges":{"api":["edge","local"]}}`,
-}
-
-// The import keeps every address and exposed port, also of objects that
-// can't be used, and happens once.
-func TestImport(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, files)
-	path := filepath.Join(dir, "state.db")
-	s, err := Open(path, oldIn(dir))
+func TestReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("database: %v, %v", fi.Mode(), err)
 	}
+	if err := s.AddTenant("lab"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(dir, "conf")); err != nil {
+	if s, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
-	if s, err = Open(path, oldIn(dir)); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	c, probs, err := s.Assign(none)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(probs) != 1 || probs[0].Name != "bad" {
-		t.Errorf("problems %v", probs)
-	}
-	if got := c.Boxes["web"].Address.String(); got != "10.42.4.9" {
-		t.Errorf("web is at %s", got)
-	}
-	if got := c.Networks["dev.acme"].Index; got != 0 {
-		t.Errorf("dev.acme has index %d", got)
-	}
-	if got, err := s.Tenants(); err != nil || !slices.Equal(got, []string{"acme", "default", "empty"}) {
+	if got, err := s.Tenants(); err != nil || !slices.Equal(got, []string{"default", "lab"}) {
 		t.Errorf("tenants %v, %v", got, err)
 	}
-	want := map[string]proxy.Route{"web": {
-		Ports:  map[string]int{"api": 3000, "ui": 80},
-		Public: map[string]bool{"ui": true},
-		Edges:  map[string][]string{"api": {"edge", "local"}},
-	}}
-	if got, err := s.Exposed(); err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("exposed %v, %v; want %v", got, err, want)
+	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// A file that can't be read fails the import, and the next start tries
-// again.
-func TestImportFails(t *testing.T) {
-	for _, bad := range []map[string]string{
-		{"conf/default/direct.cyservice": "Uplink=eth0\n"},
-		{"conf/default/out.cygateway": "[Gateway]\nKind=direct\n"},
-		{"leases/network/1": "cynetwork/dev", "leases/network/2": "cynetwork/dev"},
-		{"routes/web.json": "{"},
-		{"routes/we b.json": "{}"},
-	} {
-		dir := t.TempDir()
-		writeFiles(t, dir, bad)
-		path := filepath.Join(dir, "state.db")
-		if _, err := Open(path, oldIn(dir)); err == nil {
-			t.Errorf("%v: imported", bad)
-		}
-		s, err := Open(path, Old{})
-		if err != nil {
-			t.Errorf("%v: next start: %v", bad, err)
-			continue
-		}
-		if objs, _ := s.Objects(); len(objs) != 0 {
-			t.Errorf("%v: kept %v", bad, objs)
-		}
-		s.Close()
+	s.Close()
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "newer cradle") {
+		t.Errorf("opened a newer version: %v", err)
 	}
 }
 
 func TestChange(t *testing.T) {
-	s := open(t, files)
+	s := open(t, objs)
 	add := func(kind, name string, settings ...conf.Setting) func(Objects) error {
 		return func(objs Objects) error { return objs.Add(conf.Object{Kind: kind, Name: name, Settings: settings}) }
 	}
@@ -145,7 +93,7 @@ func TestChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.Before.Boxes["new"] != nil || ch.After.Boxes["new"].Address.String() != "10.42.4.4" {
+	if ch.Before.Boxes["new"] != nil || ch.After.Boxes["new"].Address.String() != "10.44.0.4" {
 		t.Errorf("new box: %+v", ch.After.Boxes["new"])
 	}
 	before, _ := s.Objects()
@@ -156,7 +104,7 @@ func TestChange(t *testing.T) {
 		"exists":     {add(conf.KindBox, "web", dev), "box web already exists"},
 		"no tenant":  {add(conf.KindNetwork, "dev.nope"), `no tenant "nope"`},
 		"invalid":    {add(conf.KindBox, "x"), "box x: needs Network="},
-		"unknown":    {add("cyrouter", "x"), "unknown kind"},
+		"unknown":    {add("router", "x"), "unknown kind"},
 		"bad name":   {add(conf.KindBox, "../x", dev), "invalid name"},
 		"no object":  {func(objs Objects) error { return objs.Remove(conf.KindBox, "nope") }, "no box nope"},
 		"dependency": {func(objs Objects) error { return objs.Remove(conf.KindNetwork, "dev") }, "this would break box new: network dev: not usable"},
@@ -184,7 +132,7 @@ func TestChange(t *testing.T) {
 	}
 	owns := func() bool {
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM leases WHERE owner = 'cybox/web'`).Scan(&n); err != nil {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM leases WHERE owner = 'box/web'`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n > 0
@@ -198,7 +146,7 @@ func TestChange(t *testing.T) {
 }
 
 func TestTenants(t *testing.T) {
-	s := open(t, files)
+	s := open(t, objs)
 	if err := s.AddTenant("lab"); err != nil {
 		t.Fatal(err)
 	}

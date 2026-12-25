@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 // fakeRuntime records the machine it started; the workload exits at once.
@@ -63,7 +63,7 @@ func workloadRunner(t *testing.T, files map[string]string) (*Runner, *fake, *fak
 	t.Helper()
 	r, f := runner(t, files)
 	vm := &fakeRuntime{}
-	r.State, r.Dataset, r.Runtime = t.TempDir(), "tank/cyac", vm
+	r.State, r.Dataset, r.Runtime = t.TempDir(), "tank/cradle", vm
 	return r, f, vm
 }
 
@@ -71,13 +71,13 @@ const sealed = "[Network]\n"
 
 func TestBox(t *testing.T) {
 	r, f, vm := workloadRunner(t, map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox":       "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\nNetwork=lab\n",
+		"lab.network": sealed,
+		"a.box":       "[Box]\nImage=img\nExec=/bin/app --x\nEnv=B=2\nMemory=2G\nNetwork=lab\n",
 	})
 	zfs := fakeZFS(t, true)
 	seeded(t, r.State, "a", `{"init":["/sbin/init"],"env":["A=1"],"run_as":"app","cwd":"/srv"}`)
 
-	if err := r.Start(context.Background(), "cybox", "a"); err != nil {
+	if err := r.Start(context.Background(), "box", "a"); err != nil {
 		t.Fatal(err)
 	}
 	m := vm.started
@@ -87,7 +87,7 @@ func TestBox(t *testing.T) {
 	if m.Init.MachineID != testMachineID {
 		t.Errorf("machine ID %q, want the one kept next to the disk", m.Init.MachineID)
 	}
-	if m.Tap != "cyb0-3" || m.MAC != "02:c7:ac:00:00:03" {
+	if m.Tap != "crb0-3" || m.MAC != "02:c7:ac:00:00:03" {
 		t.Errorf("tap %s, mac %s", m.Tap, m.MAC)
 	}
 	if m.Addr.Gateway.IsValid() || m.Init.DNS != "" {
@@ -101,17 +101,17 @@ func TestBox(t *testing.T) {
 		t.Errorf("cpus %d, mem %d", m.CPUs, m.MemMiB)
 	}
 	// The 1 GiB zvol grows to the default 50 GiB DiskSize.
-	if m.Disk != "/dev/zvol/tank/cyac/boxes/a/root" {
+	if m.Disk != "/dev/zvol/tank/cradle/boxes/a/root" {
 		t.Errorf("disk %s", m.Disk)
 	}
-	if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize=53687091200 tank/cyac/boxes/a/root\n") {
+	if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize=53687091200 tank/cradle/boxes/a/root\n") {
 		t.Errorf("zvol not grown: %s", calls)
 	}
-	if f.ran[0] != "ip tuntap add dev cyb0-3 mode tap" {
+	if f.ran[0] != "ip tuntap add dev crb0-3 mode tap" {
 		t.Errorf("plan ran %q", f.ran)
 	}
 
-	if err := r.Stop("cybox", "a"); err != nil {
+	if err := r.Stop("box", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(m.RunDir); !os.IsNotExist(err) {
@@ -128,8 +128,8 @@ func TestBoxDataSize(t *testing.T) {
 		{"DiskSize=20G\nDataSize=30G\n", "32212254720"},
 	} {
 		r, _, _ := workloadRunner(t, map[string]string{
-			"lab.cynetwork": sealed,
-			"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
+			"lab.network": sealed,
+			"a.box":       "[Box]\nImage=img\nNetwork=lab\n" + tc.keys,
 		})
 		zfs := fakeZFS(t, true)
 		// The ext4 already fills the zvol, so only the zvol grows.
@@ -138,10 +138,10 @@ func TestBoxDataSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		seeded(t, r.State, "a", `{"name":"a","init":["/sbin/init"],"kept_volumes":["/home"]}`)
-		if err := r.Start(context.Background(), "cybox", "a"); err != nil {
+		if err := r.Start(context.Background(), "box", "a"); err != nil {
 			t.Fatal(err)
 		}
-		if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize="+tc.want+" tank/cyac/boxes/a/data\n") {
+		if calls, _ := os.ReadFile(zfs); !strings.Contains(string(calls), "set volsize="+tc.want+" tank/cradle/boxes/a/data\n") {
 			t.Errorf("%q: data disk not grown to %s: %s", tc.keys, tc.want, calls)
 		}
 	}
@@ -151,16 +151,16 @@ func TestBoxDataSize(t *testing.T) {
 // without one.
 func TestBoxNoImage(t *testing.T) {
 	r, _, _ := workloadRunner(t, map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox":       "[Box]\nNetwork=lab\n",
+		"lab.network": sealed,
+		"a.box":       "[Box]\nNetwork=lab\n",
 	})
 	fakeZFS(t, false)
-	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "Image=") {
+	if err := r.Start(context.Background(), "box", "a"); err == nil || !strings.Contains(err.Error(), "Image=") {
 		t.Fatalf("got %v, want a missing Image= error", err)
 	}
 	seeded(t, r.State, "a", `{"init":["/sbin/init"]}`)
 	fakeZFS(t, true)
-	if err := r.Start(context.Background(), "cybox", "a"); err != nil {
+	if err := r.Start(context.Background(), "box", "a"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -169,11 +169,11 @@ func TestBoxNoImage(t *testing.T) {
 // never destroyed and reseeded.
 func TestBoxKeepsUnknownDisk(t *testing.T) {
 	r, _, _ := workloadRunner(t, map[string]string{
-		"lab.cynetwork": sealed,
-		"a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
+		"lab.network": sealed,
+		"a.box":       "[Box]\nImage=img\nNetwork=lab\n",
 	})
 	zfs := fakeZFS(t, true)
-	if err := r.Start(context.Background(), "cybox", "a"); err == nil || !strings.Contains(err.Error(), "exists but") {
+	if err := r.Start(context.Background(), "box", "a"); err == nil || !strings.Contains(err.Error(), "exists but") {
 		t.Fatalf("got %v, want a refusal", err)
 	}
 	if calls, _ := os.ReadFile(zfs); strings.Contains(string(calls), "destroy") || strings.Contains(string(calls), "create") {
@@ -227,7 +227,7 @@ func TestReseedWhy(t *testing.T) {
 			t.Errorf("%s: got %q, %q, %v, want reseed %v, pinned %q", tc.name, why, pinned, err, tc.reseed, wantPin)
 		}
 	}
-	// cyac reseed --force overrides keep, even for the same image.
+	// cradle reseed --force overrides keep, even for the same image.
 	if err := os.WriteFile(reseedPath(st, "a"), []byte("force"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -236,8 +236,8 @@ func TestReseedWhy(t *testing.T) {
 	}
 }
 
-// Versions that ran boxes in containers mounted their disks in the run
-// dir. A box that runs during the upgrade must not lose its files.
+// Cleaning up a run dir never deletes a directory in it: that could be a
+// disk that someone mounted there.
 func TestCleanupKeepsMountedDisk(t *testing.T) {
 	dir := t.TempDir()
 	r := &Runner{Dir: dir, State: dir}

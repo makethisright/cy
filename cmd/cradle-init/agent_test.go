@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cradle/internal/agent"
 )
 
 // startTestAgent runs the guest agent HTTP server behind a unix socket

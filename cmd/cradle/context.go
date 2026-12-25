@@ -10,21 +10,21 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // The context is the tenant the CLI works in when a box name has none:
-// $CYAC_TENANT, else the one `cyac context <tenant>` saved, else default.
+// $CRADLE_TENANT, else the one `cradle context <tenant>` saved, else default.
 // In it, a bare name is <name>.<context>; <name>.<tenant> is that
 // tenant's, and <name>.default the default tenant's <name>.
 
-// contextFile is where `cyac context <tenant>` saves the tenant.
+// contextFile is where `cradle context <tenant>` saves the tenant.
 func contextFile() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "cyac", "tenant"), nil
+	return filepath.Join(dir, "cradle", "tenant"), nil
 }
 
 // currentTenant is the context's tenant and where it comes from. A
@@ -33,7 +33,7 @@ func contextFile() (string, error) {
 // boxes. checkContext reports it before a command runs. Without a home
 // (as under systemd) there is no saved context: default.
 func currentTenant() (tenant, from string, err error) {
-	tenant, from = os.Getenv("CYAC_TENANT"), "$CYAC_TENANT"
+	tenant, from = os.Getenv("CRADLE_TENANT"), "$CRADLE_TENANT"
 	if tenant == "" {
 		if from, err = contextFile(); err != nil {
 			return conf.DefaultTenant, "", nil
@@ -48,7 +48,7 @@ func currentTenant() (tenant, from string, err error) {
 		tenant = strings.TrimSpace(string(b))
 	}
 	if !conf.ValidName(tenant) {
-		return "", "", fmt.Errorf("%s: %q can't name a tenant; set one with cyac context <tenant>", from, tenant)
+		return "", "", fmt.Errorf("%s: %q can't name a tenant; set one with cradle context <tenant>", from, tenant)
 	}
 	return tenant, from, nil
 }
@@ -139,15 +139,15 @@ func (t *tenants) orBox(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-// contextCmd is `cyac context`.
+// contextCmd is `cradle context`.
 func contextCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "context [<tenant>]",
 		GroupID: "box",
 		Short:   "Show or set the tenant a box name without one is in",
 		Long: `Shows the tenant a box name without one is in, or saves <tenant> as it
-in $XDG_CONFIG_HOME/cyac/tenant (default ~/.config/cyac/tenant).
-$CYAC_TENANT goes over the saved one; with neither, it is default.
+in $XDG_CONFIG_HOME/cradle/tenant (default ~/.config/cradle/tenant).
+$CRADLE_TENANT goes over the saved one; with neither, it is default.
 
 In tenant acme, box web is web.acme, and the default tenant's web is
 web.default. A name with a tenant always means that tenant's box.`,
@@ -175,7 +175,7 @@ web.default. A name with a tenant always means that tenant's box.`,
 			if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 				return err
 			}
-			// Write and rename, so no other cyac reads it half written.
+			// Write and rename, so no other cradle reads it half written.
 			tmp, err := os.CreateTemp(filepath.Dir(f), "tenant.*")
 			if err != nil {
 				return err
@@ -188,8 +188,8 @@ web.default. A name with a tenant always means that tenant's box.`,
 			if err != nil {
 				return err
 			}
-			if t := os.Getenv("CYAC_TENANT"); t != "" && t != args[0] {
-				return errors.New("saved, but $CYAC_TENANT=" + t + " goes over it in this shell")
+			if t := os.Getenv("CRADLE_TENANT"); t != "" && t != args[0] {
+				return errors.New("saved, but $CRADLE_TENANT=" + t + " goes over it in this shell")
 			}
 			return nil
 		},

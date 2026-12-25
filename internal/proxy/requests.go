@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/api"
 )
 
 // requestsPath is the root domain's page for approving the access that boxes

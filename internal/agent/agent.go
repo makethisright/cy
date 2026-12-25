@@ -1,4 +1,4 @@
-// Package agent is what the daemon shares with cyac-init, the first process
+// Package agent is what the daemon shares with cradle-init, the first process
 // in every box: the box's init config, the initramfs that carries both into
 // the VM, and the HTTP/WebSocket protocol over vsock.
 package agent
@@ -24,10 +24,10 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/api"
 )
 
-// Config tells cyac-init what to run.
+// Config tells cradle-init what to run.
 type Config struct {
 	// Mode is "" to hand PID 1 to Args (the image's init, e.g. systemd),
 	// "command" to run Args as a child, like a container, and power off
@@ -45,7 +45,7 @@ type Config struct {
 	MachineID string `json:"machine_id,omitempty"`
 	DNS       string `json:"dns,omitempty"`
 	Network   string `json:"network,omitempty"`
-	// Volumes are the paths a VM's cyac-init bind-mounts from its data
+	// Volumes are the paths a VM's cradle-init bind-mounts from its data
 	// disk (/dev/vdb), each from the directory VolumeDir names, shortest
 	// path first.
 	Volumes []string `json:"volumes,omitempty"`
@@ -80,7 +80,7 @@ func VolumeDir(path string) string {
 // WriteNetConfig writes c's resolver to /etc/resolv.conf and c.Network to
 // /etc/systemd/network/10-cyac.network in the root filesystem at dir,
 // before the box's init runs. Doing it on every start keeps a box in step
-// with the host when cyac's subnet changes. resolv.conf replaces whatever
+// with the host when cradle's subnet changes. resolv.conf replaces whatever
 // the image has there, including a symlink to systemd-resolved's stub,
 // which isn't running yet (or at all) when the box needs DNS.
 // c.MachineID, which the host keeps, replaces /etc/machine-id, so a box
@@ -112,7 +112,7 @@ func WriteNetConfig(dir string, c Config) error {
 			}
 		}
 	}
-	resolv := "# written by cyac on every start\n"
+	resolv := "# written by cradle on every start\n"
 	if c.DNS != "" { // a box on a sealed network has no resolver
 		resolv += "nameserver " + c.DNS + "\n"
 	}
@@ -143,12 +143,12 @@ func ReplaceFile(root *os.Root, name, content string) error {
 	return err
 }
 
-// InitPath is where cyac-init copies itself in a VM; the agent runs from
+// InitPath is where cradle-init copies itself in a VM; the agent runs from
 // there once the initramfs is gone.
 const InitPath = "/run/cyac/init"
 
 // PowerOffSignal is what the agent sends PID 1 to power off: SIGRTMIN+4,
-// which makes systemd power off, and cyac-init stop the box.
+// which makes systemd power off, and cradle-init stop the box.
 const PowerOffSignal = syscall.Signal(38)
 
 // Port is the single vsock port the guest agent's HTTP server listens on.
@@ -159,7 +159,7 @@ const Port = 52
 const MCPPort = 53
 
 // TCPUpgrade is the HTTP Upgrade token for raw TCP forwarding (/dial).
-const TCPUpgrade = "cyac-tcp"
+const TCPUpgrade = "cradle-tcp"
 
 // MaxFileSize is the largest file PUT /files accepts.
 const MaxFileSize = 1 << 20
@@ -214,7 +214,7 @@ func readLine(conn net.Conn) (string, error) {
 // do sends one HTTP request to the guest agent over uds and returns up to
 // maxResp bytes of a 2xx response body.
 func do(uds, method, path string, body io.Reader, timeout time.Duration, maxResp int64) ([]byte, error) {
-	req, err := http.NewRequest(method, "http://cyac"+path, body)
+	req, err := http.NewRequest(method, "http://cradle"+path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func do(uds, method, path string, body io.Reader, timeout time.Duration, maxResp
 // DialTCP connects to addr from inside the VM behind uds by upgrading a
 // POST /dial request to a raw TCP stream. Response headers are read a byte
 // at a time so the returned *net.UnixConn has no buffered unread bytes and
-// can be passed directly over SCM_RIGHTS to cyac proxy.
+// can be passed directly over SCM_RIGHTS to cradle proxy.
 func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 	conn, err := dial(uds)
 	if err != nil {
@@ -260,7 +260,7 @@ func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 		}
 	}()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	req := fmt.Sprintf("POST /dial?addr=%s HTTP/1.1\r\nHost: cyac\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
+	req := fmt.Sprintf("POST /dial?addr=%s HTTP/1.1\r\nHost: cradle\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
 		url.QueryEscape(addr.String()), TCPUpgrade)
 	if _, err := io.WriteString(conn, req); err != nil {
 		return nil, err

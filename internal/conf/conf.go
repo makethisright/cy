@@ -1,4 +1,4 @@
-// Package conf defines the objects that cyac's state declares: networks,
+// Package conf defines the objects that cradle's state declares: networks,
 // services and boxes. An Object is a list of settings, such as
 // Image=ghcr.io/me/web, that package state keeps; everything else (units, VM
 // configs, kernel objects) is derived from them. Build checks the objects
@@ -15,41 +15,32 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"regexp"
 	"strings"
 
-	"github.com/makethisright/cy/internal/agent"
+	"github.com/makethisright/cradle/internal/agent"
 )
 
-// Dir is where objects were files before cyac had a database (see
-// ReadDir): $CYAC_CONF, or else /var/lib/cyac/conf.
-func Dir() string { return cmp.Or(os.Getenv("CYAC_CONF"), "/var/lib/cyac/conf") }
-
-// The primitives, which are also the unit prefixes.
+// The primitives. Their units are cradle-<kind>@<name>.service.
 const (
-	KindNetwork = "cynetwork"
-	KindService = "cyservice"
-	KindBox     = "cybox"
+	KindNetwork = "network"
+	KindService = "service"
+	KindBox     = "box"
 )
 
-// kindGateway is what a direct or WireGuard exit was before services had
-// Exit=. ReadDir fails on a file of it, so that it isn't silently ignored.
-const kindGateway = "cygateway"
-
-// What carries a tenant's routes. These have units but aren't declared: cyac
+// What carries a tenant's routes. These have units but aren't declared: cradle
 // derives them from the tenant's networks and services.
 const (
-	KindRouter = "cyrouter" // by tenant: its router
-	KindNetns  = "cyns"     // by service: the netns its units run in
-	KindAttach = "cyattach" // by service: the routes that lead to it while its units run
+	KindRouter = "router" // by tenant: its router
+	KindNetns  = "netns"  // by service: the netns its units run in
+	KindAttach = "attach" // by service: the routes that lead to it while its units run
 )
 
-// Address plan, all inside 10.42.0.0/16:
+// Address plan, all inside 10.44.0.0/16:
 //
-//	10.42.<network Index>.0/24   one per network, Index 0 to 253
-//	10.42.254.<2*Index>/31       a direct service's uplink to the host
-//	10.42.255.<2*Index>/31       any other service's link to its router
+//	10.44.<network Index>.0/24   one per network, Index 0 to 253
+//	10.44.254.<2*Index>/31       a direct service's uplink to the host
+//	10.44.255.<2*Index>/31       any other service's link to its router
 //
 // and in each network, .1 is the tenant's router, .2 is unused (the host
 // is on no network), and .3 to .254 are its boxes. Nobody picks these
@@ -66,7 +57,7 @@ const (
 // DefaultTenant is the tenant whose objects go by their bare names.
 const DefaultTenant = "default"
 
-// Network is a Linux bridge: one broadcast domain on 10.42.<Index>.0/24.
+// Network is a Linux bridge: one broadcast domain on 10.44.<Index>.0/24.
 // What its members reach beyond each other is exactly what it routes.
 type Network struct {
 	Name   string  // full name (see FullName)
@@ -77,7 +68,7 @@ type Network struct {
 
 // Prefix is the network's subnet.
 func (n *Network) Prefix() netip.Prefix {
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 42, byte(n.Index), 0}), 24)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 44, byte(n.Index), 0}), 24)
 }
 
 // Sealed reports whether the network's members only reach each other.
@@ -88,7 +79,7 @@ func (n *Network) Router() netip.Addr { return n.Addr(1) }
 
 // Addr is the address in the network that ends in last.
 func (n *Network) Addr(last byte) netip.Addr {
-	return netip.AddrFrom4([4]byte{10, 42, byte(n.Index), last})
+	return netip.AddrFrom4([4]byte{10, 44, byte(n.Index), last})
 }
 
 // Workload is what a box runs: an OCI image, a disk seeded from it, and
@@ -136,7 +127,7 @@ func (s *Service) UplinkNet() (host, router netip.Prefix) { return link(254, s.I
 func (s *Service) Link() (router, svc netip.Prefix) { return link(255, s.Index) }
 
 func link(third byte, index int) (netip.Prefix, netip.Prefix) {
-	a := netip.AddrFrom4([4]byte{10, 42, third, byte(2 * index)})
+	a := netip.AddrFrom4([4]byte{10, 44, third, byte(2 * index)})
 	return netip.PrefixFrom(a, 31), netip.PrefixFrom(a.Next(), 31)
 }
 
@@ -163,7 +154,7 @@ type Box struct {
 	DataMB    int // the data disk's size, shared by every volume (DataSize=; default DiskSize=)
 	Network   string
 	Address   netip.Addr // in its network, leased (see FirstMember)
-	Autostart bool       // started with cyac.target
+	Autostart bool       // started with cradle.target
 }
 
 // Config is every object that checked out, each kind by full name.

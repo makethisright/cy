@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/driver"
+	"github.com/makethisright/cradle/internal/driver"
 )
 
 // pid knows the VMM by its API socket, whatever argv[0] is (a wrapper

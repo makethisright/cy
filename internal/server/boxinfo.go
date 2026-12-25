@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/proxy"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 const (
@@ -151,8 +151,8 @@ func (s *Server) dropBoxFiles(name string, keep []boxFile) {
 func boxInfoForEndpoints(name, domain string, endpoints []endpoint, r proxy.Route) api.BoxInfo {
 	info := api.BoxInfo{Name: conf.NameOf(name), Tenant: conf.TenantOf(name), Domain: domain, Internal: conf.NameOf(name) + "." + render.Domain, Ports: map[string]api.BoxPort{}}
 	type candidate struct {
-		host, edge string
-		rank       int // 0: public remote, 1: public local, 2: internal remote, 3: internal local
+		host, url, edge string
+		rank            int // 0: public remote, 1: public local, 2: internal remote, 3: internal local
 	}
 	for n, port := range r.Ports {
 		var cands []candidate
@@ -168,7 +168,7 @@ func boxInfoForEndpoints(name, domain string, endpoints []endpoint, r proxy.Rout
 				if ep.Name == proxy.LocalEdge {
 					rank++
 				}
-				cands = append(cands, candidate{host: h, edge: ep.Name, rank: rank})
+				cands = append(cands, candidate{host: h, url: ep.url(h) + "/", edge: ep.Name, rank: rank})
 			}
 		}
 		if len(cands) == 0 {
@@ -180,7 +180,7 @@ func boxInfoForEndpoints(name, domain string, endpoints []endpoint, r proxy.Rout
 		hosts := make([]string, len(cands))
 		urls := make([]string, len(cands))
 		for i, c := range cands {
-			hosts[i], urls[i] = c.host, "https://"+c.host+"/"
+			hosts[i], urls[i] = c.host, c.url
 		}
 		bp := api.BoxPort{Port: port, Host: hosts[0], URL: urls[0]}
 		if len(hosts) > 1 {

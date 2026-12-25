@@ -11,8 +11,8 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Lookup is what a box learns from an answer.

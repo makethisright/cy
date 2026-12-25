@@ -20,7 +20,7 @@ let
   };
 in
 stdenvNoCC.mkDerivation {
-  name = "cyac-pages";
+  name = "cradle-pages";
   src = ../internal/proxy/web;
 
   nativeBuildInputs = [

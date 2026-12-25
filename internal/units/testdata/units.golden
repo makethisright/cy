@@ -1,76 +1,72 @@
-==> cyac.target <==
-[Unit]
-Description=cyac boxes and services
-
-==> cyattach@mullvad.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-attach@mullvad.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac routes to service mullvad
-PartOf=cyac.target
-PartOf=cyrouter@default.service
-After=cyrouter@default.service
-Requisite=cyrouter@default.service
+Description=cradle routes to service mullvad
+PartOf=cradle.target
+PartOf=cradle-router@default.service
+After=cradle-router@default.service
+Requisite=cradle-router@default.service
 BindsTo=wg-setup@mullvad.service wg-keepalive.service
 After=wg-setup@mullvad.service wg-keepalive.service
-Wants=cyac.service
-After=cyac.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cyattach mullvad
-ExecStop=/bin/cyac run stop cyattach mullvad
+ExecStart=/bin/cradle run start attach mullvad
+ExecStop=/bin/cradle run stop attach mullvad
 
-==> cyattach@nanogpt.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-attach@nanogpt.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac routes to service nanogpt
-PartOf=cyac.target
-PartOf=cyrouter@default.service
-After=cyrouter@default.service
-Requisite=cyrouter@default.service
+Description=cradle routes to service nanogpt
+PartOf=cradle.target
+PartOf=cradle-router@default.service
+After=cradle-router@default.service
+Requisite=cradle-router@default.service
 BindsTo=nanogpt.service
 After=nanogpt.service
-Wants=cyac.service
-After=cyac.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cyattach nanogpt
-ExecStop=/bin/cyac run stop cyattach nanogpt
+ExecStart=/bin/cradle run start attach nanogpt
+ExecStop=/bin/cradle run stop attach nanogpt
 
-==> cybox@a.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-box@a.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac box a
-PartOf=cyac.target
-Wants=cyac.service cynetwork@dev.service
-After=cyac.service cynetwork@dev.service
+Description=cradle box a
+PartOf=cradle.target
+Wants=cradle.service cradle-network@dev.service
+After=cradle.service cradle-network@dev.service
 
 [Service]
 Type=simple
-ExecStart=/bin/cyac run start cybox a
-ExecStopPost=/bin/cyac run stop cybox a
+ExecStart=/bin/cradle run start box a
+ExecStopPost=/bin/cradle run stop box a
 
-==> cydns@acme.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-dns@acme.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac DNS for tenant acme
-Wants=cymap@acme.service cyegress@acme.service
-After=cymap@acme.service cyegress@acme.service
-PartOf=cyrouter@acme.service
-After=cyrouter@acme.service
-Requisite=cyrouter@acme.service
+Description=cradle DNS for tenant acme
+Wants=cradle-map@acme.service cradle-egress@acme.service
+After=cradle-map@acme.service cradle-egress@acme.service
+PartOf=cradle-router@acme.service
+After=cradle-router@acme.service
+Requisite=cradle-router@acme.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/bin/cyac dns acme
+ExecStart=/bin/cradle dns acme
 Restart=on-failure
 RestartSec=1
 DynamicUser=yes
@@ -91,25 +87,25 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-NetworkNamespacePath=/run/netns/cyrt-acme
-OpenFile=/run/cyac-map/acme/sock:mapping
-OpenFile=/run/cyac-egress/acme/sock:egress
+NetworkNamespacePath=/run/netns/cradle-rt-acme
+OpenFile=/run/cradle-map/acme/sock:mapping
+OpenFile=/run/cradle-egress/acme/sock:egress
 
-==> cydns@default.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-dns@default.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac DNS for tenant default
-Wants=cymap@default.service cyegress@default.service
-After=cymap@default.service cyegress@default.service
-PartOf=cyrouter@default.service
-After=cyrouter@default.service
-Requisite=cyrouter@default.service
+Description=cradle DNS for tenant default
+Wants=cradle-map@default.service cradle-egress@default.service
+After=cradle-map@default.service cradle-egress@default.service
+PartOf=cradle-router@default.service
+After=cradle-router@default.service
+Requisite=cradle-router@default.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/bin/cyac dns default
+ExecStart=/bin/cradle dns default
 Restart=on-failure
 RestartSec=1
 DynamicUser=yes
@@ -130,23 +126,23 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-NetworkNamespacePath=/run/netns/cyrt-default
-OpenFile=/run/cyac-map/default/sock:mapping
-OpenFile=/run/cyac-egress/default/sock:egress
+NetworkNamespacePath=/run/netns/cradle-rt-default
+OpenFile=/run/cradle-map/default/sock:mapping
+OpenFile=/run/cradle-egress/default/sock:egress
 
-==> cyegress@acme.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-egress@acme.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac egress audit of tenant acme
-PartOf=cyrouter@acme.service
-After=cyrouter@acme.service
-Requisite=cyrouter@acme.service
+Description=cradle egress audit of tenant acme
+PartOf=cradle-router@acme.service
+After=cradle-router@acme.service
+Requisite=cradle-router@acme.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/bin/cyac egress acme /run/cyac-egress/acme/sock
+ExecStart=/bin/cradle egress acme /run/cradle-egress/acme/sock
 Restart=on-failure
 RestartSec=1
 DynamicUser=yes
@@ -167,24 +163,24 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-RuntimeDirectory=cyac-egress/acme
+RuntimeDirectory=cradle-egress/acme
 RuntimeDirectoryMode=0700
-LogsDirectory=cyac-egress/acme
+LogsDirectory=cradle-egress/acme
 LogsDirectoryMode=0700
 
-==> cyegress@default.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-egress@default.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac egress audit of tenant default
-PartOf=cyrouter@default.service
-After=cyrouter@default.service
-Requisite=cyrouter@default.service
+Description=cradle egress audit of tenant default
+PartOf=cradle-router@default.service
+After=cradle-router@default.service
+Requisite=cradle-router@default.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/bin/cyac egress default /run/cyac-egress/default/sock
+ExecStart=/bin/cradle egress default /run/cradle-egress/default/sock
 Restart=on-failure
 RestartSec=1
 DynamicUser=yes
@@ -205,24 +201,24 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-RuntimeDirectory=cyac-egress/default
+RuntimeDirectory=cradle-egress/default
 RuntimeDirectoryMode=0700
-LogsDirectory=cyac-egress/default
+LogsDirectory=cradle-egress/default
 LogsDirectoryMode=0700
 
-==> cymap@acme.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-map@acme.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac virtual IPs of tenant acme
-PartOf=cyrouter@acme.service
-After=cyrouter@acme.service
-Requisite=cyrouter@acme.service
+Description=cradle virtual IPs of tenant acme
+PartOf=cradle-router@acme.service
+After=cradle-router@acme.service
+Requisite=cradle-router@acme.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/bin/cyac map acme /run/cyac-map/acme/sock
+ExecStart=/bin/cradle map acme /run/cradle-map/acme/sock
 Restart=on-failure
 RestartSec=1
 DynamicUser=yes
@@ -243,23 +239,23 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-RuntimeDirectory=cyac-map/acme
+RuntimeDirectory=cradle-map/acme
 RuntimeDirectoryMode=0700
-NetworkNamespacePath=/run/netns/cyrt-acme
+NetworkNamespacePath=/run/netns/cradle-rt-acme
 
-==> cymap@default.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-map@default.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac virtual IPs of tenant default
-PartOf=cyrouter@default.service
-After=cyrouter@default.service
-Requisite=cyrouter@default.service
+Description=cradle virtual IPs of tenant default
+PartOf=cradle-router@default.service
+After=cradle-router@default.service
+Requisite=cradle-router@default.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/bin/cyac map default /run/cyac-map/default/sock
+ExecStart=/bin/cradle map default /run/cradle-map/default/sock
 Restart=on-failure
 RestartSec=1
 DynamicUser=yes
@@ -280,185 +276,189 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryMax=256M
 TasksMax=64
-RuntimeDirectory=cyac-map/default
+RuntimeDirectory=cradle-map/default
 RuntimeDirectoryMode=0700
-NetworkNamespacePath=/run/netns/cyrt-default
+NetworkNamespacePath=/run/netns/cradle-rt-default
 
-==> cynetwork@bad.service <==
-# Written by cyac.service, which replaces any changes.
-
-[Unit]
-Description=cyac network bad (invalid, see its status)
-PartOf=cyac.target
-Wants=cyac.service
-After=cyac.service
-
-[Service]
-Type=oneshot
-ExecStart=/bin/cyac run start cynetwork bad
-
-==> cynetwork@dev.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-netns@mullvad.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac network dev
-PartOf=cyac.target
-Wants=cyrouter@default.service
-After=cyrouter@default.service
-Wants=cyattach@mullvad.service cyattach@nanogpt.service
-Wants=cyac.service
-After=cyac.service
+Description=cradle netns of service mullvad
+PartOf=cradle.target
+Wants=cradle-router@default.service
+After=cradle-router@default.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cynetwork dev
-ExecStop=/bin/cyac run stop cynetwork dev
+ExecStart=/bin/cradle run start netns mullvad
+ExecStop=/bin/cradle run stop netns mullvad
 
-==> cynetwork@lab.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-netns@nanogpt.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac network lab
-PartOf=cyac.target
-Wants=cyac.service
-After=cyac.service
+Description=cradle netns of service nanogpt
+PartOf=cradle.target
+Wants=cradle-router@default.service
+After=cradle-router@default.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cynetwork lab
-ExecStop=/bin/cyac run stop cynetwork lab
+ExecStart=/bin/cradle run start netns nanogpt
+ExecStop=/bin/cradle run stop netns nanogpt
 
-==> cynetwork@web.acme.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-network@bad.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac network web.acme
-PartOf=cyac.target
-Wants=cyrouter@acme.service
-After=cyrouter@acme.service
-Wants=cyac.service
-After=cyac.service
+Description=cradle network bad (invalid, see its status)
+PartOf=cradle.target
+Wants=cradle.service
+After=cradle.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/cradle run start network bad
+
+==> cradle-network@dev.service <==
+# Written by cradle.service, which replaces any changes.
+
+[Unit]
+Description=cradle network dev
+PartOf=cradle.target
+Wants=cradle-router@default.service
+After=cradle-router@default.service
+Wants=cradle-attach@mullvad.service cradle-attach@nanogpt.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cynetwork web.acme
-ExecStop=/bin/cyac run stop cynetwork web.acme
+ExecStart=/bin/cradle run start network dev
+ExecStop=/bin/cradle run stop network dev
 
-==> cyns@mullvad.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-network@lab.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac netns of service mullvad
-PartOf=cyac.target
-Wants=cyrouter@default.service
-After=cyrouter@default.service
-Wants=cyac.service
-After=cyac.service
+Description=cradle network lab
+PartOf=cradle.target
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cyns mullvad
-ExecStop=/bin/cyac run stop cyns mullvad
+ExecStart=/bin/cradle run start network lab
+ExecStop=/bin/cradle run stop network lab
 
-==> cyns@nanogpt.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-network@web.acme.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac netns of service nanogpt
-PartOf=cyac.target
-Wants=cyrouter@default.service
-After=cyrouter@default.service
-Wants=cyac.service
-After=cyac.service
+Description=cradle network web.acme
+PartOf=cradle.target
+Wants=cradle-router@acme.service
+After=cradle-router@acme.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cyns nanogpt
-ExecStop=/bin/cyac run stop cyns nanogpt
+ExecStart=/bin/cradle run start network web.acme
+ExecStop=/bin/cradle run stop network web.acme
 
-==> cyrouter@acme.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-router@acme.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac router of tenant acme
-PartOf=cyac.target
-Wants=cymap@acme.service cyegress@acme.service cydns@acme.service
-Wants=cyac.service
-After=cyac.service
+Description=cradle router of tenant acme
+PartOf=cradle.target
+Wants=cradle-map@acme.service cradle-egress@acme.service cradle-dns@acme.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cyrouter acme
-ExecReload=/bin/cyac run reload cyrouter acme
-ExecStop=/bin/cyac run stop cyrouter acme
+ExecStart=/bin/cradle run start router acme
+ExecReload=/bin/cradle run reload router acme
+ExecStop=/bin/cradle run stop router acme
 
-==> cyrouter@default.service <==
-# Written by cyac.service, which replaces any changes.
+==> cradle-router@default.service <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-Description=cyac router of tenant default
-PartOf=cyac.target
-Wants=cymap@default.service cyegress@default.service cydns@default.service
-Wants=cyattach@mullvad.service cyattach@nanogpt.service
-Wants=cyac.service
-After=cyac.service
+Description=cradle router of tenant default
+PartOf=cradle.target
+Wants=cradle-map@default.service cradle-egress@default.service cradle-dns@default.service
+Wants=cradle-attach@mullvad.service cradle-attach@nanogpt.service
+Wants=cradle.service
+After=cradle.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/cyac run start cyrouter default
-ExecReload=/bin/cyac run reload cyrouter default
-ExecStop=/bin/cyac run stop cyrouter default
+ExecStart=/bin/cradle run start router default
+ExecReload=/bin/cradle run reload router default
+ExecStop=/bin/cradle run stop router default
 
-==> nanogpt.service.d/50-cyac.conf <==
-# Written by cyac.service, which replaces any changes.
+==> cradle.target <==
+[Unit]
+Description=cradle boxes and services
+
+==> nanogpt.service.d/50-cradle.conf <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-BindsTo=cyns@nanogpt.service
-After=cyns@nanogpt.service
-After=cydns@default.service
-Wants=cyattach@nanogpt.service
-Wants=cyattach@mullvad.service
-After=cyattach@mullvad.service
+BindsTo=cradle-netns@nanogpt.service
+After=cradle-netns@nanogpt.service
+After=cradle-dns@default.service
+Wants=cradle-attach@nanogpt.service
+Wants=cradle-attach@mullvad.service
+After=cradle-attach@mullvad.service
 
 [Service]
-NetworkNamespacePath=/run/netns/cysvc-nanogpt
-BindReadOnlyPaths=/run/cyac-dns/nanogpt.resolv.conf:/etc/resolv.conf
+NetworkNamespacePath=/run/netns/cradle-svc-nanogpt
+BindReadOnlyPaths=/run/cradle-dns/nanogpt.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
-==> wg-keepalive.service.d/50-cyac.conf <==
-# Written by cyac.service, which replaces any changes.
+==> wg-keepalive.service.d/50-cradle.conf <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-BindsTo=cyns@mullvad.service
-After=cyns@mullvad.service
-After=cydns@default.service
-Wants=cyattach@mullvad.service
+BindsTo=cradle-netns@mullvad.service
+After=cradle-netns@mullvad.service
+After=cradle-dns@default.service
+Wants=cradle-attach@mullvad.service
 
 [Service]
-NetworkNamespacePath=/run/netns/cysvc-mullvad
-BindReadOnlyPaths=/run/cyac-dns/mullvad.resolv.conf:/etc/resolv.conf
+NetworkNamespacePath=/run/netns/cradle-svc-mullvad
+BindReadOnlyPaths=/run/cradle-dns/mullvad.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
-==> wg-setup@mullvad.service.d/50-cyac.conf <==
-# Written by cyac.service, which replaces any changes.
+==> wg-setup@mullvad.service.d/50-cradle.conf <==
+# Written by cradle.service, which replaces any changes.
 
 [Unit]
-BindsTo=cyns@mullvad.service
-After=cyns@mullvad.service
-After=cydns@default.service
-Wants=cyattach@mullvad.service
+BindsTo=cradle-netns@mullvad.service
+After=cradle-netns@mullvad.service
+After=cradle-dns@default.service
+Wants=cradle-attach@mullvad.service
 
 [Service]
-NetworkNamespacePath=/run/netns/cysvc-mullvad
-BindReadOnlyPaths=/run/cyac-dns/mullvad.resolv.conf:/etc/resolv.conf
+NetworkNamespacePath=/run/netns/cradle-svc-mullvad
+BindReadOnlyPaths=/run/cradle-dns/mullvad.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
-==> cyac.target.wants/cybox@a.service -> ../cybox@a.service
-==> cyac.target.wants/cynetwork@bad.service -> ../cynetwork@bad.service
+==> cradle.target.wants/cradle-box@a.service -> ../cradle-box@a.service
+==> cradle.target.wants/cradle-network@bad.service -> ../cradle-network@bad.service

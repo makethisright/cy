@@ -10,11 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/credential"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/credential"
 )
 
-// credentialCmd is `cyac credential`.
+// credentialCmd is `cradle credential`.
 func credentialCmd() *cobra.Command {
 	var tenant string
 	cmd := &cobra.Command{

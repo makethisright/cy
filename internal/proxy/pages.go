@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/makethisright/cy/internal/api"
+	"github.com/makethisright/cradle/internal/api"
 )
 
 // The pages are built from web by nix/pages.nix. In a checkout, `nix run
@@ -78,7 +78,7 @@ func wantsPage(r *http.Request) bool {
 // Nothing gets a basic-auth challenge, so browsers never open their own
 // prompt.
 func askToken(w http.ResponseWriter, r *http.Request, to, next string, rejected bool) {
-	w.Header().Set("WWW-Authenticate", `Bearer realm="cyac"`)
+	w.Header().Set("WWW-Authenticate", `Bearer realm="cradle"`)
 	if !wantsPage(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return

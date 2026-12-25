@@ -18,7 +18,7 @@
 }:
 
 let
-  # Everything cyac execs, but zfs: that has to match the host's kernel
+  # Everything cradle execs, but zfs: that has to match the host's kernel
   # module, so it comes from the host (the NixOS module puts it on PATH).
   runtimeTools = [
     iproute2
@@ -27,13 +27,13 @@ let
     e2fsprogs
     gnutar
     cloud-hypervisor
-    procps # sysctl, for `cyac run`
-    wireguard-tools # wg, for cyac-wg
+    procps # sysctl, for `cradle run`
+    wireguard-tools # wg, for cradle-wg
   ];
   version = lib.fileContents ../VERSION;
 in
 buildGoModule {
-  pname = "cyac";
+  pname = "cradle";
   inherit version;
 
   src = lib.fileset.toSource {
@@ -48,12 +48,12 @@ buildGoModule {
   ldflags = [ "-X main.version=${version}" ];
   vendorHash = "sha256-qoIoeOFfjrsFZxcQ1aCi3uuv3/nY/bzk1BIg19WgHM0=";
   subPackages = [
-    "cmd/cyac"
-    "cmd/cyac-init"
-    "cmd/cyac-inject"
-    "cmd/cyac-wg"
+    "cmd/cradle"
+    "cmd/cradle-init"
+    "cmd/cradle-inject"
+    "cmd/cradle-wg"
   ];
-  # cyac-init runs before, and beside, any image, so it must be static.
+  # cradle-init runs before, and beside, any image, so it must be static.
   env.CGO_ENABLED = 0;
 
   nativeBuildInputs = [
@@ -63,22 +63,22 @@ buildGoModule {
   preBuild = ''
     install -Dm644 -t internal/proxy/pages ${pages}/${theme}/*.html
   '';
-  # Completion scripts ask `cyac __complete` for box, port, tenant, token
+  # Completion scripts ask `cradle __complete` for box, port, tenant, token
   # and credential names when they run, so they need no rebuild.
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-    installShellCompletion --cmd cyac \
-      --bash <($out/bin/cyac completion bash) \
-      --fish <($out/bin/cyac completion fish) \
-      --zsh <($out/bin/cyac completion zsh)
+    installShellCompletion --cmd cradle \
+      --bash <($out/bin/cradle completion bash) \
+      --fish <($out/bin/cradle completion fish) \
+      --zsh <($out/bin/cradle completion zsh)
   '' + ''
     if [ -d ${pages}/${theme}/licenses ]; then
-      install -Dm644 -t $out/share/doc/cyac/fonts ${pages}/${theme}/licenses/*
+      install -Dm644 -t $out/share/doc/cradle/fonts ${pages}/${theme}/licenses/*
     fi
-    mkdir -p $out/libexec/cyac
-    mv $out/bin/cyac-init $out/libexec/cyac/
-    wrapProgram $out/bin/cyac --prefix PATH : ${lib.makeBinPath runtimeTools} \
-      --set-default CYAC_INIT $out/libexec/cyac/cyac-init
-    wrapProgram $out/bin/cyac-wg --prefix PATH : ${
+    mkdir -p $out/libexec/cradle
+    mv $out/bin/cradle-init $out/libexec/cradle/
+    wrapProgram $out/bin/cradle --prefix PATH : ${lib.makeBinPath runtimeTools} \
+      --set-default CRADLE_INIT $out/libexec/cradle/cradle-init
+    wrapProgram $out/bin/cradle-wg --prefix PATH : ${
       lib.makeBinPath [
         iproute2
         wireguard-tools
@@ -90,7 +90,7 @@ buildGoModule {
 
   meta = {
     description = "Disk-backed VMs under Cloud Hypervisor, behind a closed-by-default proxy";
-    mainProgram = "cyac";
+    mainProgram = "cradle";
     platforms = lib.platforms.linux;
   };
 }

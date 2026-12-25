@@ -13,11 +13,11 @@ import (
 // after a reboot.
 const Dir = "/run/systemd/system"
 
-// ours are the names that Generate gives: what doesn't match is not cyac's
+// ours are the names that Generate gives: what doesn't match is not cradle's
 // to touch.
-var ours = regexp.MustCompile(`^(cyac\.target|cyac\.target\.wants/[^/]+|` +
-	`(cynetwork|cyservice|cybox|cyrouter|cyns|cyattach|cymap|cyegress|cydns)@[^/]+\.service|` +
-	`[^/]+\.service\.d/50-cyac\.conf)$`)
+var ours = regexp.MustCompile(`^(cradle\.target|cradle\.target\.wants/[^/]+|` +
+	`cradle-(network|service|box|router|netns|attach|map|egress|dns)@[^/]+\.service|` +
+	`[^/]+\.service\.d/50-cradle\.conf)$`)
 
 // written lists the files and symlinks in dir that are ours, sorted.
 func written(dir string) ([]string, error) {
@@ -60,7 +60,7 @@ func (o Output) Stale(dir string) ([]string, error) {
 		if o.has(name) || strings.HasPrefix(name, Target) {
 			continue
 		}
-		out = append(out, strings.TrimSuffix(name, ".d/50-cyac.conf"))
+		out = append(out, strings.TrimSuffix(name, ".d/50-cradle.conf"))
 	}
 	return out, nil
 }
@@ -111,7 +111,7 @@ func replace(path string, create func(tmp string) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".cyac-tmp" // systemd ignores that suffix
+	tmp := path + ".cradle-tmp" // systemd ignores that suffix
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

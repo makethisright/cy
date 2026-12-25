@@ -1,12 +1,10 @@
 package lease
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/makethisright/cy/internal/conf"
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 func baseConf(boxes ...string) *conf.Config {
@@ -28,7 +26,7 @@ func TestAssign(t *testing.T) {
 	if err := p.Assign(c, none); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Boxes["a"].Address.String(); got != "10.42.0.3" {
+	if got := c.Boxes["a"].Address.String(); got != "10.44.0.3" {
 		t.Errorf("box a at %s", got)
 	}
 
@@ -41,14 +39,14 @@ func TestAssign(t *testing.T) {
 	if c.Networks["dev"].Index != 0 || c.Networks["aa"].Index != 1 {
 		t.Errorf("dev %d, aa %d", c.Networks["dev"].Index, c.Networks["aa"].Index)
 	}
-	if c.Boxes["a"].Address.String() != "10.42.0.3" || c.Boxes["aa"].Address.String() != "10.42.0.4" {
+	if c.Boxes["a"].Address.String() != "10.44.0.3" || c.Boxes["aa"].Address.String() != "10.44.0.4" {
 		t.Errorf("a %s, aa %s", c.Boxes["a"].Address, c.Boxes["aa"].Address)
 	}
 
 	// Read sees the same, and gives nothing to an object without a lease.
 	r := baseConf("a", "new")
 	p.Read(r)
-	if r.Boxes["a"].Address.String() != "10.42.0.3" || r.Boxes["new"].Address.IsValid() {
+	if r.Boxes["a"].Address.String() != "10.44.0.3" || r.Boxes["new"].Address.IsValid() {
 		t.Errorf("read: a %s, new %s", r.Boxes["a"].Address, r.Boxes["new"].Address)
 	}
 }
@@ -96,7 +94,7 @@ func TestFree(t *testing.T) {
 	if err := p.Assign(c, running); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Boxes["c"].Address.String(); got != "10.42.0.5" {
+	if got := c.Boxes["c"].Address.String(); got != "10.44.0.5" {
 		t.Errorf("c took %s while a still runs on .3", got)
 	}
 	// a stopped: .3 is freed, but d still gets the never-used .6.
@@ -104,7 +102,7 @@ func TestFree(t *testing.T) {
 	if err := p.Assign(c, none); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Boxes["d"].Address.String(); got != "10.42.0.6" {
+	if got := c.Boxes["d"].Address.String(); got != "10.44.0.6" {
 		t.Errorf("d got %s, want the never-used .6", got)
 	}
 }
@@ -121,32 +119,5 @@ func TestOldestFreed(t *testing.T) {
 	}
 	if _, err := take("x/6"); err == nil {
 		t.Error("took a lease from a full pool")
-	}
-}
-
-func TestReadDir(t *testing.T) {
-	dir := t.TempDir()
-	freed := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for path, owner := range map[string]string{"network/0": "cynetwork/dev", "network/1": "", "network/x": "ignored"} {
-		path = filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(owner), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, freed, freed); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p, err := ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := p["network"]; len(p) != 1 || len(got) != 2 || got[0] != (Slot{Owner: "cynetwork/dev"}) || got[1].Owner != "" || !got[1].Freed.Equal(freed) {
-		t.Errorf("got %+v", p)
-	}
-	if p, err := ReadDir(filepath.Join(dir, "nope")); err != nil || len(p) != 0 {
-		t.Errorf("missing dir: %v, %v", p, err)
 	}
 }

@@ -13,12 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/makethisright/cy/internal/agent"
-	"github.com/makethisright/cy/internal/api"
-	"github.com/makethisright/cy/internal/box"
-	"github.com/makethisright/cy/internal/conf"
-	"github.com/makethisright/cy/internal/driver"
-	"github.com/makethisright/cy/internal/render"
+	"github.com/makethisright/cradle/internal/agent"
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/render"
 )
 
 // Defaults for what a file leaves out.
@@ -224,7 +224,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 //   - w.Image is the same name, but now resolves to another image (see
 //     moved), unless the disk is kept as above. pinned is then w.Image
 //     pinned to that image, for the reseed to pull.
-//   - `cyac reseed` asked for it (see MarkReseed): if the name now
+//   - `cradle reseed` asked for it (see MarkReseed): if the name now
 //     resolves to another image, or always with --force. Unlike a start,
 //     it waits for the registry, fails if it can't reach it, and
 //     overrides keep.
@@ -235,7 +235,7 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 	asked, err := os.ReadFile(reseedPath(st, name))
 	switch {
 	case err == nil && strings.TrimSpace(string(asked)) == "force":
-		return "cyac reseed --force", "", nil
+		return "cradle reseed --force", "", nil
 	case err == nil:
 		id, _, err := resolveID(ctx, w.Image)
 		if err != nil {
@@ -245,7 +245,7 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 			log.Printf("%s still resolves to %s; not reseeding %s", w.Image, id, name)
 			return "", "", os.Remove(reseedPath(st, name))
 		}
-		return fmt.Sprintf("cyac reseed: %s now resolves to %s", w.Image, id), "", nil
+		return fmt.Sprintf("cradle reseed: %s now resolves to %s", w.Image, id), "", nil
 	case !errors.Is(err, os.ErrNotExist):
 		return "", "", err
 	}
@@ -259,7 +259,7 @@ func reseedWhy(ctx context.Context, st box.Store, name string, w conf.Workload, 
 		if w.Root == "keep" {
 			reason = "Root=keep"
 		}
-		log.Printf("Image= changed from %s to %s, but %s keeps its disk (%s); `cyac reseed --force %s` replaces it",
+		log.Printf("Image= changed from %s to %s, but %s keeps its disk (%s); `cradle reseed --force %s` replaces it",
 			b.Image, w.Image, name, reason, name)
 		return "", "", nil
 	case w.Image != b.Image:

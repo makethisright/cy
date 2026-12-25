@@ -166,7 +166,7 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
     }),
     requests: page({ title: "Access requests", css, body: requests }),
     splash: page({
-      title: "cyacrt",
+      title: "cradle",
       css: [tokens, ...faces(theme).filter((f) => f.includes(`font-family: ${mono};`) && f.includes("font-weight: 400;")), local("splash.css")],
       body: html(h("p", null, `[ ${theme.claim ?? theme.wordmark} ]`)),
     }),
