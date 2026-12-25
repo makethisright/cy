@@ -125,6 +125,9 @@ func logRequests(h http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		h.ServeHTTP(sw, r)
+		if r.Pattern == "PUT /v1/endpoints/{name}" && sw.status == http.StatusOK {
+			return // repeated every few seconds; attachEndpoint logs changes
+		}
 		slog.Info("api", "method", r.Method, "path", r.URL.Path, "status", sw.status, "took", time.Since(start).Round(time.Millisecond))
 	})
 }
