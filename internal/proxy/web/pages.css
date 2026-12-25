@@ -32,6 +32,17 @@ aside .cy-reg { align-self: center; justify-self: start; }
 .wordmark { display: inline-flex; align-items: center; gap: var(--space-2); font: 700 24px/1 var(--font-sans); letter-spacing: -0.04em; }
 .logo svg { display: block; width: 24px; height: 24px; }
 
+/* The page of access requests is one column of text and tables. */
+main.doc { display: block; box-sizing: border-box; width: 100%; max-width: 1040px; font: 400 14px/22px var(--font-sans); }
+.doc section, .doc > .cy-notice { margin-top: var(--space-8); }
+.doc section > * + * { margin-top: var(--space-4); }
+.doc code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.doc a { color: var(--info-text); }
+.doc form { display: flex; gap: var(--space-3); margin: 0; }
+.doc form.decide { margin-top: var(--space-4); }
+.names { margin: 0; padding: 0; list-style: none; }
+.words { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 @media (max-width: 960px) {
   body { padding: var(--space-4); }
   .frame { width: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr); }

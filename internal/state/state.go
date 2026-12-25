@@ -1,6 +1,7 @@
 // Package state is the daemon's database: the tenants, the objects they
 // declare (see package conf), the numbers leased to those (see package
-// lease), and the ports that boxes expose. Only the daemon opens it.
+// lease), the ports that boxes expose, and the access that boxes requested.
+// Only the daemon opens it.
 package state
 
 import (
@@ -88,16 +89,23 @@ func create(tx *sql.Tx, old Old) error {
 	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	switch {
-	case version == 1:
-		return nil
-	case version > 1:
+	if version > 2 {
 		return fmt.Errorf("version %d is of a newer cyac", version)
 	}
-	if _, err := tx.Exec(schema + `PRAGMA user_version = 1`); err != nil {
-		return err
+	if version < 1 {
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		if err := old.load(tx); err != nil {
+			return err
+		}
 	}
-	return old.load(tx)
+	if version < 2 {
+		if _, err := tx.Exec(requestsSchema + `PRAGMA user_version = 2`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -463,10 +471,14 @@ func (s *Store) change(live Live, fn func(Objects) error, end error) (*Change, e
 		if err != nil {
 			return err
 		}
+		var goneBoxes []string
 		for k := range before {
 			if _, ok := after[k]; !ok {
 				if err := removeObject(tx, k); err != nil {
 					return err
+				}
+				if k.Kind == conf.KindBox {
+					goneBoxes = append(goneBoxes, k.Name)
 				}
 			}
 		}
@@ -477,6 +489,9 @@ func (s *Store) change(live Live, fn func(Objects) error, end error) (*Change, e
 			if err := saveObject(tx, after[k]); err != nil {
 				return err
 			}
+		}
+		if err := forget(tx, ch.After, goneBoxes); err != nil {
+			return err
 		}
 		return cmp.Or(assign(tx, ch.After, live), end)
 	})

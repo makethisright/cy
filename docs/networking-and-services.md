@@ -39,6 +39,62 @@ A routed name resolves to a virtual IP in `198.18.0.0/15`. The router sends it t
 
 A name route is not enforced on a network that also has a `default`: a client that finds the name's real address without the router's resolver uses the `default` exit.
 
+## Access Requests
+
+An agent in a box can ask for more names. The daemon has an MCP server for each running box, which works without a network. `cyac-init` connects to it over vsock:
+
+```json
+{"mcpServers": {"cyac": {"command": "/run/cyac/init", "args": ["mcp"]}}}
+```
+
+| Tool | Does |
+| :--- | :--- |
+| `list_access` | Shows the network's routes, the tenant's services, and the box's last requests. |
+| `request_access` | Asks for up to **20** DNS names, with a reason. |
+| `check_request` | Shows a request, and can wait for its decision. |
+
+Approving a request adds the same routes as `cyac attach`, for **every box of the network**. A request can't move a name that already has a route, and a box in a sealed network can't request anything.
+
+A box that was started by an older `cyac` needs `cyac restart` before it has `init mcp`.
+
+### Approving in a browser
+
+```sh
+cyac token create --approve --note laptop
+```
+
+1. Open the printed login link once in each browser that approves.
+2. When an agent shows a link such as `https://<root domain>/__cyac/requests/7`, open it.
+3. Choose **Approve** or **Deny**.
+
+The page also lists the routes that the tenant's networks have, and can revoke those that came from a request. `https://<root domain>/__cyac/requests` lists all pending requests.
+
+An approver token opens no hosts, and a token for hosts can't approve. Don't store an approver token in a box: software there could then approve its own requests.
+
+### Approving with a model
+
+A tenant can have a decision model, which gets each new request with your rules:
+
+```sh
+cyac request policy set --model claude-opus-5-5 --prompt-file rules.md
+cyac request policy show
+cyac request policy rm
+```
+
+The model approves, denies, or leaves the request to a person. It does the last also if it fails or takes more than **45 seconds**. The daemon needs an Anthropic API key in the file `--model-key-file`, and access to the API from the host. It sends the API the request, the names of the network and its boxes, the network's routes, and your rules.
+
+Software in the box writes the names and the reason, and can try to persuade the model. Write rules that are true for a name, such as "approve `*.debian.org`", and not for a purpose, such as "approve what is needed for builds".
+
+### On the host
+
+```sh
+cyac request ls
+cyac request approve 7
+cyac request deny 7
+```
+
+[The access requests spec](specs/access-requests.md) has the design and its limits.
+
 ## Egress Audit
 
 `cyac` records, for each box on a network with routes, the names it looks up and the connections it opens to addresses that it did not look up. The records are lines of JSON in `/var/log/cyac-egress/<tenant>/<box>.jsonl`, which only root can read:

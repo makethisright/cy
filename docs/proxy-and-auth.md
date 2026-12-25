@@ -2,9 +2,9 @@
 
 ## Daemon and CLI
 
-`cyac daemon` serves the HTTP-over-Unix-socket API (`internal/api`), keeps the [state](configuration.md) and writes the systemd units, manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes. It locks `/var/lib/cyac`. A restart of the daemon leaves kernel state and running units untouched, so boxes stay running.
+`cyac daemon` serves the HTTP-over-Unix-socket API (`internal/api`), keeps the [state](configuration.md) and writes the systemd units, manages tokens and credentials, tracks supervisor states, and runs the proxy broker. Every **5 seconds**, it syncs `/run/cyac/box.json` and credentials into running boxes, and starts the [MCP server](networking-and-services.md#access-requests) of boxes that have none. It locks `/var/lib/cyac`. A restart of the daemon leaves kernel state and running units untouched, so boxes stay running.
 
-- **Daemon flags**: `--domain` (required), `--group` (API socket group), `--proxy-group` (broker socket group), `--broker` (default `/run/cyac/proxy.sock`).
+- **Daemon flags**: `--domain` (required), `--group` (API socket group), `--proxy-group` (broker socket group), `--broker` (default `/run/cyac/proxy.sock`), `--model-key-file` (Anthropic API key for [decision models](networking-and-services.md#approving-with-a-model)).
 - **CLI commands** talk to `$CYAC_SOCKET` (default `/run/cyac/cyac.sock`).
 - `cyac start` and `cyac stop` call `systemctl start|stop cybox@<name>`.
 - `cyac exec` and `cyac console` upgrade the HTTP connection to a raw terminal stream.
@@ -37,7 +37,7 @@ cyac unexpose web                     # remove all ports
 - Images may declare default ports with `cyac.nullvoid.space/expose.<name>=<port>` labels, read at seed time. CLI ports override matching labels.
 - `--public` disables token checks for the specified ports while still stripping proxy credentials. Running `expose` again without `--public` makes a port private.
 - `/__cyac/` belongs to the proxy on every host, public ones included: nothing under it reaches a box. A private host answers its login handoff there and **404** for the rest.
-- The root domain serves a splash page at `/`, login at `/__cyac/login`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
+- The root domain serves a splash page at `/`, login at `/__cyac/login`, [access requests](networking-and-services.md#access-requests) at `/__cyac/requests`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
 
 ### Timeouts, Security Headers, and Error Pages
 
@@ -57,6 +57,7 @@ Non-public hosts require a token scoped to the port (`<name>.<box>`), the box, o
 cyac token create web --note laptop                  # box-scoped, default 90d expiry
 cyac token create web app --expires 12h              # port-scoped (also supports 30d, never)
 cyac token create --tenant default
+cyac token create --approve                          # approves access requests, opens no hosts
 cyac token ls [web [app]]
 cyac token expire <id> [<in>]
 cyac token rm <id>

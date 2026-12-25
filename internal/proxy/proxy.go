@@ -268,6 +268,7 @@ type Backend interface {
 type Server struct {
 	Domain  string  // the root domain
 	Backend Backend // supplies routes, grants, and box connections
+	Access  Access  // approves requests; nil: not here
 
 	refreshMu sync.Mutex
 	tried     time.Time // last refresh
@@ -519,12 +520,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
 	if s.isRoot(r.Host) {
-		switch r.URL.Path {
-		case "/":
+		switch {
+		case r.URL.Path == "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(splash)
-		case loginPath:
+		case r.URL.Path == loginPath:
 			s.rootLogin(w, r)
+		case isRequestsPath(r.URL.Path):
+			s.serveRequests(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -588,8 +591,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, o
 // rootLogin is the root domain's login: it takes a token from a link
 // (GET ?token=, as `cyac token` prints) or the token page's form (POST),
 // keeps it in the root's cookie, and sends the browser on to host to
-// (with a ticket, see hop) if any token it has covers to. Without one, it
-// shows the token page.
+// (with a ticket, see hop) if any token it has covers to. Without to, it
+// goes on to next on the root itself. Without a token, it shows the token
+// page.
 func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 	q, ok := loginForm(w, r)
 	if !ok {
@@ -611,7 +615,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	have := rootTokens(r)
 	if tok != "" {
-		if !s.hasGrant(h, tok) {
+		if !s.hasGrant(h, tok) || to == "" && isRequestsPath(next) && !s.approves(tok) {
 			askToken(w, r, to, next, true)
 			return
 		}
@@ -624,7 +628,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 			askToken(w, r, "", next, false)
 			return
 		}
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	for _, t := range have {

@@ -40,6 +40,13 @@
 //	POST   /v1/tokens/{id}/expire    Expire
 //	DELETE /v1/tokens/{id}
 //
+//	GET    /v1/requests[?tenant=<t>]    → []Request, newest first
+//	POST   /v1/requests/{id}/approve    → Request
+//	POST   /v1/requests/{id}/deny       → Request
+//	GET    /v1/policies/{tenant}        → Policy
+//	PUT    /v1/policies/{tenant}        Policy
+//	DELETE /v1/policies/{tenant}
+//
 // Errors come back as a non-2xx status with an Error body, except inside
 // the exec and console streams.
 package api
@@ -223,6 +230,7 @@ type Token struct {
 	Box     string    `json:"box,omitempty"`
 	Port    string    `json:"port,omitempty"`
 	Edges   []string  `json:"edges,omitempty"`
+	Approve bool      `json:"approve,omitempty"` // approves access requests, and opens nothing
 	Secret  string    `json:"secret"`
 	Note    string    `json:"note,omitempty"`
 	Created time.Time `json:"created"`
@@ -234,12 +242,14 @@ type Token struct {
 }
 
 // NewToken makes a token: for every box of Tenant, or for Box (a full
-// name, which says the tenant), or for one named port of it.
+// name, which says the tenant), or for one named port of it. With Approve,
+// it approves the access requests of Tenant instead.
 type NewToken struct {
 	Tenant  string    `json:"tenant,omitempty"`
 	Box     string    `json:"box,omitempty"`
 	Port    string    `json:"port,omitempty"`
 	Edges   []string  `json:"edges,omitempty"`
+	Approve bool      `json:"approve,omitempty"`
 	Note    string    `json:"note,omitempty"`
 	Expires time.Time `json:"expires,omitzero"` // zero: never
 }

@@ -174,10 +174,12 @@ func serveEdge(o edgeServeOptions) error {
 
 	tb := edge.NewTunnelBackend(o.Domain)
 	var backend proxy.Backend = tb
+	var access proxy.Access // only this host's daemon decides, not a peer
 	if o.Broker != "" {
-		backend = &edge.MultiBackend{Local: &proxy.UnixBroker{Socket: o.Broker}, Tunnel: tb}
+		local := &proxy.UnixBroker{Socket: o.Broker}
+		backend, access = &edge.MultiBackend{Local: local, Tunnel: tb}, local
 	}
-	px := &proxy.Server{Domain: o.Domain, Backend: backend}
+	px := &proxy.Server{Domain: o.Domain, Backend: backend, Access: access}
 	tb.OnChange = func() {
 		if err := px.Refresh(); err != nil {
 			slog.Warn("edge refresh", "err", err)

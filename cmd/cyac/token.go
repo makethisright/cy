@@ -54,12 +54,22 @@ func tokenCmd() *cobra.Command {
 
 	var expires, note, tenant string
 	var tokenEdges []string
+	var approve bool
 	create := &cobra.Command{
-		Use:   "create (--tenant <tenant> | <box> [<pname>])",
-		Short: "Make a token for every box of a tenant, a box, or one named port of it",
+		Use:   "create (--tenant <tenant> | <box> [<pname>] | --approve [--tenant <tenant>])",
+		Short: "Make a token for every box of a tenant, a box, or one named port of it, or for approving requests",
 		Long: `Makes a token for every box of the tenant, a box, or one named port of it.
-It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
+It expires in ` + defaultExpiry + ` unless --expires says otherwise.
+
+With --approve, the token opens no hosts. Whoever has it can approve and
+revoke the access that boxes of the tenant (default: the context's)
+request. Don't store it in a box.`,
 		Args: func(cmd *cobra.Command, args []string) error {
+			if approve && len(args) > 0 {
+				return errors.New("--approve is for a tenant, not a box")
+			} else if approve {
+				return nil
+			}
 			if (tenant != "") == (len(args) > 0) || len(args) > 2 {
 				return errors.New("give --tenant, or a box and maybe a port")
 			}
@@ -67,7 +77,7 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 		},
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			req := api.NewToken{Tenant: tenant, Note: note, Edges: tokenEdges}
+			req := api.NewToken{Tenant: tenant, Note: note, Edges: tokenEdges, Approve: approve}
 			if len(args) > 0 {
 				req.Box = boxName(args[0])
 			}
@@ -75,6 +85,11 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 				req.Port = args[1]
 			}
 			var err error
+			if approve && tenant == "" {
+				if req.Tenant, _, err = currentTenant(); err != nil {
+					return err
+				}
+			}
 			if req.Expires, err = expiry(expires); err != nil {
 				return err
 			}
@@ -90,6 +105,8 @@ It expires in ` + defaultExpiry + ` unless --expires says otherwise.`,
 	create.Flags().StringVar(&note, "note", "", "what it's for, shown by ls")
 	create.Flags().StringVar(&tenant, "tenant", "", "open every box of this tenant")
 	create.Flags().StringSliceVar(&tokenEdges, "edge", nil, "scope this token to the named edge (repeatable; default local)")
+	create.Flags().BoolVar(&approve, "approve", false, "approve access requests of the tenant's boxes, and open no hosts")
+	create.MarkFlagsMutuallyExclusive("approve", "edge")
 	create.RegisterFlagCompletionFunc("tenant", completeTenant)
 	create.RegisterFlagCompletionFunc("edge", completeEdge)
 	create.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
@@ -179,6 +196,8 @@ func days(s string) (time.Duration, error) {
 // tokenScope is what t opens: "tenant default", "box web", "port app.web".
 func tokenScope(t api.Token) string {
 	switch {
+	case t.Approve:
+		return "approver of tenant " + t.Tenant
 	case t.Port != "":
 		return "port " + t.Port + "." + t.Box
 	case t.Box != "":

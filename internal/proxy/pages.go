@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/makethisright/cy/internal/api"
 )
 
 // The pages are built from web by nix/pages.nix. In a checkout, `nix run
 // .#pages` puts them here.
 //
-//go:embed pages/token.html pages/unavailable.html
+//go:embed pages/token.html pages/unavailable.html pages/requests.html
 var pageFS embed.FS
 
 // splash is what the bare root domain shows.
@@ -23,6 +25,7 @@ var splash []byte
 var (
 	tokenPage       = template.Must(template.ParseFS(pageFS, "pages/token.html"))
 	unavailablePage = template.Must(template.ParseFS(pageFS, "pages/unavailable.html"))
+	requestsPage    = template.Must(template.ParseFS(pageFS, "pages/requests.html"))
 )
 
 // page is what the pages show.
@@ -30,10 +33,12 @@ type page struct {
 	Code     int // the status code and its text, which the decoration shows
 	Status   string
 	Host     string // the host the page is about
-	Action   string // token: where the form posts
+	Action   string // token, requests: where the forms post
 	Next     string // token: where to go once in, on Host
 	Rejected bool   // token: a token was given, and it was wrong
 	Retry    bool   // unavailable: reload on a timer (only after a GET)
+	Error    string // requests: why the last change failed
+	Access   api.AccessPage
 }
 
 // pageCSP lets a page use its inline styles and fonts and post its form to

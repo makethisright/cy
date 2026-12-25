@@ -30,6 +30,10 @@ import (
 //	                            host whose port has changed since is refused,
 //	                            so a connection never lands in the proxy's
 //	                            pool under another port's key
+//	{"op":"access","access":{...}}
+//	                            a line of JSON: what the page for approving
+//	                            requests shows, or why a change failed (see
+//	                            Access)
 //
 // The daemon opens the connection from inside the box (see
 // driver.Runtime.Dial) and hands it over; it never carries the traffic.
@@ -47,17 +51,23 @@ type brokerRequest struct {
 	Edge string `json:"edge,omitempty"`
 	Host string `json:"host,omitempty"`
 	Port uint16 `json:"port,omitempty"`
+
+	Access *accessRequest `json:"access,omitempty"`
 }
 
 // ServeBroker answers the proxy on ln from t, opening connections with
-// dial.
-func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, error)) error {
-	return ServeBrokerFunc(ln, func(string) (*Table, error) { return t, nil }, dial)
+// dial. access approves requests.
+func ServeBroker(ln *net.UnixListener, t *Table, dial func(Target) (net.Conn, error), access Access) error {
+	return serveBroker(ln, func(string) (*Table, error) { return t, nil }, dial, access)
 }
 
 // ServeBrokerFunc answers broker requests on ln using tableFor(req.Edge)
-// to select the routing table for each request.
+// to select the routing table for each request. It approves no requests.
 func ServeBrokerFunc(ln *net.UnixListener, tableFor func(edge string) (*Table, error), dial func(Target) (net.Conn, error)) error {
+	return serveBroker(ln, tableFor, dial, nil)
+}
+
+func serveBroker(ln *net.UnixListener, tableFor func(edge string) (*Table, error), dial func(Target) (net.Conn, error), access Access) error {
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
@@ -65,14 +75,14 @@ func ServeBrokerFunc(ln *net.UnixListener, tableFor func(edge string) (*Table, e
 		}
 		go func() {
 			defer c.Close()
-			if err := broker(c, tableFor, dial); err != nil {
+			if err := broker(c, tableFor, dial, access); err != nil {
 				slog.Warn("proxy broker", "err", err)
 			}
 		}()
 	}
 }
 
-func broker(c *net.UnixConn, tableFor func(string) (*Table, error), dial func(Target) (net.Conn, error)) error {
+func broker(c *net.UnixConn, tableFor func(string) (*Table, error), dial func(Target) (net.Conn, error), access Access) error {
 	c.SetDeadline(time.Now().Add(30 * time.Second))
 	// A request is a short line; the proxy is not trusted with more.
 	line, err := bufio.NewReader(io.LimitReader(c, 1024)).ReadBytes('\n')
@@ -82,6 +92,9 @@ func broker(c *net.UnixConn, tableFor func(string) (*Table, error), dial func(Ta
 	var req brokerRequest
 	if err := json.Unmarshal(line, &req); err != nil {
 		return err
+	}
+	if req.Op == "access" && access != nil && req.Access != nil {
+		return serveAccess(c, access, *req.Access)
 	}
 	t, err := tableFor(req.Edge)
 	if err != nil {

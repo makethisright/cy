@@ -189,6 +189,22 @@ func (Runtime) Dial(m *driver.Machine, addr netip.AddrPort) (net.Conn, error) {
 	return agent.DialTCP(vsock(m), addr)
 }
 
+// Listen makes the socket that Cloud Hypervisor connects the VM's connections
+// to port to. An earlier daemon can have left one.
+func (Runtime) Listen(m *driver.Machine, port uint32) (net.Listener, error) {
+	path := fmt.Sprintf("%s_%d", vsock(m), port)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	// Closing it must not remove the socket of the box's next run.
+	ln.SetUnlinkOnClose(false)
+	return ln, nil
+}
+
 // Metrics come from the agent in the VM (see agent.ReadMetrics).
 func (Runtime) Metrics(m *driver.Machine) (cyacapi.Metrics, error) {
 	return agent.ReadMetrics(vsock(m))
