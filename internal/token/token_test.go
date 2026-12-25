@@ -22,6 +22,7 @@ func TestScope(t *testing.T) {
 		{port, "b", "pi", false, true},
 		{port, "b", "web", false, false},
 		{port, "a", "pi", false, false},
+		{Scope{Tenant: "default", Approve: true}, "a", "web", false, false},
 	} {
 		tn := "default"
 		if c.tenantX {
@@ -128,9 +129,24 @@ func TestEdges(t *testing.T) {
 	}
 }
 
-func TestMigrateEdges(t *testing.T) {
+func TestApprove(t *testing.T) {
+	s, _ := openTestStore(t)
+	if _, err := s.Create(Scope{Tenant: "default", Approve: true}, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sc := range []Scope{{Tenant: "default", Box: "b", Approve: true}, {Tenant: "default", Edges: []string{"edge"}, Approve: true}} {
+		if _, err := s.Create(sc, "", time.Time{}); err == nil {
+			t.Errorf("made %+v", sc)
+		}
+	}
+	if ts, err := s.List(); err != nil || len(ts) != 1 || !ts[0].Approve || ts[0].String() != "approver of tenant default" {
+		t.Errorf("%+v, %v", ts, err)
+	}
+}
+
+func TestMigrate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
-	// Simulate a pre-edges schema, then open with Open to verify migration.
+	// Simulate the first schema, then open with Open to verify migration.
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +172,7 @@ func TestMigrateEdges(t *testing.T) {
 	}
 	defer s.Close()
 	ts, err := s.List()
-	if err != nil || len(ts) != 1 || !ts[0].ForEdge("local") || ts[0].ForEdge("edge") {
+	if err != nil || len(ts) != 1 || !ts[0].ForEdge("local") || ts[0].ForEdge("edge") || ts[0].Approve {
 		t.Fatalf("migrated list: %+v %v", ts, err)
 	}
 }

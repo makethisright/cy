@@ -77,6 +77,14 @@ func TestObjectCommands(t *testing.T) {
 		}},
 		{args: "detach dev vpn a.com b.com", want: []string{"DELETE /v1/objects/cynetwork/dev.acme/routes?name=a.com&name=b.com&service=vpn"}},
 		{args: "tenant new lab", want: []string{"POST /v1/tenants/lab"}},
+		{args: "request approve #3", want: []string{"POST /v1/requests/3/approve"}},
+		{args: "request deny 3", want: []string{"POST /v1/requests/3/deny"}},
+		{args: "request deny 3/../4", err: "bad request id"},
+		{args: "request policy set --model m --prompt rules", want: []string{`PUT /v1/policies/acme {"model":"m","prompt":"rules"}`}},
+		{args: "request policy set --model m", err: "at least one of the flags"},
+		{args: "request policy rm --tenant lab", want: []string{"DELETE /v1/policies/lab"}},
+		{args: "token create --approve --expires never", want: []string{`POST /v1/tokens {"tenant":"acme","approve":true}`}},
+		{args: "token create web --approve", err: "not a box"},
 	} {
 		t.Run(c.args, func(t *testing.T) {
 			got := fakeDaemon(t, map[string]string{"/v1/objects/cynetwork?tenant=acme": c.networks})

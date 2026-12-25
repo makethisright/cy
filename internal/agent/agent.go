@@ -154,6 +154,10 @@ const PowerOffSignal = syscall.Signal(38)
 // Port is the single vsock port the guest agent's HTTP server listens on.
 const Port = 52
 
+// MCPPort is the vsock port of the host where a box reaches its MCP server
+// (see docs/specs/access-requests.md).
+const MCPPort = 53
+
 // TCPUpgrade is the HTTP Upgrade token for raw TCP forwarding (/dial).
 const TCPUpgrade = "cyac-tcp"
 

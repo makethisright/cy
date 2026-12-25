@@ -46,7 +46,7 @@ buildGoModule {
     ];
   };
   ldflags = [ "-X main.version=${version}" ];
-  vendorHash = "sha256-+T8921Y2Lq4+W52GINXNdjJjapYlvKQnN2cqDmDhjFk=";
+  vendorHash = "sha256-qoIoeOFfjrsFZxcQ1aCi3uuv3/nY/bzk1BIg19WgHM0=";
   subPackages = [
     "cmd/cyac"
     "cmd/cyac-init"

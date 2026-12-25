@@ -39,6 +39,7 @@ import (
 	"github.com/makethisright/cy/internal/client"
 	"github.com/makethisright/cy/internal/conf"
 	"github.com/makethisright/cy/internal/credential"
+	"github.com/makethisright/cy/internal/decision"
 	"github.com/makethisright/cy/internal/dns"
 	"github.com/makethisright/cy/internal/driver"
 	"github.com/makethisright/cy/internal/egress"
@@ -97,7 +98,7 @@ under the ZFS dataset $CYAC_ZFS (e.g. rpool/cyac).`,
 	root.AddCommand(objectCmds()...)
 	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
-	root.AddCommand(tokenCmd(), credentialCmd(), edgeCmd())
+	root.AddCommand(tokenCmd(), credentialCmd(), requestCmd(), edgeCmd())
 	root.AddCommand(hostCmds()...)
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
@@ -131,6 +132,7 @@ The first start imports the files that were in $CYAC_CONF (default
 	f.StringVar(&d.Broker, "broker", proxy.DefaultBroker, "the broker socket")
 	f.StringVar(&d.EdgeGroup, "edge-group", "", "let this group, the edge connector's, use the edge broker socket (root only if empty)")
 	f.StringVar(&d.EdgeBroker, "edge-broker", proxy.DefaultEdgeBroker, "the edge broker socket (empty to disable)")
+	f.StringVar(&d.ModelKey, "model-key-file", "", "file with the Anthropic API key for decision models (see cyac request policy)")
 
 	var p proxyOptions
 	proxyCmd := &cobra.Command{
@@ -396,6 +398,7 @@ type daemonOptions struct {
 	Broker     string
 	EdgeGroup  string // of the edge broker socket
 	EdgeBroker string
+	ModelKey   string // file with the API key for decision models
 }
 
 // daemon owns the state directory: it serves the API on the unix socket,
@@ -469,6 +472,9 @@ func daemon(socket string, o daemonOptions) error {
 		// Not self: the Nix package wraps cyac, for its PATH.
 		Cyac: filepath.Join(filepath.Dir(self), "cyac"),
 	}
+	if o.ModelKey != "" {
+		srv.Decider = decision.Anthropic{KeyFile: o.ModelKey}
+	}
 	edgeTableFor := func(edge string) (*proxy.Table, error) {
 		if edge == "" {
 			edge = proxy.RemoteEdge
@@ -492,6 +498,7 @@ func daemon(socket string, o daemonOptions) error {
 		return et, nil
 	}
 	every(context.Background(), 5*time.Second, srv.SyncBoxFiles)
+	every(context.Background(), 5*time.Second, srv.SyncMCP)
 	every(context.Background(), server.MetricsEvery, srv.PollMetrics)
 	slog.Info("API listening", "socket", socket)
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
@@ -508,7 +515,7 @@ func daemon(socket string, o daemonOptions) error {
 		return err
 	}
 	slog.Info("proxy broker listening", "socket", o.Broker)
-	go func() { log.Fatal(proxy.ServeBroker(bl, table, dialBox)) }()
+	go func() { log.Fatal(proxy.ServeBroker(bl, table, dialBox, srv)) }()
 	if o.EdgeBroker != "" {
 		ebl, err := listenUnix(o.EdgeBroker, o.EdgeGroup)
 		if err != nil {
@@ -577,7 +584,8 @@ func serveProxy(o proxyOptions) error {
 	setupLog()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	px := &proxy.Server{Domain: o.Domain, Backend: &proxy.UnixBroker{Socket: o.Broker}}
+	broker := &proxy.UnixBroker{Socket: o.Broker}
+	px := &proxy.Server{Domain: o.Domain, Backend: broker, Access: broker}
 	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http", ":80", "https", ":443", "broker", o.Broker)
 	return serveHTTPProxy(ctx, o, px, nil, nil)
 }

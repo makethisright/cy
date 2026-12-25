@@ -30,7 +30,7 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 	}
 	out := []api.Token{}
 	for _, t := range toks {
-		if box == "" || (t.Tenant == conf.TenantOf(box) && (t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port))) {
+		if box == "" || (!t.Approve && t.Tenant == conf.TenantOf(box) && (t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port))) {
 			out = append(out, s.apiToken(t, routes))
 		}
 	}
@@ -42,7 +42,11 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Token {
 	v := api.Token{
 		ID: t.ID, Tenant: t.Tenant, Box: t.Box, Port: t.Port, Edges: t.Edges, Secret: t.Secret, Note: t.Note,
-		Created: t.Created, Expires: t.Expires, Hosts: []string{},
+		Created: t.Created, Expires: t.Expires, Hosts: []string{}, Approve: t.Approve,
+	}
+	if t.Approve {
+		v.Login = proxy.ApproverURL(s.Domain, t.Secret)
+		return v
 	}
 	var fallbackDomain, hostDomain string
 	for _, ep := range s.activeEndpoints() {
@@ -96,8 +100,10 @@ func (s *Server) createToken(r *http.Request) (any, error) {
 			return nil, fmt.Errorf("unsupported edge name %q", e)
 		}
 	}
-	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges)}
+	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges), Approve: req.Approve}
 	switch {
+	case sc.Approve && (sc.Box != "" || sc.Port != "" || len(sc.Edges) > 0):
+		return nil, errors.New("a token for approving is for a tenant, and takes no box, port or edge")
 	case sc.Port != "" && sc.Box == "":
 		return nil, errors.New("a port needs its box")
 	case sc.Port != "" && !conf.ValidName(sc.Port):

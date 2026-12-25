@@ -154,6 +154,17 @@ in
       '';
     };
 
+    decisionModel.apiKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/secrets/anthropic-api-key";
+      description = ''
+        File with the Anthropic API key that tenants' decision models use
+        (`cyac request policy`). A path as a string, read at runtime through
+        systemd's LoadCredential, so it stays out of the nix store.
+      '';
+    };
+
     proxy = {
       domain = lib.mkOption {
         type = lib.types.str;
@@ -471,7 +482,14 @@ in
               "--edge-group"
               "cyac-edge"
             ]
+            ++ lib.optionals (cfg.decisionModel.apiKeyFile != null) [
+              "--model-key-file"
+              "%d/model.key"
+            ]
           );
+          LoadCredential = lib.mkIf (
+            cfg.decisionModel.apiKeyFile != null
+          ) "model.key:${cfg.decisionModel.apiKeyFile}";
           RuntimeDirectory = "cyac";
           # The sockets inside are 0660 root:cyac, root:cyac-proxy, and root:cyac-edge.
           RuntimeDirectoryMode = "0755";

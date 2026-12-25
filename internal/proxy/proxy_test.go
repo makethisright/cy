@@ -58,7 +58,7 @@ func startTestBroker(t *testing.T, table *Table, dial func(Target) (net.Conn, er
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go ServeBroker(ln, table, dial)
+	go ServeBroker(ln, table, dial, nil)
 	return sock
 }
 

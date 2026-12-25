@@ -194,3 +194,19 @@ func tenantCredentials(tenant string) []string {
 	}
 	return out
 }
+
+// completeRequest completes the first argument with the pending requests.
+func completeRequest(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var reqs []api.Request
+	ask("/v1/requests", &reqs)
+	var out []string
+	for _, r := range reqs {
+		if r.Status == api.Pending {
+			out = append(out, cobra.CompletionWithDesc(strconv.FormatInt(r.ID, 10), r.Box+": "+strings.Join(r.Names, " ")))
+		}
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}

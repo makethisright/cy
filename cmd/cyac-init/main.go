@@ -32,6 +32,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		fatal(serveAgent())
 	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		fatal(connectMCP())
+	}
 	if len(os.Args) > 2 && os.Args[1] == "exec" {
 		fatal(execResetOOM(os.Args[2:]))
 	}

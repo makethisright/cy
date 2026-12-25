@@ -74,13 +74,20 @@ func parseRoute(v string) (Route, error) {
 	if !ok || !ValidName(service) {
 		return Route{}, bad("Route", v, "want <name>|default service:<name>")
 	}
-	name := strings.TrimSuffix(strings.ToLower(words[0]), ".")
-	if name == defaultRoute {
-		name = ""
-	} else if len(name) > 253 || !hostname.MatchString(name) {
+	if strings.EqualFold(strings.TrimSuffix(words[0], "."), defaultRoute) {
+		return Route{"", service}, nil
+	}
+	name, ok := DNSName(words[0])
+	if !ok {
 		return Route{}, bad("Route", v, "want a full DNS name or default")
 	}
 	return Route{name, service}, nil
+}
+
+// DNSName is s the way a Route has it, if it is a full DNS name.
+func DNSName(s string) (name string, ok bool) {
+	name = strings.TrimSuffix(strings.ToLower(s), ".")
+	return name, len(name) <= 253 && hostname.MatchString(name)
 }
 
 func parseRoutes(f *fields, ref func(string) string) []Route {
@@ -109,6 +116,17 @@ func (o Object) RouteName() string {
 		return defaultRoute
 	}
 	return NameOf(o.Name) + "." + Domain
+}
+
+// RouteTo is the service, by its name in o's tenant, that o's route for name
+// leads to, if it has one.
+func (o Object) RouteTo(name string) (service string, ok bool) {
+	for _, v := range o.Get("Route") {
+		if r, err := parseRoute(v); err == nil && r.Name == name {
+			return r.Service, true
+		}
+	}
+	return "", false
 }
 
 // Attach adds a route to service, which is in o's tenant, for each of names,

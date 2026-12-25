@@ -76,6 +76,17 @@ type Server struct {
 
 	endpointMu sync.RWMutex
 	remotes    map[string]endpoint
+
+	// Decider asks the tenants' decision models; nil: people decide.
+	Decider Decider
+
+	decideMu sync.Mutex // serializes decisions on requests
+	waitMu   sync.Mutex
+	judging  map[int64]bool // the requests that a decision model works on
+	decided  chan struct{}  // closed when a request is decided or its model is done
+
+	mcpMu  sync.Mutex
+	mcpFor map[string]net.Listener // by box (see SyncMCP)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -112,6 +123,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tokens", jsonHandler(s.createToken))
 	mux.HandleFunc("POST /v1/tokens/{id}/expire", jsonHandler(s.expireToken))
 	mux.HandleFunc("DELETE /v1/tokens/{id}", jsonHandler(s.deleteToken))
+	mux.HandleFunc("GET /v1/requests", jsonHandler(s.listRequests))
+	mux.HandleFunc("POST /v1/requests/{id}/approve", jsonHandler(s.decideRequest(true)))
+	mux.HandleFunc("POST /v1/requests/{id}/deny", jsonHandler(s.decideRequest(false)))
+	mux.HandleFunc("GET /v1/policies/{tenant}", jsonHandler(s.showPolicy))
+	mux.HandleFunc("PUT /v1/policies/{tenant}", jsonHandler(s.setPolicy))
+	mux.HandleFunc("DELETE /v1/policies/{tenant}", jsonHandler(s.setPolicy))
 	mux.HandleFunc("GET /v1/endpoints", jsonHandler(func(*http.Request) (any, error) { return s.endpointStatuses(), nil }))
 	mux.HandleFunc("PUT /v1/endpoints/{name}", jsonHandler(s.attachEndpoint))
 	mux.HandleFunc("DELETE /v1/endpoints/{name}", jsonHandler(s.detachEndpoint))

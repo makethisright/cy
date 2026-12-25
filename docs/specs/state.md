@@ -25,6 +25,8 @@ Not in v1: applying a directory of files, per-tenant limits, a history of change
 | `leases` | The number that each object has in each pool, and when a free number was freed. |
 | `exposed_ports` | The ports that `cyac expose` serves. |
 
+Version 2 adds the tables of [access requests](access-requests.md#state).
+
 `settings` contains the same keys as the files did, such as `Image` and `Route`. Package `conf` still parses and checks them, so there is one definition of a valid object. A typed column for each key would be a second one.
 
 Only the daemon opens the database. It has one connection, and each change is one transaction.

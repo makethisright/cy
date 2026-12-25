@@ -56,6 +56,8 @@ The module configures the host for `cyac`:
             defaults.email = "you@example.com";
           };
           # Neutral login and error pages: services.cyac.proxy.theme = "cy";
+          # Decision models for access requests:
+          # services.cyac.decisionModel.apiKeyFile = "/run/secrets/anthropic-api-key";
           # Offline hosts: services.cyac.proxy.localCA.enable = true;
           # Optional (must be set together): certFile (Nix path) and
           # keyFile (runtime path string outside the Nix store).
@@ -97,6 +99,7 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 - ZFS zvol disks on a real ZFS host, including `cyac rm --purge`.
 - Routes with VMs. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
 - Exec over vsock and agent-driven stop under Cloud Hypervisor.
+- [Access requests](networking-and-services.md#access-requests) from a VM, and with a real decision model. `go test` runs the MCP server over a Unix socket, and the model's client against a fake API.
 - Online disk growth in a VM.
 - `exeuntu` `/etc/fstab` compatibility with a bare ext4 `/dev/vda`.
 - Real ACME issuance and non-root `cyac` group socket access.
