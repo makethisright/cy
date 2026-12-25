@@ -443,6 +443,11 @@ esac
 			if rec, err := start(); err == nil && (tc.cut == "after" || rec.ImageID == id.String()) {
 				t.Fatalf("started on %+v, though the reseed was cut short", rec)
 			}
+			if tc.cut == "after" {
+				if err := (&Runner{State: dir}).MarkReseed(tc.old.Name, api.Reseed{Force: true}); err == nil {
+					t.Error("cyac reseed was accepted, though finishing the reseed would drop it")
+				}
+			}
 			t.Setenv("CUT", "")
 			rec, err := start()
 			if err != nil {

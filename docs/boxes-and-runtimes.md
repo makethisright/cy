@@ -42,7 +42,7 @@ Unless `Root=keep` or the image label `cyac.nullvoid.space/root=keep` is set (or
 - If the box is stopped, the reseed occurs on its next start.
 - `--force` reseeds even if the digest did not change.
 - While `prev` holds data not yet copied to the box's volumes, `cyac reseed` fails with or without `--force`. `--force --destructive` reseeds anyway and discards that data.
-- `cyac reseed` fails if the box has no disk yet and does nothing if `Image=` is unset.
+- `cyac reseed` fails if the box has no disk yet or if an earlier reseed hasn't finished (start the box first), and does nothing if `Image=` is unset.
 
 `Root=replace` overrides `cyac.nullvoid.space/root=keep`, and `cyac reseed` overrides both. Services reseed by the same start-time rules, but `cyac reseed` targets boxes only.
 

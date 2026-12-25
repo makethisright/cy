@@ -242,7 +242,9 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if err := st.Recover(name); err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(st.NextRecord(name)); err == nil {
+		if pending, err := reseedPending(st, name); err != nil {
+			return nil, err
+		} else if pending {
 			if err := finishReseed(st, name, raw); err != nil {
 				return nil, err
 			}
@@ -270,8 +272,8 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 			if rerr := st.Recover(name); rerr != nil {
 				return nil, errors.Join(err, rerr)
 			}
-			if _, serr := os.Stat(st.NextRecord(name)); serr == nil {
-				return nil, err // the disk was replaced: the next start finishes the reseed
+			if pending, perr := reseedPending(st, name); pending || perr != nil {
+				return nil, errors.Join(err, perr) // the disk was replaced: the next start finishes the reseed
 			}
 			log.Printf("reseeding %s failed, starting it on %s as it is: %v", name, b.ImageID, err)
 			return &b, st.Grow(name, int64(diskMB)<<20)
@@ -294,6 +296,16 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		return nil, err
 	}
 	return b, saveImage(meta, b)
+}
+
+// reseedPending says whether NextRecord is there: a reseed of name hasn't
+// finished.
+func reseedPending(st box.Store, name string) (bool, error) {
+	_, err := os.Stat(st.NextRecord(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // finishReseed records that the disk NextRecord describes replaced the
@@ -426,6 +438,12 @@ func (r *Runner) MarkReseed(name string, req api.Reseed) error {
 	b, err := loadImage(imagePath(st, name))
 	if err != nil {
 		return fmt.Errorf("%s has no disk yet: %w", name, err)
+	}
+	// Finishing that reseed removes the marker, and this request with it.
+	if pending, err := reseedPending(st, name); err != nil {
+		return err
+	} else if pending {
+		return fmt.Errorf("a reseed of %s hasn't finished; start it first", name)
 	}
 	mark := ""
 	switch {

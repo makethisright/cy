@@ -30,7 +30,9 @@ func (r *Runner) ExportBox(name string) (*Export, error) {
 		return nil, fmt.Errorf("%s has no disk yet: %w", name, err)
 	}
 	// The new disk isn't exported, so an import couldn't tell whether it was swapped in.
-	if _, err := os.Stat(st.NextRecord(name)); err == nil {
+	if pending, err := reseedPending(st, name); err != nil {
+		return nil, err
+	} else if pending {
 		return nil, fmt.Errorf("a reseed of %s hasn't finished; start it first", name)
 	}
 	snap := "cyac-export-" + strconv.FormatInt(time.Now().UnixNano(), 10)
