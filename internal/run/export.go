@@ -1,9 +1,11 @@
 package run
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +123,9 @@ func (i *Import) Finish(snap string, id Identity) error {
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			return fmt.Errorf("the export's %s isn't a regular file", e.Name())
+		}
+		if e.Name() == filepath.Base(st.NextRecord(name)) {
+			return errors.New("the box was exported during a reseed; start it and export it again")
 		}
 	}
 	if !st.Exists(name, box.Root) {

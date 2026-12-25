@@ -353,16 +353,19 @@ func TestReseedWhy(t *testing.T) {
 	}{
 		{api.Reseed{}, "", false},
 		{api.Reseed{Force: true}, "force", false},
-		{api.Reseed{Force: true, Destructive: true}, "destructive", true},
+		{api.Reseed{Destructive: true}, "", false},
+		{api.Reseed{Force: true, Destructive: true}, "", true},
 	} {
 		if err := r.MarkReseed("a", tc.req); (err == nil) != tc.ok {
 			t.Errorf("%+v while filling: %v", tc.req, err)
 		}
-		if err := os.WriteFile(reseedPath(st, "a"), []byte(tc.mark), 0o600); err != nil {
-			t.Fatal(err)
+		if !tc.ok { // a marker left from before
+			if err := os.WriteFile(reseedPath(st, "a"), []byte(tc.mark), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if why, _, err := reseedWhy(context.Background(), st, "a", conf.Workload{Image: "img:1"}, filling); err != nil || (why != "") != tc.ok {
-			t.Errorf("start marked %q while filling: got %q, %v", tc.mark, why, err)
+			t.Errorf("start after %+v while filling: got %q, %v", tc.req, why, err)
 		}
 	}
 }
@@ -437,7 +440,9 @@ esac
 				return image(context.Background(), st, tc.old.Name, conf.Workload{Image: img}, 1, true)
 			}
 			t.Setenv("CUT", tc.cut)
-			start()
+			if rec, err := start(); err == nil && rec.ImageID == id.String() {
+				t.Fatal("the reseed wasn't cut short")
+			}
 			t.Setenv("CUT", "")
 			rec, err := start()
 			if err != nil {

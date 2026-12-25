@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -89,9 +88,6 @@ func boxCmds() []*cobra.Command {
 
 	var req api.Reseed
 	reseed := boxAction("reseed", "Seed a box's disk again from its Image=", func(a string) error {
-		if req.Destructive && !req.Force {
-			return errors.New("--destructive requires --force")
-		}
 		return apiClient().Do("POST", boxPath(a, "/reseed"), req, nil)
 	})
 	reseed.Long = `Seeds the box's disk again from its Image= if that now resolves to another

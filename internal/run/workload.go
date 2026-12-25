@@ -425,7 +425,9 @@ func (r *Runner) MarkReseed(name string, req api.Reseed) error {
 	}
 	mark := ""
 	switch {
-	case req.Force && req.Destructive:
+	case req.Destructive && !req.Force:
+		return errors.New("--destructive requires --force")
+	case req.Destructive:
 		mark = "destructive"
 	case b.FillFrom != "":
 		return fmt.Errorf("the old disk of %s still holds data not yet copied to its volumes; `cyac reseed --force --destructive %s` discards it", name, name)
