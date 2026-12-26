@@ -61,6 +61,7 @@ func (s *Server) Handlers() (api, pages http.Handler) {
 	mux.HandleFunc("GET /v1/boxes", httpapi.JSON(s.list))
 	mux.HandleFunc("POST /v1/boxes/{name}/start", httpapi.JSON(s.unit("start")))
 	mux.HandleFunc("POST /v1/boxes/{name}/stop", httpapi.JSON(s.unit("stop")))
+	mux.HandleFunc("POST /v1/boxes/{name}/kill", httpapi.JSON(s.kill))
 	mux.HandleFunc("POST /v1/boxes/{name}/restart", httpapi.JSON(s.unit("restart")))
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
@@ -153,6 +154,23 @@ func (s *Server) unit(verb string) func(*http.Request) (any, error) {
 		}
 		return nil, s.Systemctl(verb, units.Name(conf.KindBox, name))
 	}
+}
+
+// kill ends the box's VM, and waits until its unit has cleaned up. A stop that
+// still waits for the VM ends too.
+func (s *Server) kill(r *http.Request) (any, error) {
+	name := r.PathValue("name")
+	if err := s.hasBox(name); err != nil {
+		return nil, err
+	}
+	rt, vm := s.Run.Running(name)
+	if rt == nil {
+		return nil, fmt.Errorf("%s: %w", name, core.ErrNotRunning)
+	}
+	if err := rt.Kill(vm); err != nil {
+		return nil, err
+	}
+	return nil, s.Systemctl("stop", units.Name(conf.KindBox, name))
 }
 
 // reseed asks for the box's disk to be seeded again on its next start,

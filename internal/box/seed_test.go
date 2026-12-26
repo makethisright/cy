@@ -150,7 +150,7 @@ func TestImagesInconsistent(t *testing.T) {
 		if tc.file {
 			os.WriteFile(i.file(id), []byte("{}"), 0o600)
 		}
-		if _, _, err := i.get(nil, id); err == nil {
+		if _, _, err := i.get(t.Context(), nil, id); err == nil {
 			t.Errorf("%s: no error", tc.name)
 		}
 		if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "create") || strings.Contains(string(calls), "destroy") {

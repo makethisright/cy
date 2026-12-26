@@ -25,6 +25,7 @@
 //	GET    /v1/boxes                 → []Box
 //	POST   /v1/boxes/{name}/start    systemctl start cradle-box@<name>
 //	POST   /v1/boxes/{name}/stop     systemctl stop cradle-box@<name>
+//	POST   /v1/boxes/{name}/kill     ends the VM at once, then systemctl stop
 //	POST   /v1/boxes/{name}/restart  systemctl restart cradle-box@<name>
 //	PUT    /v1/boxes/{name}/route    Expose → Exposed
 //	DELETE /v1/boxes/{name}/route[?port=<p>...][&endpoint=<e>...]

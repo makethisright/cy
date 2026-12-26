@@ -59,6 +59,13 @@ func boxCmds() []*cobra.Command {
 	stop := boxAction("stop", "Stop a box", func(a string) error {
 		return apiClient().Do("POST", boxPath(a, "/stop"), nil, nil)
 	})
+	kill := boxAction("kill", "End a box at once, without shutting it down", func(a string) error {
+		return apiClient().Do("POST", boxPath(a, "/kill"), nil, nil)
+	})
+	kill.Long = `Ends the box's VM at once, as if its power were cut. What the box hasn't
+written to its disks yet is lost. Use it when a box doesn't shut down: it
+also ends a cradle stop that is still waiting. It fails while the VM doesn't
+run, as when the box's disks are still being prepared.`
 	restart := boxAction("restart", "Stop and start a box, which gives it its new settings", func(a string) error {
 		return apiClient().Do("POST", boxPath(a, "/restart"), nil, nil)
 	})
@@ -202,7 +209,7 @@ reseed. A box whose Image= was pruned unpacks it again.`,
 		},
 	}
 
-	return []*cobra.Command{ls, start, stop, restart, execCmd, console, reseed, prune, expose, unexpose, routes}
+	return []*cobra.Command{ls, start, stop, kill, restart, execCmd, console, reseed, prune, expose, unexpose, routes}
 }
 
 func percent(n, size uint64) string {

@@ -1,6 +1,8 @@
 package box
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -54,16 +56,29 @@ func makeVolume(vol string, args ...string) error {
 }
 
 // formatExt4 creates a sparse zvol of size bytes and formats it with
-// mkfs.ext4, destroying the zvol if mkfs fails.
-func formatExt4(vol string, size int64, mkfsArgs ...string) error {
+// mkfs.ext4, destroying the zvol if mkfs fails or ctx ends.
+func formatExt4(ctx context.Context, vol string, size int64, mkfsArgs ...string) error {
 	if err := makeVolume(vol, "create", "-s", "-V", strconv.FormatInt(size, 10), "-o", "volmode=dev", vol); err != nil {
 		return err
 	}
-	if err := sh.Run("mkfs.ext4", append(mkfsArgs, device(vol))...); err != nil {
-		sh.Run("zfs", "destroy", vol)
-		return err
+	if err := sh.RunContext(ctx, "mkfs.ext4", append(mkfsArgs, device(vol))...); err != nil {
+		return errors.Join(err, discard(vol))
 	}
 	return nil
+}
+
+// discard destroys vol, a zvol that was just written. udev opens it for a
+// moment to probe it, and it is busy meanwhile.
+func discard(vol string) error {
+	var err error
+	for range 50 {
+		err = sh.Run("zfs", "destroy", vol)
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return err
 }
 
 // DevDir is where udev links zvols by name.
@@ -86,7 +101,11 @@ func (s Store) HasDataset(name string) (bool, error) { return exists(s.dataset(n
 
 // DestroyAll destroys name's dataset, with its disks and files.
 func (s Store) DestroyAll(name string) error {
-	return sh.Run("zfs", "destroy", "-r", s.dataset(name))
+	if err := sh.Run("zfs", "destroy", "-r", s.dataset(name)); err != nil {
+		return err
+	}
+	os.Remove(s.Files(name)) // the mount point, which zfs can leave behind
+	return nil
 }
 
 // exists reports whether ds exists, failing when zfs can't say.

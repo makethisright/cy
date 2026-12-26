@@ -47,6 +47,8 @@ type Runtime interface {
 	Start(m *Machine) error
 	// Stop asks the box's init for a clean shutdown, then forces it.
 	Stop(m *Machine) error
+	// Kill ends the box at once, as if its power were cut.
+	Kill(m *Machine) error
 	Running(m *Machine) bool
 	// Command returns a command that runs args inside the box when started
 	// with a terminal on its stdio (the daemon attaches a pty).

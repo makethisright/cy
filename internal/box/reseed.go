@@ -27,13 +27,13 @@ import (
 // swapped in by renaming, so the old one is untouched until then, and it
 // stays as prev until the next reseed. The box must not be running.
 // save, called once the new disk is ready, writes b to NextRecord.
-func (s Store) Reseed(b *Record, sizeBytes int64, save func() error) error {
+func (s Store) Reseed(ctx context.Context, b *Record, sizeBytes int64, save func() error) error {
 	if err := s.Recover(b.Name); err != nil {
 		return err
 	}
 	s.op(api.OpReseeding)
 	root, nextVol, prev := s.volume(b.Name, Root), s.volume(b.Name, next), s.volume(b.Name, Prev)
-	if err := s.seed(b, nextVol, sizeBytes); err != nil {
+	if err := s.seed(ctx, b, nextVol, sizeBytes); err != nil {
 		s.Destroy(b.Name, next)
 		return err
 	}
