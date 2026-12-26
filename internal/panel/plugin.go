@@ -41,13 +41,15 @@ type Plugin struct {
 	boxes    core.Boxes
 	admins   Admins
 	secrets  Secrets
+	creds    Credentials
 	types    []conf.ServiceType
 }
 
 // New returns a panel Plugin. If admins is nil, no routes are registered. If
-// secrets is nil, the panel can't change services or secrets.
-func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins, secrets Secrets, types ...conf.ServiceType) *Plugin {
-	return &Plugin{objects, firewall, services, boxes, admins, secrets, types}
+// secrets is nil, the panel can't change services or secrets. If creds is nil,
+// it has no credentials.
+func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins, secrets Secrets, creds Credentials, types ...conf.ServiceType) *Plugin {
+	return &Plugin{objects, firewall, services, boxes, admins, secrets, creds, types}
 }
 
 func (p *Plugin) Routes(_, pages *http.ServeMux) {
@@ -68,6 +70,10 @@ func (p *Plugin) Routes(_, pages *http.ServeMux) {
 	pages.HandleFunc("POST "+Path+"/boxes/{name}/remove", p.action(p.removeBox))
 	pages.HandleFunc("POST "+Path+"/boxes/{name}/{action}", p.action(p.runBox))
 	pages.HandleFunc("POST "+Path+"/services/{name}/restart", p.action(p.restartService))
+	if p.creds != nil {
+		pages.HandleFunc("POST "+Path+"/credentials", p.action(p.setCredential))
+		pages.HandleFunc("POST "+Path+"/credentials/remove", p.action(p.removeCredential))
+	}
 	if p.secrets == nil {
 		return
 	}

@@ -1,6 +1,6 @@
 # Admin Panel
 
-The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, routes, prefab services and secrets, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
+The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, routes, prefab services, secrets and credentials, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
 
 The panel is served at `https://<root domain>/__cradle/panel` on the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli) endpoint. The NixOS module sets `--pages` to the endpoint of `proxy.domain`.
 
@@ -29,6 +29,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 | Make a service with `Type=` | Click **New service**. |
 | Change or remove a service with `Type=` | Select the service. |
 | Add, replace or remove a secret | Open **Secrets**. |
+| Set, replace or remove a credential | Select the box, or open **Secrets**. |
 
 - These actions match the corresponding `cradle` commands. The daemon logs each action with the acting token or user, without secret values.
 - Before changing a route, the dialog shows which boxes are affected. Changing or removing a `default` route requires a second confirmation.
@@ -64,6 +65,16 @@ The panel manages the same [secrets](networking-and-services.md#secrets) as `cra
 - The panel accepts single-line values. For multi-line values, use `cradle secret set`.
 - Replacing a secret restarts the running services that use it.
 - Whoever has the `admin` grant can send any secret of the tenant to an upstream of their own. If they shouldn't have a secret, put it into another tenant.
+
+### Credentials
+
+The panel manages the same [credentials](boxes-and-runtimes.md#credentials) as `cradle credential`, for one box or for all boxes of the tenant.
+
+- The details of a box list the credentials that its image declares, and whether each one is set. A box shows them after its first start.
+- **Override** sets a credential for one box, which it then gets instead of the one for all boxes.
+- **Secrets** lists all credentials of the tenant, and which boxes use them. The page never shows their values.
+- A value can have several lines. The page adds a line break at the end of such a value if there is none.
+- The credentials of a box that can't be used, or that was removed without destroying its disks, are listed, but can't be changed.
 
 ## Problems
 

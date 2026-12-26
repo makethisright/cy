@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/makethisright/cradle/internal/core/boxes"
 	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
+	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/secret"
 	"github.com/makethisright/cradle/internal/state"
@@ -79,6 +81,11 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 		return nil
 	})
 	secrets := secret.New(secret.Store{Dir: filepath.Join(dir, "secrets")}, objs, objs)
+	image := filepath.Join(dir, "disks", "web", "image.json")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(image), 0o700), os.WriteFile(image, []byte(`{"credentials": ["key", "other"], "credential_about": {"key": "<i>a key</i>"}}`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	creds := credential.New(credential.Store{Dir: filepath.Join(dir, "credentials")}, objs, bx)
 	object := func(kind, name string, settings ...string) conf.Object {
 		o := conf.Object{Kind: kind, Name: name}
 		for _, s := range settings {
@@ -104,7 +111,7 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 	}
 	bx.Report("web", api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "<b>boom</b>"})
 	mux := http.NewServeMux()
-	New(objs, &firewall.Firewall{Objects: objs}, objs, bx, who, secrets, echo).Routes(nil, mux)
+	New(objs, &firewall.Firewall{Objects: objs}, objs, bx, who, secrets, creds, echo).Routes(nil, mux)
 	return objs, bx, mux
 }
 
@@ -135,7 +142,7 @@ func TestGraph(t *testing.T) {
 		},
 		Edges:   []*Edge{{From: "box:other.acme", To: "network:dev.acme", Kind: edgeMember}},
 		Types:   []conf.ServiceType{{Name: "echo", Settings: []conf.TypeSetting{{Key: "Key", File: true}, {Key: "Word"}}}},
-		Secrets: []api.Secret{},
+		Secrets: []api.Secret{}, Credentials: []api.Credential{},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%s", must(json.Marshal(got)))

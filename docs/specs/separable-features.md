@@ -205,6 +205,7 @@ fx.New(
 	fx.Provide(func(p *proxyplugin.Plugin) (mcp.Approvers, panel.Admins) { return p, p }),
 	fx.Provide(mcp.New),
 	fx.Provide(credential.New),
+	fx.Provide(func(p *credential.Plugin) panel.Credentials { return p }),
 	fx.Provide(secret.New),
 	fx.Provide(func(p *secret.Plugin) panel.Secrets { return p }),
 	fx.Provide(metrics.New),
@@ -215,7 +216,7 @@ fx.New(
 )
 ```
 
-If one plugin needs something of another, it defines an interface for it, and the chain connects the two. `mcp.Approvers`, `panel.Admins`, `panel.Secrets` and `export.Part` are the only ones so far.
+If one plugin needs something of another, it defines an interface for it, and the chain connects the two. `mcp.Approvers`, `panel.Admins`, `panel.Secrets`, `panel.Credentials` and `export.Part` are the only ones so far.
 
 To remove a plugin, delete its package, its command file, and its lines in the chain and in `rootCmd`.
 
@@ -306,7 +307,7 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
 | `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
 | `secret` | Uses `Services.RestartService` when updating a secret. Observes changes to reject services referencing missing secrets and to block removing tenants that still have secrets. `conf` resolves `secret:<name>` to the file path. |
-| `panel` | Uses `Objects.Load`, `Boxes.List`, and `Services.ServiceUnits` to build the graph; `Firewall.Set` for routes; `Objects.Apply` for boxes and prefab services; and `Boxes.Start`, `Stop`, `Restart`, and `Services.RestartService` for unit actions. `panel.Admins` authenticates visitors, and `panel.Secrets` manages secrets (without it, the panel can't change services or secrets). `cmd/cradle` passes the service types. |
+| `panel` | Uses `Objects.Load`, `Boxes.List`, and `Services.ServiceUnits` to build the graph; `Firewall.Set` for routes; `Objects.Apply` for boxes and prefab services; and `Boxes.Start`, `Stop`, `Restart`, and `Services.RestartService` for unit actions. `panel.Admins` authenticates visitors, and `panel.Secrets` manages secrets (without it, the panel can't change services or secrets). `panel.Credentials` manages the credentials of boxes. `cmd/cradle` passes the service types. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
 | `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 

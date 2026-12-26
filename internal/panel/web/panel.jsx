@@ -581,36 +581,151 @@ function RemoveSecret({ graph, secret, remove, ...dialog }) {
   );
 }
 
+const ALL = "";
+
+// canChange reports whether the credentials of a box can be changed.
+const canChange = (box) => box.status !== "can't be used";
+
+// CredentialDialog sets a credential of a box, or of all boxes of the tenant.
+// box is a short name or ALL. If name and box are given, only the value is asked for.
+function CredentialDialog({ graph, name: fixed, box: fixedBox, replace = false, gone, ...dialog }) {
+  const boxes = graph.nodes.filter((n) => n.kind === "box" && n.settings && canChange(n)).map((n) => n.name);
+  const known = [...new Set(graph.nodes.flatMap((n) => (n.credentials ?? []).map((slot) => slot.name)))];
+  const [name, setName] = useState(fixed ?? "");
+  const [box, setBox] = useState(fixedBox ?? ALL);
+  const [value, setValue] = useState("");
+  const send = async () => {
+    // Keys in PEM format need the last line break, which is easily lost when copying.
+    const text = value.includes("\n") && !value.endsWith("\n") ? `${value}\n` : value;
+    await post("/credentials", { tenant: graph.tenant, box, name, value: text, replace });
+    return `${replace ? "Replaced" : "Set"} credential ${name}.`;
+  };
+  return (
+    <Dialog {...dialog} send={send} title={replace ? "Replace credential" : "New credential"} code={fixed ? `Credential ${name}` : `Tenant ${graph.tenant}`} disabled={!name || !value}>
+      {fixed ? null : (
+        <Field
+          label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required"
+          hint={known.length ? `The images of this tenant's boxes use ${known.join(", ")}.` : "The name in the image's label."}
+        />
+      )}
+      {fixedBox === undefined ? (
+        <Select label="For" value={box} onChange={setBox} options={[{ value: ALL, label: "All boxes" }, ...boxes.map((b) => ({ value: b, label: b, code: "box" }))]} />
+      ) : <p>For {box === ALL ? "all boxes of this tenant" : <>box <code>{box}</code></>}.</p>}
+      <Field label="Value" multiline rows={4} value={value} onChange={(e) => setValue(e.target.value)} {...plain} data-autofocus={fixed ? "" : undefined} hint="Can have several lines. Not shown again." />
+      <p>{box === ALL ? "Boxes without their own get it if their image declares it. Running boxes get it right away." : "The box gets it if its image declares it, right away if it is running."}</p>
+    </Dialog>
+  );
+}
+
+function RemoveCredential({ graph, name, box, remove, ...dialog }) {
+  const send = async () => {
+    await post("/credentials/remove", { tenant: graph.tenant, box, name });
+    return `Removed credential ${name}.`;
+  };
+  const fallback = box !== ALL && graph.credentials.some((c) => !c.box && c.name === name);
+  return (
+    <Dialog {...dialog} send={send} title="Remove credential" code={`Credential ${name}`} button="Remove" danger>
+      <p>{box === ALL ? "Boxes without their own can no longer use it." : fallback ? <>Box <code>{box}</code> gets the one for all boxes instead.</> : <>Box <code>{box}</code> can no longer use it.</>}</p>
+    </Dialog>
+  );
+}
+
+const CredentialActions = ({ name, box }) => {
+  const { open } = useContext(View);
+  const label = `${name} ${box === ALL ? "for all boxes" : `for ${box}`}`;
+  return (
+    <div className="actions">
+      <Button size="xs" aria-label={`Replace ${label}`} onClick={() => open(CredentialDialog, { name, box, replace: true })}>Replace</Button>
+      <Button size="xs" className="remove" aria-label={`Remove ${label}`} onClick={() => open(RemoveCredential, { name, box, remove: true })}>Remove</Button>
+    </div>
+  );
+};
+
+// Slots lists the credentials that the image of a box declares.
+function Slots({ node }) {
+  const { graph, open } = useContext(View);
+  if (!graph.credentials || !node.settings) return null;
+  const from = { box: "Set for this box", tenant: "Set for all boxes" };
+  return (
+    <section>
+      <h3 className="cy-mark">Credentials</h3>
+      {node.credentials?.length ? (
+        <Table
+          label="Credentials" columns={[{ key: "name", label: "Name" }, { key: "actions", label: "Actions" }]}
+          rows={node.credentials.map((slot) => ({
+            name: <><code>{slot.name}</code><div>{from[slot.from] ?? "Not set"}</div>{slot.about ? <div className="words">{slot.about}</div> : null}</>,
+            actions: !canChange(node) ? null : slot.from === "box" ? <CredentialActions name={slot.name} box={node.name} />
+              : <Button size="xs" aria-label={`${slot.from ? "Override" : "Set"} ${slot.name} for ${node.name}`} onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}>{slot.from ? "Override" : "Set"}</Button>,
+          }))}
+        />
+      ) : <p>{node.credentials ? "The image of this box declares none." : "Unknown. The box shows which ones its image declares after its first start."}</p>}
+    </section>
+  );
+}
+
+function Credentials() {
+  const { graph, search, open } = useContext(View);
+  const words = search.toLowerCase().split(/\s+/);
+  const boxes = graph.nodes.filter((n) => n.kind === "box" && n.settings);
+  const rows = graph.credentials.map(({ name, box, modified }) => {
+    const id = box && `box:${box}`;
+    const users = boxes.filter((n) => (id ? n.id === id : true) && n.credentials?.some((slot) => slot.name === name && slot.from === (id ? "box" : "tenant")));
+    return { name, id, box: box ? ownName(box) : ALL, modified, users, at: boxes.find((n) => n.id === id) };
+  }).filter((c) => words.every((word) => [c.name, c.box || "all boxes", ...c.users.map((n) => n.name)].join(" ").toLowerCase().includes(word)));
+  return (
+    <section>
+      <h2 className="cy-mark">Credentials of boxes</h2>
+      <p>A box gets a credential as a file in <code>/run/cyac/credentials</code> if its image declares it. Values are never shown.</p>
+      <div className="actions"><Button size="s" onClick={() => open(CredentialDialog, {})}>New credential</Button></div>
+      {rows.length ? (
+        <Table
+          label="Credentials of boxes" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "box", label: "For" }, { key: "set", label: "Set" }, { key: "users", label: "Used by" }, { key: "actions", label: "Actions" }]}
+          rows={rows.map((c) => ({
+            name: c.name, set: new Date(c.modified).toLocaleString("en-GB"),
+            box: !c.id ? "All boxes" : c.at ? <Link id={c.id}>{c.box}</Link> : `${c.box} (removed)`,
+            users: c.users.length ? c.users.map((n) => <div key={n.id}><Link id={n.id}>{n.name}</Link></div>) : "nothing",
+            actions: !c.id || c.at && canChange(c.at) ? <CredentialActions name={c.name} box={c.box} /> : null,
+          }))}
+        />
+      ) : <p>{graph.credentials.length ? "Nothing matches." : "This tenant has no credentials yet."}</p>}
+    </section>
+  );
+}
+
+// SecretsView has the secrets of services and the credentials of boxes.
+function SecretsView() {
+  const { graph } = useContext(View);
+  return <div className="list">{graph.secrets ? <Secrets /> : null}{graph.credentials ? <Credentials /> : null}</div>;
+}
+
 function Secrets() {
   const { graph, search, open } = useContext(View);
   const words = search.toLowerCase().split(/\s+/);
   const found = graph.secrets.filter((s) => words.every((word) => [s.name, ...(s.services ?? [])].join(" ").includes(word)));
   return (
-    <div className="list">
-      <section>
-        <h2 className="cy-mark">Secrets</h2>
-        <p>Secrets are available only to services. Values are never shown.</p>
-        <div className="actions"><Button size="s" onClick={() => open(SecretDialog, {})}>New secret</Button></div>
-        {found.length ? (
-          <Table
-            label="Secrets" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "set", label: "Set" }, { key: "services", label: "Used by" }, { key: "actions", label: "Actions" }]}
-            rows={found.map((secret) => {
-              const name = ownName(secret.name);
-              return {
-                name, set: new Date(secret.modified).toLocaleString("en-GB"),
-                services: secret.services?.map((s) => <div key={s}><Link id={`service:${s}`}>{ownName(s)}</Link></div>) ?? "nothing",
-                actions: (
-                  <div className="actions">
-                    <Button size="xs" aria-label={`Replace ${name}`} onClick={() => open(SecretDialog, { secret })}>Replace</Button>
-                    {secret.services ? null : <Button size="xs" className="remove" aria-label={`Remove ${name}`} onClick={() => open(RemoveSecret, { secret, remove: true })}>Remove</Button>}
-                  </div>
-                ),
-              };
-            })}
-          />
-        ) : <p>{graph.secrets.length ? "Nothing matches." : "This tenant has no secrets yet."}</p>}
-      </section>
-    </div>
+    <section>
+      <h2 className="cy-mark">Secrets of services</h2>
+      <p>Secrets are available only to services. Values are never shown.</p>
+      <div className="actions"><Button size="s" onClick={() => open(SecretDialog, {})}>New secret</Button></div>
+      {found.length ? (
+        <Table
+          label="Secrets" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "set", label: "Set" }, { key: "services", label: "Used by" }, { key: "actions", label: "Actions" }]}
+          rows={found.map((secret) => {
+            const name = ownName(secret.name);
+            return {
+              name, set: new Date(secret.modified).toLocaleString("en-GB"),
+              services: secret.services?.map((s) => <div key={s}><Link id={`service:${s}`}>{ownName(s)}</Link></div>) ?? "nothing",
+              actions: (
+                <div className="actions">
+                  <Button size="xs" aria-label={`Replace ${name}`} onClick={() => open(SecretDialog, { secret })}>Replace</Button>
+                  {secret.services ? null : <Button size="xs" className="remove" aria-label={`Remove ${name}`} onClick={() => open(RemoveSecret, { secret, remove: true })}>Remove</Button>}
+                </div>
+              ),
+            };
+          })}
+        />
+      ) : <p>{graph.secrets.length ? "Nothing matches." : "This tenant has no secrets yet."}</p>}
+    </section>
   );
 }
 
@@ -750,6 +865,7 @@ function Details() {
           <>
             <Rows title="Units" rows={node.units} />
             <Edges title="Leads to" edges={graph.edges.filter((e) => e.from === node.id)} end="to" />
+            {node.kind === "box" ? <Slots node={node} /> : null}
             {node.kind === "box" ? graph.edges.filter((e) => e.kind === "member" && e.from === node.id).map(({ to }) => (
               <Edges key={to} title={`Routes of network ${name(to)}`} edges={graph.edges.filter((e) => e.kind === "route" && e.from === to)} end="to" />
             )) : null}
@@ -811,7 +927,7 @@ function Panel() {
   const removed = useRef(false);
   const main = useRef(null);
   const finish = (failure, text) => {
-    removed.current = !!dialog?.remove;
+    removed.current = !!(dialog?.remove || dialog?.gone);
     setDialog(null);
     setNote(failure ? { tone: "alert", label: { 409: "Not saved", 500: "Not applied" }[failure.code] ?? "Failed", text: failure.message } : text && { tone: "info", label: "Done", text });
     reload();
@@ -858,7 +974,7 @@ function Panel() {
         {graph?.tenants.length > 1 ? (
           <Select aria-label="Tenant" block={false} value={graph.tenant} onChange={show} options={graph.tenants.map((t) => ({ value: t, label: t }))} />
         ) : null}
-        <Tabs label="View" indexed={false} value={view} onChange={setView} items={VIEWS.filter((v) => v.value !== "secrets" || graph?.secrets)} />
+        <Tabs label="View" indexed={false} value={view} onChange={setView} items={VIEWS.filter((v) => v.value !== "secrets" || graph?.secrets || graph?.credentials)} />
         {graph ? <Button size="s" onClick={() => shown.open(BoxDialog, {})}>New box</Button> : null}
         {graph?.types ? <Button size="s" onClick={() => shown.open(ServiceDialog, {})}>New service</Button> : null}
         <InputGroup>
@@ -878,7 +994,7 @@ function Panel() {
           <div className="split">
             <main className={view === "graph" ? "graph" : undefined} ref={main} tabIndex={-1}>
               <div role="tabpanel" aria-label={VIEWS.find((v) => v.value === view).label}>
-                {view === "secrets" ? graph.secrets && <Secrets />
+                {view === "secrets" ? <SecretsView />
                   : graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
                   : view === "graph" ? <Flow key={graph.tenant} /> : view === "routes" ? <Routes /> : <List />}
               </div>

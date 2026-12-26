@@ -24,6 +24,8 @@ type Graph struct {
 	// secret management is unavailable.
 	Types   []conf.ServiceType `json:"types,omitempty"`
 	Secrets []api.Secret       `json:"secrets"`
+	// Credentials are those of the tenant and its boxes, or nil if unavailable.
+	Credentials []api.Credential `json:"credentials"`
 }
 
 // The kinds of a Node are those of a core.Ref, and:
@@ -42,6 +44,9 @@ type Node struct {
 	Direct   bool          `json:"direct,omitempty"`   // true for direct host-egress services
 	Actions  []string      `json:"actions,omitempty"`  // actions available to the caller
 	Problems []string      `json:"problems,omitempty"`
+	// Credentials are those that a box's image declares. They are left out if the
+	// box has no disk yet.
+	Credentials []api.CredentialSlot `json:"credentials,omitzero"`
 }
 
 // The kinds of an Edge.
@@ -95,6 +100,12 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 			g.Types = p.types
 		}
 	}
+	if p.creds != nil {
+		if g.Credentials, err = p.creds.List(tenant); err != nil {
+			slog.Error("the admin panel: listing the credentials", "error", err)
+			g.Problems = append(g.Problems, "The daemon couldn't list credentials.")
+		}
+	}
 	urls := map[core.Rule]string{} // without To and Public
 	for _, b := range boxes {
 		if b.Route != nil {
@@ -131,6 +142,12 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 				describeBox(n, boxes[i])
 			}
 			n.Actions = append(n.Actions, actionEdit, actionRemove)
+			if p.creds != nil {
+				if n.Credentials, err = p.creds.Slots(o.Name); err != nil {
+					slog.Error("the admin panel: the credentials of a box", "box", o.Name, "error", err)
+					n.Problems = append(n.Problems, "The daemon couldn't read which credentials it gets.")
+				}
+			}
 			for _, network := range o.Get("Network") {
 				g.edge(edgeMember, n, g.node(core.Ref{Kind: conf.KindNetwork, Name: conf.FullName(network, tenant)}))
 			}
