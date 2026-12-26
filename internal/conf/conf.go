@@ -139,6 +139,10 @@ func link(third byte, index int) (netip.Prefix, netip.Prefix) {
 // DefaultMemoryMB is a workload's Memory= when omitted, in MiB.
 const DefaultMemoryMB = 1024
 
+// minMemoryMB is the least Memory= accepted, in MiB. The guest kernel alone
+// takes about 60 MiB to load.
+const minMemoryMB = 128
+
 // DefaultMemoryMinMB is a box's inferred lower memory bound for ballooning
 // when MemoryMin= is omitted: a quarter of memMB, at least 256 MiB, capped
 // at memMB.
@@ -305,6 +309,9 @@ func parseWorkload(f *fields) Workload {
 		MemoryMB: f.sizeMB("Memory"),
 		DiskMB:   f.sizeMB("DiskSize"),
 		Root:     f.one("Root"),
+	}
+	if w.MemoryMB > 0 && w.MemoryMB < minMemoryMB {
+		f.fail(bad("Memory", fmt.Sprintf("%dM", w.MemoryMB), fmt.Sprintf("want at least %dM, such as 512M or 4G", minMemoryMB)))
 	}
 	if exec := f.one("Exec"); exec != "" {
 		var err error
