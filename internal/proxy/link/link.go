@@ -45,9 +45,10 @@ type Source interface {
 
 // State is everything that a proxy knows of its source.
 type State struct {
-	Ports  []Port  `json:"ports"`
-	Tokens []Token `json:"tokens"`
-	Pages  bool    `json:"pages,omitempty"` // it has pages on the root domain
+	Ports  []Port       `json:"ports"`
+	Grants []auth.Grant `json:"grants"` // those that open ports
+	Tokens []Token      `json:"tokens"`
+	Pages  bool         `json:"pages,omitempty"` // it has pages on the root domain
 }
 
 // Port is an exposed port of a box.
@@ -56,13 +57,12 @@ type Port struct {
 	Box    string `json:"box"` // its full name
 	Name   string `json:"name"`
 	Number uint16 `json:"number"`
-	Public bool   `json:"public,omitempty"` // takes no token
+	Public bool   `json:"public,omitempty"` // needs no grant
 }
 
 // Token is what a proxy knows of a token that works.
 type Token struct {
-	Hash string `json:"hash"`
-	auth.Scope
+	ID      string    `json:"id"`               // of whoever has it (see token.Identity)
 	Expires time.Time `json:"expires,omitzero"` // zero: never
 }
 

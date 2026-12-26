@@ -1,6 +1,7 @@
 // Package plugin is the proxy's part in the daemon. It serves the ports that
 // `cradle expose` makes rules for at the daemon's endpoints, and keeps the
-// tokens that open them. Each endpoint has a link.Source for its proxy.
+// grants and tokens that open them. Each endpoint has a link.Source for its
+// proxy.
 package plugin
 
 import (
@@ -18,11 +19,11 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
+	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
-	"github.com/makethisright/cradle/internal/token"
 )
 
-// Endpoint is a site as the daemon knows it. Rules and tokens have its name.
+// Endpoint is a site as the daemon knows it. Rules and grants have its name.
 type Endpoint struct {
 	Name string
 	link.Site
@@ -46,7 +47,7 @@ type Options struct {
 	Home  string // the path of the page that the login link of an approver leads to
 }
 
-// Plugin is a core.Plugin. Rules and tokens for endpoints that it doesn't have
+// Plugin is a core.Plugin. Rules and grants for endpoints that it doesn't have
 // are kept, but not served.
 type Plugin struct {
 	endpoints []Endpoint
@@ -56,11 +57,11 @@ type Plugin struct {
 	objects  core.Objects
 	firewall core.Firewall
 	boxes    core.Boxes
-	tokens   *token.Store
+	grants   *grants.Store
 }
 
-func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Boxes, tokens *token.Store) (*Plugin, error) {
-	p := &Plugin{endpoints: o.Endpoints, home: o.Home, objects: objects, firewall: firewall, boxes: boxes, tokens: tokens}
+func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Boxes, grants *grants.Store) (*Plugin, error) {
+	p := &Plugin{endpoints: o.Endpoints, home: o.Home, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
 	var sites []link.Site
 	for i, e := range p.endpoints {
 		if p.endpoint(e.Name) != &p.endpoints[i] {
@@ -89,6 +90,9 @@ func (p *Plugin) Routes(api *http.ServeMux) {
 	api.HandleFunc("POST /v1/tokens", httpapi.JSON(p.createToken))
 	api.HandleFunc("POST /v1/tokens/{id}/expire", httpapi.JSON(p.expireToken))
 	api.HandleFunc("DELETE /v1/tokens/{id}", httpapi.JSON(p.deleteToken))
+	api.HandleFunc("GET /v1/grants", httpapi.JSON(p.listGrants))
+	api.HandleFunc("POST /v1/grants", httpapi.JSON(p.createGrant))
+	api.HandleFunc("DELETE /v1/grants/{id}", httpapi.JSON(p.deleteGrant))
 }
 
 func (p *Plugin) Run(context.Context) error { return nil }
@@ -142,18 +146,18 @@ func (e Endpoint) has(r core.Rule) bool {
 	return r.From == core.Ref{Kind: core.KindEndpoint, Name: e.Name}
 }
 
-// check refuses to remove a tenant with tokens, which would otherwise be those
-// of a later tenant of that name. It also refuses hosts that can't have a
+// check refuses to remove a tenant with grants, which would otherwise be for a
+// later tenant of that name. It also refuses hosts that can't have a
 // certificate.
 func (p *Plugin) check(ev *core.Event) (err error) {
 	if len(ev.RemoveTenants) > 0 {
-		toks, err := p.tokens.List()
+		toks, gs, err := p.grants.List()
 		if err != nil {
 			return err
 		}
-		for _, t := range toks {
-			if slices.Contains(ev.RemoveTenants, t.Tenant) {
-				return fmt.Errorf("tenant %s still has token %d", t.Tenant, t.ID)
+		for _, g := range gs {
+			if slices.Contains(ev.RemoveTenants, g.Tenant) {
+				return fmt.Errorf("tenant %s still has grant %d, to %s", g.Tenant, g.ID, holder(g.To, toks))
 			}
 		}
 	}
@@ -167,22 +171,26 @@ func (p *Plugin) check(ev *core.Event) (err error) {
 	return err
 }
 
-// remove deletes the tokens of the ports that no endpoint serves after ev, and
-// of the boxes that it purges.
+// remove deletes the grants for the ports that ev removes from an endpoint, and
+// for the boxes that it purges.
 func (p *Plugin) remove(ev *core.Event) error {
-	kept := map[string][]string{} // the ports of each box
+	type port struct{ endpoint, box, name string }
+	of := func(r core.Rule) port { return port{r.From.Name, r.To.Name, r.Name} }
+	kept := map[port]bool{}
 	for _, r := range ev.After.Exposed("") {
-		kept[r.To.Name] = append(kept[r.To.Name], r.Name)
+		kept[of(r)] = true
 	}
 	for _, r := range ev.Before.Exposed("") {
-		box := r.To.Name
-		if slices.Contains(kept[box], r.Name) {
+		gone := of(r)
+		if kept[gone] {
 			continue
 		}
-		if n, err := p.tokens.DropPorts(box, kept[box]); err != nil {
+		n, err := p.grants.DeletePort(gone.endpoint, gone.box, gone.name)
+		if err != nil {
 			return err
-		} else if n > 0 {
-			slog.Info("deleted port tokens", "box", box, "count", n, "kept_ports", kept[box])
+		}
+		if n > 0 {
+			slog.Info("deleted grants of a port", "endpoint", gone.endpoint, "box", gone.box, "port", gone.name, "count", n)
 		}
 	}
 	if !ev.Purge {
@@ -192,8 +200,12 @@ func (p *Plugin) remove(ev *core.Event) error {
 		if k.Kind != conf.KindBox {
 			continue
 		}
-		if err := p.tokens.DropBox(k.Name); err != nil {
+		n, err := p.grants.DeleteBox(k.Name)
+		if err != nil {
 			return err
+		}
+		if n > 0 {
+			slog.Info("deleted grants of a box", "box", k.Name, "count", n)
 		}
 	}
 	return nil

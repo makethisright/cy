@@ -20,12 +20,12 @@ const { Button, Field, Heading, Notice, PageHead, Registration, RuleStack, Seque
 
 // What the pages say, unless a theme has its own words.
 const plain = {
-  token: { title: "Log in" },
+  login: { title: "Log in" },
   unavailable: { title: "Box unavailable" },
 };
 const wording = {
   cyberacme: {
-    token: {
+    login: {
       title: "Establish neural link",
       signal: "cobalt",
       sector: "SEC-401",
@@ -86,18 +86,17 @@ const frame = (theme, { title, sector }, figure, content) => html(
             theme.wordmark),
           sector ? h("span", { className: "cy-mark" }, sector) : null)))));
 
-const field = (error) => html(h(Field, {
-  id: "token", name: "token", label: "Access token", type: "password", error,
-  required: true, autoFocus: true, autoComplete: "current-password", spellCheck: false,
-}));
-const login = `<form method="post" action="{{.Action}}">
+const failed = (label) => `{{with .Error}}${html(h(Notice, { tone: "alert", label }, "{{.}}"))}{{end}}`;
+const login = `${failed("No access")}
+{{range .Methods}}${when(".Field", `<form method="post" action="{{.URL}}">
 ${html(h(Fragment, null,
-  h("input", { type: "hidden", name: "to", value: "{{.Host}}" }),
-  h("input", { type: "hidden", name: "next", value: "{{.Next}}" }),
-  h("input", { type: "text", name: "username", defaultValue: "{{.Host}}", autoComplete: "username", hidden: true })))}
-${when(".Rejected", field("token rejected"), field())}
-${html(h(Button, { type: "submit", variant: "primary" }, "Connect"))}
-</form>`;
+  h("input", { type: "text", name: "username", defaultValue: "{{$.Host}}", autoComplete: "username", hidden: true }),
+  h(Field, {
+    id: "{{.Field}}", name: "{{.Field}}", label: "{{.Label}}", type: "password",
+    required: true, autoFocus: true, autoComplete: "current-password", spellCheck: false,
+  }),
+  h(Button, { type: "submit", variant: "primary" }, "Connect")))}
+</form>`, '<div class="actions"><a class="cy-btn cy-btn--primary" href="{{.URL}}">{{.Label}}</a></div>')}{{end}}`;
 
 const log = `${html(h(SequenceLog, { lines: [{ label: "Route" }, { label: "Token" }, { label: "Box", status: "fail", value: "No answer" }] }))}
 <div class="actions"><a class="cy-btn cy-btn--primary" href="">Reconnect</a>${when(".Retry", '<span class="cy-mark">Retrying every 10s</span>')}</div>`;
@@ -144,20 +143,20 @@ ${html(h(Heading, null, "Existing access"))}
 const requests = `<main class="doc">
 <p class="cy-mark host">{{.Host}}</p>
 ${html(h(PageHead, { title: "Access requests" }))}
-{{with .Error}}${html(h(Notice, { tone: "alert", label: "Failed" }, "{{.}}"))}{{end}}
+${failed("Failed")}
 ${requested}
 ${pending}
 ${access}
 </main>`;
 
 for (const theme of Object.values(JSON.parse(read(themesFile)))) {
-  const { token, unavailable } = wording[theme.id] ?? plain;
+  const { login: words, unavailable } = wording[theme.id] ?? plain;
   const tokens = theme.tokens.map((file) => read(file)).join("\n");
   const css = [tokens, ...faces(theme), read(cy, "components/bundle.css"), local("pages.css")];
   // The splash is one line of mono, so it only takes that face.
   const mono = [...tokens.matchAll(/--font-mono: ([^,;]+)/g)].pop()[1];
   const pages = {
-    token: page({ ...token, css, body: frame(theme, token, link(token.fluff), login) }),
+    login: page({ ...words, css, body: frame(theme, words, link(words.fluff), login) }),
     unavailable: page({
       ...unavailable,
       head: when(".Retry", '\n<meta http-equiv="refresh" content="10">'),

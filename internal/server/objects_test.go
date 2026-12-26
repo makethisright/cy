@@ -280,7 +280,7 @@ func TestRemoveBox(t *testing.T) {
 		if err := s.Credentials.Set(credential.Scope{Tenant: "default", Box: name}, "ssh", []byte("x")); err != nil {
 			t.Fatal(err)
 		}
-		mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: name}, nil)
+		mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Allow: api.Allow{Box: name}}, nil)
 	}
 	left := func() (toks, creds int) {
 		t.Helper()
@@ -334,8 +334,8 @@ func TestTenants(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tok api.Token
-	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: "lab"}, &tok)
-	if got := refused(t, s, "DELETE", "/v1/tenants/lab", nil); !strings.Contains(got, "still has token") {
+	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Allow: api.Allow{Tenant: "lab"}}, &tok)
+	if got := refused(t, s, "DELETE", "/v1/tenants/lab", nil); !strings.Contains(got, "still has grant") {
 		t.Errorf("got %q", got)
 	}
 	mustCall(t, h, "DELETE", "/v1/tokens/"+itoa(tok.ID), nil, nil)

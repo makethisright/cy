@@ -314,7 +314,7 @@ the same name left its disk, the new box gets that.`
 	purge := false
 	rmBox := rmCmd(conf.KindBox, "box")
 	rmBox.Long = `Stops a box, stops serving its ports, and removes its settings. Its disks,
-credentials and tokens stay, unless --purge is given.`
+credentials and the grants for all of it stay, unless --purge is given.`
 	rmBox.RunE = func(_ *cobra.Command, args []string) error {
 		query := ""
 		if purge {
@@ -322,7 +322,7 @@ credentials and tokens stay, unless --purge is given.`
 		}
 		return change("DELETE", objectPath(conf.KindBox, args[0], query), nil)
 	}
-	rmBox.Flags().BoolVar(&purge, "purge", false, "also destroy its disks, credentials and tokens")
+	rmBox.Flags().BoolVar(&purge, "purge", false, "also destroy its disks, credentials and grants")
 
 	set := setCmd(conf.KindBox, "box")
 	set.Long += "\n\nA running box gets its new settings when it restarts."

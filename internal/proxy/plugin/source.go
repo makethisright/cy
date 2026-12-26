@@ -49,14 +49,23 @@ func (s *source) State(context.Context) (link.State, error) {
 			out.Ports = append(out.Ports, link.Port{Tenant: r.Tenant(), Box: r.To.Name, Name: r.Name, Number: uint16(r.To.Port), Public: r.Public})
 		}
 	}
-	toks, err := s.tokens.List()
+	toks, gs, err := s.grants.List()
 	if err != nil {
 		return out, err
 	}
-	now := time.Now()
+	used := map[string]bool{} // the identities with a grant here
+	for _, g := range gs {
+		if g.Endpoint != s.endpoint.Name || !auth.Live(g.Expires) || g.Action == auth.Approve && s.pages == nil {
+			continue
+		}
+		used[g.To] = true
+		if g.Action == auth.Open {
+			out.Grants = append(out.Grants, g.Grant)
+		}
+	}
 	for _, t := range toks {
-		if t.Live(now) && (slices.Contains(t.Endpoints, s.endpoint.Name) || t.Approve && s.pages != nil) {
-			out.Tokens = append(out.Tokens, link.Token{Hash: auth.Hash(t.Secret), Scope: t.Scope, Expires: t.Expires})
+		if used[t.Identity] {
+			out.Tokens = append(out.Tokens, link.Token{ID: t.Identity, Expires: t.Expires})
 		}
 	}
 	return out, nil
@@ -103,17 +112,21 @@ func (s *source) Pages(_ context.Context, who []auth.Identity) (net.Conn, error)
 type whoKey struct{}
 
 // Approver returns who sent r, a request to the pages, by each tenant that they
-// have a token to approve for.
+// have a grant to approve for.
 func (p *Plugin) Approver(r *http.Request) (map[string]string, error) {
+	if p.pages == nil {
+		return nil, nil
+	}
 	ids, _ := r.Context().Value(whoKey{}).([]auth.Identity)
-	toks, err := p.tokens.List()
+	toks, gs, err := p.grants.List()
 	if err != nil {
 		return nil, err
 	}
 	by := map[string]string{}
-	for _, t := range toks {
-		if t.Approve && t.Live(time.Now()) && slices.Contains(ids, auth.OfToken(auth.Hash(t.Secret))) {
-			by[t.Tenant] = fmt.Sprintf("token #%d", t.ID)
+	for _, g := range gs {
+		who, ok := g.Holder(ids)
+		if ok && g.Action == auth.Approve && g.Endpoint == p.pages.Name && auth.Live(g.Expires) {
+			by[g.Tenant] = holder(who.ID, toks)
 		}
 	}
 	return by, nil

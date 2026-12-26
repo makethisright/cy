@@ -2,28 +2,33 @@ package auth
 
 import "testing"
 
-func TestScope(t *testing.T) {
-	tenant, box, port := Scope{Tenant: "default"}, Scope{Tenant: "default", Box: "b"}, Scope{Tenant: "default", Box: "b", Port: "pi"}
+func TestGrant(t *testing.T) {
+	tenant, box, port := Grant{Action: Open, Tenant: "default"}, Grant{Action: Open, Tenant: "default", Box: "b"}, Grant{Action: Open, Tenant: "default", Box: "b", Port: "pi"}
 	for _, c := range []struct {
-		s             Scope
-		box, port     string
-		tenantX, want bool
+		g                 Grant
+		tenant, box, port string
+		want              bool
 	}{
-		{tenant, "a", "web", false, true},
-		{tenant, "a", "web", true, false},
-		{box, "b", "web", false, true},
-		{box, "a", "web", false, false},
-		{port, "b", "pi", false, true},
-		{port, "b", "web", false, false},
-		{port, "a", "pi", false, false},
-		{Scope{Tenant: "default", Approve: true}, "a", "web", false, false},
+		{tenant, "default", "a", "web", true},
+		{tenant, "other", "a", "web", false},
+		{box, "default", "b", "web", true},
+		{box, "default", "a", "web", false},
+		{port, "default", "b", "pi", true},
+		{port, "default", "b", "web", false},
+		{port, "default", "a", "pi", false},
+		{Grant{Action: Approve, Tenant: "default"}, "default", "a", "web", false},
 	} {
-		tn := "default"
-		if c.tenantX {
-			tn = "other"
+		if got := c.g.Opens(c.tenant, c.box, c.port); got != c.want {
+			t.Errorf("%+v opens %s/%s/%s: %v", c.g, c.tenant, c.box, c.port, got)
 		}
-		if got := c.s.Covers(tn, c.box, c.port); got != c.want {
-			t.Errorf("%v covers %s/%s/%s: %v", c.s, tn, c.box, c.port, got)
+	}
+}
+
+func TestHolder(t *testing.T) {
+	who := []Identity{{ID: "token:1"}, {ID: "oidc:alice", Groups: []string{"oidc-group:dev"}}}
+	for to, want := range map[string]string{"token:1": "token:1", "oidc:alice": "oidc:alice", "oidc-group:dev": "oidc:alice", "oidc:bob": "", "": ""} {
+		if id, ok := (Grant{To: to}).Holder(who); id.ID != want || ok != (want != "") {
+			t.Errorf("%q: %v, %v", to, id, ok)
 		}
 	}
 }

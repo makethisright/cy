@@ -12,7 +12,7 @@ import (
 )
 
 // fakeDaemon answers the CLI: get has the answers to GETs by path, and every
-// other request gets {}. It returns those other requests, each as "<method>
+// other request gets null. It returns those other requests, each as "<method>
 // <path> <body>".
 func fakeDaemon(t *testing.T, get map[string]string) *[]string {
 	t.Helper()
@@ -35,7 +35,7 @@ func fakeDaemon(t *testing.T, get map[string]string) *[]string {
 		}
 		body, _ := io.ReadAll(r.Body)
 		got = append(got, strings.TrimSpace(r.Method+" "+r.URL.String()+" "+string(body)))
-		io.WriteString(w, "{}")
+		io.WriteString(w, "null")
 	})}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
@@ -83,8 +83,14 @@ func TestObjectCommands(t *testing.T) {
 		{args: "request policy set --model m --prompt rules", want: []string{`PUT /v1/policies/acme {"model":"m","prompt":"rules"}`}},
 		{args: "request policy set --model m", err: "at least one of the flags"},
 		{args: "request policy rm --tenant lab", want: []string{"DELETE /v1/policies/lab"}},
-		{args: "token create --approve --expires never", want: []string{`POST /v1/tokens {"tenant":"acme","approve":true}`}},
-		{args: "token create web --approve", err: "not a box"},
+		{args: "token create web app --expires never --note x", want: []string{`POST /v1/tokens {"note":"x","box":"web.acme","port":"app"}`}},
+		{args: "token create --allow approve --expires never", want: []string{`POST /v1/tokens {"action":"approve","tenant":"acme"}`}},
+		{args: "token create web --allow approve", err: "not a box"},
+		{args: "token create", err: "give --tenant, or a box"},
+		{args: "grant add oidc:alice --tenant lab --endpoint public", want: []string{`POST /v1/grants {"to":"oidc:alice","tenant":"lab","endpoints":["public"]}`}},
+		{args: "grant add token:3 web --tenant lab", err: "give --tenant, or a box"},
+		{args: "grant rm #3", want: []string{"DELETE /v1/grants/3"}},
+		{args: "token rm token:3", want: []string{"DELETE /v1/tokens/3"}},
 	} {
 		t.Run(c.args, func(t *testing.T) {
 			got := fakeDaemon(t, map[string]string{"/v1/objects/network?tenant=acme": c.networks})

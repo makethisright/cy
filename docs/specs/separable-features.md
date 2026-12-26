@@ -246,10 +246,10 @@ They are one module:
 | Package | Runs in | Does |
 | :--- | :--- | :--- |
 | `internal/proxy` | `cradle-proxy` | Finds the box for a hostname, forwards requests, and keeps the boxes' cookies apart. |
-| `internal/proxy/auth` | `cradle-proxy` | Runs the methods, keeps sessions, and checks grants. |
-| `internal/proxy/auth/token`, later `oidc` | `cradle-proxy` | One method each. |
+| `internal/proxy/auth` | both | Has the types of methods and grants, and the sessions. |
+| `internal/proxy/auth/token`, later `oidc` | `cradle-proxy` | One method each. The daemon makes tokens with the first. |
 | `internal/proxy/link` | both | Connects the two processes. |
-| `internal/proxy/plugin` | daemon | Keeps endpoints, tokens and grants, and serves the links. |
+| `internal/proxy/plugin`, `internal/proxy/grants` | daemon | Keeps endpoints, tokens and grants, and serves the links. |
 
 A request passes two steps. **Methods** say who sent it, and **grants** say what that identity may do. A method knows nothing about boxes, and a grant knows nothing about HTTP.
 
@@ -286,16 +286,20 @@ type LoginMethod interface {
 	Method
 	Name() string  // in URLs
 	Label() string // on the login page
-	// ServeLogin answers below /__cradle/login/<name>/ on the root domain,
-	// as often as it needs to. It calls done once it knows who it is, and
-	// until when.
-	ServeLogin(w http.ResponseWriter, r *http.Request, done func(Identity, time.Time))
+	// Field is the form field that the login page asks for, and posts to
+	// ServeLogin. If it is empty, the page has a link to ServeLogin instead.
+	Field() string
+	// ServeLogin answers below /__cradle/login/<name>/ on the root domain, as
+	// often as it needs to. It calls done once it knows who it is, and until
+	// when. If it returns an error, it has answered nothing, and the visitor
+	// sees the login page with the error.
+	ServeLogin(w http.ResponseWriter, r *http.Request, done func(Identity, time.Time)) error
 }
 ```
 
 - The first method that returns a result decides, also if the result is an error.
 - The proxy calls `Strip` of every method for every request that it forwards, also for public ports. A box therefore never gets a credential of the proxy, also if another method decided. It still gets all others, because a box can have a login of its own.
-- The order is the order in `cradle-proxy`'s own fx chain: `[]auth.Method{tokens, sessions}`. A token in a header therefore counts before a cookie, as today. An fx group has no order, so this is a slice.
+- The order is that of the arguments of `proxy.New(cache, sessions, methods...)`. Sessions come last, so a token in a header counts before a cookie, as today.
 - A request is allowed if a grant matches any of the identities.
 
 What a client gets that isn't allowed:
@@ -337,6 +341,8 @@ type Grant struct {
 }
 ```
 
+A grant for a port needs the port to be exposed at its endpoint, and is deleted with it. A token is deleted with its last grant.
+
 `cradle token create` makes a token and its grant at once. `--allow approve` replaces `--approve`. With another method, a grant is made on its own:
 
 ```sh
@@ -350,7 +356,7 @@ A session from a token can do only what the token's grants allow. Deleting a tok
 
 ### OIDC
 
-OIDC isn't part of this work, but the interface must support it. It would be one package and one line in `cradle-proxy`'s chain:
+OIDC isn't part of this work, but the interface must support it. It would be one package and one more argument of `proxy.New`:
 
 | OIDC needs | It gets |
 | :--- | :--- |

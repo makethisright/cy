@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"net/http"
+
+	"github.com/makethisright/cradle/internal/proxy/auth"
 )
 
 // Sites is a proxy for several root domains, which must be separate (see
@@ -21,7 +23,7 @@ func (ss Sites) find(host string) *Server {
 }
 
 func (ss Sites) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s := ss.find(hostname(r.Host))
+	s := ss.find(auth.Hostname(r.Host))
 	if s == nil {
 		http.NotFound(w, r)
 		return
@@ -32,9 +34,9 @@ func (ss Sites) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // HostPolicy only lets ACME issue certificates for the root domains and
 // exposed hosts.
 func (ss Sites) HostPolicy(_ context.Context, host string) error {
-	host = hostname(host)
+	host = auth.Hostname(host)
 	if s := ss.find(host); s != nil {
-		if _, ok := s.lookup(host); ok || host == s.Domain {
+		if _, ok := s.port(host); ok || host == s.Domain {
 			return nil
 		}
 	}

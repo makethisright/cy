@@ -62,7 +62,7 @@ A box that was started by an older `cradle` needs `cradle restart` before it has
 This needs the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli). The NixOS module sets it to the endpoint of `proxy.domain`. Without it, approve with `cradle request`.
 
 ```sh
-cradle token create --approve --note laptop
+cradle token create --allow approve --note laptop
 ```
 
 1. Open the printed login link once in each browser that approves.
@@ -71,7 +71,7 @@ cradle token create --approve --note laptop
 
 The page also lists the routes that the tenant's networks have, and can revoke those that came from a request. `https://<root domain>/__cradle/requests` lists all pending requests.
 
-An approver token opens no hosts, and a token for hosts can't approve. Don't store an approver token in a box: software there could then approve its own requests.
+This token opens no hosts, and a token for hosts can't approve. Don't store one that approves in a box: software there could then approve its own requests. `cradle grant add <identity> --allow approve` lets an identity of another login method approve.
 
 ### Approving with a model
 

@@ -22,11 +22,11 @@ import (
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
 )
 
 const testEndpoint = "home"
@@ -41,7 +41,7 @@ func testServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	store, err := token.Open(filepath.Join(dir, "tokens.db"))
+	store, err := grants.Open(filepath.Join(dir, "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

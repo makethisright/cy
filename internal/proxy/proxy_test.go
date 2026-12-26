@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/auth/token"
 	"github.com/makethisright/cradle/internal/proxy/link"
 )
 
@@ -61,26 +61,63 @@ func publicSite() link.Port {
 	return p
 }
 
+func secret(tok string) string { return "cradle_" + tok }
+
+func idOf(tok string) auth.Identity { return auth.Identity{ID: token.Identity(secret(tok))} }
+
 // testServer has a source with the ports of two boxes, pi.b, web.b and web.c,
 // and more. Its tokens are "tok" for pi.b, "box" for b, "cee" for c, "all" for
 // the tenant, "old", which expired, for the tenant, and "yes" for approving.
 func testServer(dial dialFunc, more ...link.Port) (*Server, *fakeSource) {
 	src := &fakeSource{dial: dial}
 	src.state.Ports = append(more, testPort("b", "pi"), testPort("b", "web"), testPort("c", "web"))
-	for tok, k := range map[string]link.Token{
-		"tok": {Scope: auth.Scope{Tenant: "default", Box: "b", Port: "pi"}},
-		"box": {Scope: auth.Scope{Tenant: "default", Box: "b"}},
-		"cee": {Scope: auth.Scope{Tenant: "default", Box: "c"}},
-		"all": {Scope: auth.Scope{Tenant: "default"}, Expires: time.Now().Add(time.Hour)},
-		"old": {Scope: auth.Scope{Tenant: "default"}, Expires: time.Now().Add(-time.Hour)},
-		"yes": {Scope: auth.Scope{Tenant: "default", Approve: true}},
+	for tok, g := range map[string]auth.Grant{
+		"tok": {Box: "b", Port: "pi"},
+		"box": {Box: "b"},
+		"cee": {Box: "c"},
+		"all": {Expires: time.Now().Add(time.Hour)},
+		"old": {Expires: time.Now().Add(-time.Hour)},
+		"yes": {Action: auth.Approve},
 	} {
-		k.Hash = auth.Hash(tok)
-		src.state.Tokens = append(src.state.Tokens, k)
+		id := idOf(tok).ID
+		if g.Action == "" { // the source keeps the others to itself
+			src.grant(id, g)
+		}
+		src.state.Tokens = append(src.state.Tokens, link.Token{ID: id, Expires: g.Expires})
 	}
-	s := New(link.Site{Domain: "boxes.example.com"}, src)
-	s.setState(src.state, time.Now())
-	return s, src
+	return newServer("boxes.example.com", src), src
+}
+
+// grant adds a grant to open ports.
+func (f *fakeSource) grant(to string, g auth.Grant) {
+	g.To, g.Action, g.Endpoint, g.Tenant = to, auth.Open, "local", "default"
+	f.state.Grants = append(f.state.Grants, g)
+}
+
+// newServer has the token method, and more.
+func newServer(domain string, src *fakeSource, more ...auth.Method) *Server {
+	sessions, err := auth.NewSessions(make([]byte, 32))
+	if err != nil {
+		panic(err)
+	}
+	c := NewCache(link.Site{Domain: domain}, src)
+	c.setState(src.state, time.Now())
+	return New(c, sessions, append([]auth.Method{token.New(c.Token)}, more...)...)
+}
+
+// session is the cookie of a browser that signed in on host with toks.
+func session(s *Server, host string, toks ...string) *http.Cookie {
+	var in []auth.SignedIn
+	for _, tok := range toks {
+		in = auth.Add(in, idOf(tok), time.Time{})
+	}
+	w := httptest.NewRecorder()
+	s.sessions.Write(w, httptest.NewRequest("GET", "https://"+host+"/", nil), in)
+	return w.Result().Cookies()[0]
+}
+
+func hasOurs(r *http.Request) bool {
+	return slices.ContainsFunc(r.Cookies(), func(c *http.Cookie) bool { return strings.HasPrefix(c.Name, auth.CookiePrefix) })
 }
 
 // The bare root domain gets the splash page, and a certificate; anything
@@ -172,7 +209,7 @@ func selfSigned(t *testing.T) *tls.Certificate {
 // own host.
 func TestCrossHost(t *testing.T) {
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := r.Cookie(cookieName); err == nil {
+		if hasOurs(r) {
 			t.Error("box got the proxy cookie")
 		}
 		w.Header().Set("Origin-Agent-Cluster", "?0")
@@ -204,7 +241,7 @@ func TestCrossHost(t *testing.T) {
 		{"old browser, plain http origin", "POST", map[string]string{"Origin": "http://pi.b.boxes.example.com"}, false, 403},
 		{"old browser, own origin", "POST", map[string]string{"Origin": "https://pi.b.boxes.example.com"}, false, 200},
 		{"not a browser", "POST", nil, false, 200},
-		{"basic auth from a sibling", "GET", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "websocket", "Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("x:tok"))}, true, 403},
+		{"basic auth from a sibling", "GET", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "websocket", "Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("x:cradle_tok"))}, true, 403},
 		{"bearer from anywhere", "POST", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://x.example"}, true, 200},
 	} {
 		r := httptest.NewRequest(c.method, "https://pi.b.boxes.example.com/ws", nil)
@@ -213,10 +250,10 @@ func TestCrossHost(t *testing.T) {
 		}
 		if c.headerAuth {
 			if r.Header.Get("Authorization") == "" {
-				r.Header.Set("Authorization", "Bearer tok")
+				r.Header.Set("Authorization", "Bearer cradle_tok")
 			}
 		} else {
-			r.AddCookie(&http.Cookie{Name: cookieName, Value: "tok"})
+			r.AddCookie(session(s, "pi.b.boxes.example.com", "tok"))
 		}
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -239,10 +276,10 @@ func TestCrossHost(t *testing.T) {
 	}
 }
 
-// The token can come in our own headers, exe.dev's, Authorization or the
-// cookie. Authorization is ours only when it holds the token; otherwise
-// it reaches the box untouched, and our headers never do.
-func TestTokenSources(t *testing.T) {
+// The token can come in our own headers, exe.dev's, Authorization or a session.
+// The first that has one of ours decides. An Authorization that isn't ours
+// reaches the box, and nothing of ours does.
+func TestCredentials(t *testing.T) {
 	var got http.Header
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header }))
 	defer box.Close()
@@ -255,21 +292,24 @@ func TestTokenSources(t *testing.T) {
 		code     int
 		wantAuth string // Authorization the box sees
 	}{
-		{"cradle header", map[string]string{"X-Cradle-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
-		{"exe header", map[string]string{"X-Exedev-Authorization": "Bearer tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
-		{"cradle header, wrong", map[string]string{"X-Cradle-Authorization": "Bearer nope"}, true, 401, ""},
-		{"bearer", map[string]string{"Authorization": "Bearer tok"}, false, 200, ""},
-		{"basic", map[string]string{"Authorization": basic("tok")}, false, 200, ""},
+		{"cradle header", map[string]string{"X-Cradle-Authorization": "Bearer cradle_tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
+		{"exe header", map[string]string{"X-Exedev-Authorization": "Bearer cradle_tok", "Authorization": "Bearer app"}, false, 200, "Bearer app"},
+		{"cradle header, wrong, and cookie", map[string]string{"X-Cradle-Authorization": "Bearer nope"}, true, 401, ""},
+		{"cradle header, and another box's token", map[string]string{"X-Cradle-Authorization": "Bearer cradle_tok", "Authorization": "Bearer cradle_cee"}, false, 200, ""},
+		{"bearer", map[string]string{"Authorization": "Bearer cradle_tok"}, false, 200, ""},
+		{"bearer, mixed case and spaced", map[string]string{"Authorization": "BeArEr   cradle_tok "}, false, 200, ""},
+		{"basic", map[string]string{"Authorization": basic("cradle_tok")}, false, 200, ""},
 		{"app bearer and cookie", map[string]string{"Authorization": "Bearer app"}, true, 200, "Bearer app"},
 		{"app basic and cookie", map[string]string{"Authorization": basic("app")}, true, 200, basic("app")},
-		{"another box's token and cookie", map[string]string{"Authorization": "Bearer cee"}, true, 200, ""},
-		{"another box's token, lower case, and cookie", map[string]string{"Authorization": "bearer cee"}, true, 200, ""},
-		{"another box's token, spaced, and cookie", map[string]string{"Authorization": "Bearer   cee "}, true, 200, ""},
-		{"own token, mixed case", map[string]string{"Authorization": "BeArEr tok"}, false, 200, ""},
-		{"app's and another box's token, and cookie", map[string]string{"Authorization": "Bearer app\nBearer cee"}, true, 200, ""},
-		{"another box's token as basic, and cookie", map[string]string{"Authorization": basic("cee")}, true, 200, ""},
+		{"app bearer and token", map[string]string{"Authorization": "Bearer app\nBearer cradle_tok"}, false, 200, "Bearer app"},
+		{"token in another scheme, and cookie", map[string]string{"Authorization": "Token cradle_tok"}, true, 200, ""},
+		{"token as basic username, and cookie", map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("cradle_tok:"))}, true, 200, ""},
+		{"another box's token and cookie", map[string]string{"Authorization": "Bearer cradle_cee"}, true, 403, ""},
+		{"another box's token as basic, and cookie", map[string]string{"Authorization": basic("cradle_cee")}, true, 403, ""},
+		{"wrong token and cookie", map[string]string{"Authorization": "Bearer cradle_nope"}, true, 401, ""},
+		{"expired token and cookie", map[string]string{"Authorization": "bearer cradle_old"}, true, 401, ""},
 		{"app bearer alone", map[string]string{"Authorization": "Bearer app"}, false, 401, ""},
-		{"cradle header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cradle-Authorization": "tok"}, false, 200, ""},
+		{"cradle header from anywhere", map[string]string{"Sec-Fetch-Site": "cross-site", "X-Cradle-Authorization": "cradle_tok"}, false, 200, ""},
 		{"app bearer, cookie, from elsewhere", map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": "Bearer app"}, true, 403, ""},
 	} {
 		got = nil
@@ -280,7 +320,7 @@ func TestTokenSources(t *testing.T) {
 			}
 		}
 		if c.cookie {
-			r.AddCookie(&http.Cookie{Name: cookieName, Value: "tok"})
+			r.AddCookie(session(s, "pi.b.boxes.example.com", "tok"))
 		}
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -294,10 +334,8 @@ func TestTokenSources(t *testing.T) {
 		if a := strings.Join(got.Values("Authorization"), ", "); a != c.wantAuth {
 			t.Errorf("%s: box got Authorization %q, want %q", c.name, a, c.wantAuth)
 		}
-		for _, k := range []string{"X-Cradle-Authorization", "X-Exedev-Authorization"} {
-			if got.Get(k) != "" {
-				t.Errorf("%s: box got %s", c.name, k)
-			}
+		if got.Get("X-Cradle-Authorization")+got.Get("X-Exedev-Authorization")+got.Get("Cookie") != "" {
+			t.Errorf("%s: box got %v", c.name, got)
 		}
 	}
 }
@@ -309,7 +347,7 @@ func TestMiss(t *testing.T) {
 		s, src := testServer(isDown)
 		const host = "new.b.boxes.example.com"
 		for range 3 {
-			if _, ok := s.lookup(host); ok {
+			if _, ok := s.port(host); ok {
 				t.Error("it isn't exposed yet")
 			}
 		}
@@ -318,25 +356,30 @@ func TestMiss(t *testing.T) {
 		}
 		src.state.Ports = append(src.state.Ports, testPort("b", "new"))
 		time.Sleep(2 * time.Second)
-		if _, ok := s.lookup(host); !ok || src.asked != 2 {
+		if _, ok := s.port(host); !ok || src.asked != 2 {
 			t.Errorf("exposed: %v, asked %d times", ok, src.asked)
 		}
 	})
 }
 
-// Hosts and tokens that the source hasn't confirmed for a while don't work,
+// Hosts, tokens and grants that the source hasn't confirmed for a while don't work,
 // even if it can't be reached to say otherwise.
 func TestStale(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, src := testServer(isDown)
 		src.err = errors.New("the relay isn't connected")
 		time.Sleep(staleAfter)
-		if _, ok := s.lookup("web.b.boxes.example.com"); !ok || !s.opens(nil, "tok") {
-			t.Error("not served although it is fresh")
+		served := func() [3]bool {
+			_, port := s.port("web.b.boxes.example.com")
+			_, tok := s.Token(idOf("tok").ID)
+			return [3]bool{port, tok, s.opens([]auth.Identity{idOf("tok")}, testPort("b", "pi"))}
+		}
+		if got := served(); got != [3]bool{true, true, true} {
+			t.Errorf("not served although it is fresh: %v", got)
 		}
 		time.Sleep(time.Second)
-		if _, ok := s.lookup("web.b.boxes.example.com"); ok || s.opens(nil, "tok") {
-			t.Error("served although it is stale")
+		if got := served(); got != [3]bool{} {
+			t.Errorf("served although it is stale: %v", got)
 		}
 	})
 }
@@ -351,9 +394,10 @@ func TestSites(t *testing.T) {
 	site := func(domain, tok string) *Server {
 		src := &fakeSource{dial: dialTo(box(domain)), state: link.State{
 			Ports:  []link.Port{testPort("b", "web")},
-			Tokens: []link.Token{{Hash: auth.Hash(tok), Scope: auth.Scope{Tenant: "default"}}},
+			Tokens: []link.Token{{ID: idOf(tok).ID}},
 		}}
-		return New(link.Site{Domain: domain}, src)
+		src.grant(idOf(tok).ID, auth.Grant{})
+		return newServer(domain, src)
 	}
 	ss := Sites{site("one.test", "tok1"), site("two.test", "tok2")}
 	for _, c := range []struct {
@@ -365,7 +409,7 @@ func TestSites(t *testing.T) {
 		{"three.test", "tok1", 404},
 	} {
 		r := httptest.NewRequest("GET", "https://web.b."+c.domain+"/", nil)
-		r.Header.Set("Authorization", "Bearer "+c.tok)
+		r.Header.Set("Authorization", "Bearer "+secret(c.tok))
 		w := httptest.NewRecorder()
 		ss.ServeHTTP(w, r)
 		if w.Code != c.code || c.code == 200 && w.Body.String() != c.domain {
@@ -383,7 +427,7 @@ func TestUnavailablePage(t *testing.T) {
 		page, retry  bool
 	}{{"GET", "document", true, true}, {"POST", "document", true, false}, {"GET", "empty", false, false}} {
 		r := httptest.NewRequest(c.method, "https://pi.b.boxes.example.com/", nil)
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", "Bearer cradle_tok")
 		r.Header.Set("Sec-Fetch-Dest", c.dest)
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -411,7 +455,7 @@ func TestNoTimeoutWithToken(t *testing.T) {
 
 	r, _ := http.NewRequest("GET", front.URL, nil)
 	r.Host = "pi.b.boxes.example.com"
-	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Authorization", "Bearer cradle_tok")
 	resp, err := http.DefaultClient.Do(r)
 	if err != nil {
 		t.Fatal(err)
@@ -428,7 +472,7 @@ func TestNoTimeoutWithToken(t *testing.T) {
 // never reach it, and the server's timeouts stay.
 func TestPublic(t *testing.T) {
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := r.Cookie(cookieName); err == nil {
+		if hasOurs(r) {
 			t.Error("box got the proxy cookie")
 		}
 		if r.URL.Path == "/slow" {
@@ -441,8 +485,8 @@ func TestPublic(t *testing.T) {
 	for path, hdr := range map[string]map[string]string{
 		"/":             nil,
 		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
-		"/ours":         {"Authorization": "Bearer all"},
-		"/with-cookie/": {"Cookie": cookieName + "=all"},
+		"/ours":         {"Authorization": "Bearer cradle_all"},
+		"/with-cookie/": {"Cookie": session(s, "site.b.boxes.example.com", "all").String()},
 	} {
 		r := httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil)
 		for k, v := range hdr {
@@ -461,7 +505,7 @@ func TestPublic(t *testing.T) {
 
 	// /__cradle/ is the proxy's even on a public host: an old login link's
 	// token never reaches the box.
-	for _, path := range []string{link.LoginPath + "?token=all", "/__cradle/other"} {
+	for _, path := range []string{link.LoginPath + "?token=cradle_all", "/__cradle/other"} {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil))
 		if w.Code != http.StatusNotFound {
@@ -475,7 +519,7 @@ func TestPublic(t *testing.T) {
 	defer front.Close()
 	r, _ := http.NewRequest("GET", front.URL+"/slow", nil)
 	r.Host = "site.b.boxes.example.com"
-	r.Header.Set("Authorization", "Bearer all")
+	r.Header.Set("Authorization", "Bearer cradle_all")
 	if resp, err := http.DefaultClient.Do(r); err == nil {
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -483,215 +527,48 @@ func TestPublic(t *testing.T) {
 			t.Errorf("outlasted the write timeout: %d %q", resp.StatusCode, body)
 		}
 	}
-
-	// The root sends a login to a public host straight on, without a ticket.
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+link.LoginPath+"?token=all&to=site.b.boxes.example.com&next=/x%3Fy", nil))
-	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || loc != "https://site.b.boxes.example.com/x?y" {
-		t.Errorf("root login to a public host: %d %q", w.Code, loc)
-	}
 }
 
-// A token opens what its scope covers, while it lives.
-func TestScopes(t *testing.T) {
+// A token opens what its grants cover, while it lives.
+func TestGrants(t *testing.T) {
 	s, _ := testServer(isDown)
-	for tok, opens := range map[string][]string{
-		"tok": {"pi.b"},
-		"box": {"pi.b", "web.b"},
-		"all": {"pi.b", "web.b", "web.c"},
-		"old": {},
-		"yes": {},
-		"":    {},
+	for tok, want := range map[string][3]int{ // 502 got through to the box, which is down
+		"tok": {502, 403, 403},
+		"box": {502, 502, 403},
+		"all": {502, 502, 502},
+		"old": {401, 401, 401},
+		"yes": {403, 403, 403},
+		"":    {401, 401, 401},
 	} {
-		for _, h := range []string{"pi.b", "web.b", "web.c"} {
+		for i, h := range []string{"pi.b", "web.b", "web.c"} {
 			r := httptest.NewRequest("GET", "https://"+h+".boxes.example.com/", nil)
 			if tok != "" {
-				r.Header.Set("Authorization", "Bearer "+tok)
+				r.Header.Set("Authorization", "Bearer "+secret(tok))
 			}
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
-			want := 401
-			if slices.Contains(opens, h) {
-				want = 502 // got through to the box, which is down
-			}
-			if w.Code != want {
-				t.Errorf("%q on %s: %d, want %d", tok, h, w.Code, want)
+			if w.Code != want[i] {
+				t.Errorf("%q on %s: %d, want %d", tok, h, w.Code, want[i])
 			}
 		}
 	}
 }
 
-// Browsers log in on the root, which keeps their tokens and hands each
-// host a ticket for its own cookie; nothing else gets the token page.
-func TestLogin(t *testing.T) {
-	const root = "https://boxes.example.com"
-	s, src := testServer(isDown)
-	nav := map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
-	sibling := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
-	own := map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
-	serve := func(method, u string, hdr map[string]string, cookie string, form url.Values) *httptest.ResponseRecorder {
-		t.Helper()
-		var body io.Reader
-		if form != nil {
-			body = strings.NewReader(form.Encode())
-		}
-		r := httptest.NewRequest(method, u, body)
-		if form != nil {
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-		for k, v := range hdr {
-			r.Header.Set(k, v)
-		}
-		if cookie != "" {
-			r.AddCookie(&http.Cookie{Name: cookieName, Value: cookie})
-		}
+// Without login methods, only public ports are served.
+func TestNoMethods(t *testing.T) {
+	box := httptest.NewServer(http.NotFoundHandler())
+	defer box.Close()
+	with, src := testServer(dialTo(box), publicSite())
+	s := New(with.Cache, with.sessions)
+	src.grant("oidc:alice", auth.Grant{})
+	for host, want := range map[string]int{"site.b": 404, "pi.b": 401} {
+		r := httptest.NewRequest("GET", "https://"+host+".boxes.example.com/", nil)
+		r.Header.Set("Authorization", "Bearer cradle_all")
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
-		return w
-	}
-	cookie := func(w *httptest.ResponseRecorder) *http.Cookie {
-		t.Helper()
-		cs := w.Result().Cookies()
-		if len(cs) == 0 {
-			return nil
+		if w.Code != want {
+			t.Errorf("%s: %d, want %d", host, w.Code, want)
 		}
-		c := cs[0]
-		if len(cs) != 1 || c.Name != cookieName || !c.Secure || !c.HttpOnly || c.Domain != "" || c.Path != "/" {
-			t.Errorf("cookie %+v", cs)
-		}
-		return c
-	}
-	loc := func(w *httptest.ResponseRecorder) *url.URL {
-		t.Helper()
-		u, err := url.Parse(w.Header().Get("Location"))
-		if w.Code != http.StatusSeeOther || err != nil {
-			t.Fatalf("%d to %q, want a redirect", w.Code, w.Header().Get("Location"))
-		}
-		return u
-	}
-
-	// A page without a token goes to the root's login; a script gets a 401.
-	w := serve("GET", "https://pi.b.boxes.example.com/x?y=1", nav, "", nil)
-	if u := loc(w); u.Host != "boxes.example.com" || u.Path != link.LoginPath || u.Query().Get("to") != "pi.b.boxes.example.com" || u.Query().Get("next") != "/x?y=1" {
-		t.Errorf("no token: to %s", u)
-	}
-	w = serve("GET", "https://pi.b.boxes.example.com/api", map[string]string{"Sec-Fetch-Dest": "empty"}, "", nil)
-	if w.Code != 401 || strings.Contains(w.Body.String(), "<html") || w.Header().Get("WWW-Authenticate") != `Bearer realm="cradle"` {
-		t.Errorf("script: %d %q", w.Code, w.Body.String())
-	}
-	// So does a cookie that no longer works.
-	if u := loc(serve("GET", "https://pi.b.boxes.example.com/", nav, "old", nil)); u.Host != "boxes.example.com" {
-		t.Errorf("stale cookie: to %s", u)
-	}
-
-	// The root opened by hand: the token page.
-	if w := serve("GET", root+link.LoginPath, nav, "", nil); w.Code != 401 || !strings.Contains(w.Body.String(), "Establish neural link") {
-		t.Errorf("bare root login: %d", w.Code)
-	}
-	// The root without a token for the host: the token page.
-	w = serve("GET", root+link.LoginPath+"?to=pi.b.boxes.example.com&next=/x", sibling, "", nil)
-	body := w.Body.String()
-	if w.Code != 401 || !strings.Contains(body, "Establish neural link") || !strings.Contains(body, `name="to" value="pi.b.boxes.example.com"`) ||
-		!strings.Contains(body, `name="next" value="/x"`) || !strings.Contains(body, `action="`+link.LoginPath+`"`) || strings.Contains(body, "token rejected") {
-		t.Errorf("token page: %d\n%s", w.Code, body)
-	}
-	if !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || !strings.Contains(body, "url(data:font/woff2;base64,") {
-		t.Errorf("token page CSP %q, or no font", w.Header().Get("Content-Security-Policy"))
-	}
-
-	// The form: the root keeps the token, and hops to the host with a ticket.
-	w = serve("POST", root+link.LoginPath, own, "", url.Values{"token": {"box"}, "to": {"pi.b.boxes.example.com"}, "next": {"/x"}})
-	if c := cookie(w); c == nil || c.Value != "box" {
-		t.Errorf("root cookie %+v", c)
-	}
-	hop := loc(w)
-	if hop.Host != "pi.b.boxes.example.com" || hop.Path != link.LoginPath || hop.Query().Get("next") != "/x" || hop.Query().Get("ticket") == "" {
-		t.Fatalf("hop to %s", hop)
-	}
-	// A ticket works on its own host only (and is gone after a try
-	// anywhere), and once.
-	if w := serve("GET", "https://web.b.boxes.example.com"+hop.RequestURI(), sibling, "", nil); cookie(w) != nil {
-		t.Error("ticket worked on another host")
-	}
-	hop = loc(serve("POST", root+link.LoginPath, own, "", url.Values{"token": {"box"}, "to": {"pi.b.boxes.example.com"}, "next": {"/x"}}))
-	w = serve("GET", hop.String(), sibling, "", nil)
-	if c := cookie(w); c == nil || c.Value != "box" || c.MaxAge != int(cookieAge.Seconds()) || loc(w).String() != "/x" {
-		t.Errorf("ticket: cookie %+v, to %s", c, w.Header().Get("Location"))
-	}
-	if w := serve("GET", hop.String(), sibling, "", nil); cookie(w) != nil || loc(w).Host != "boxes.example.com" {
-		t.Error("ticket worked twice")
-	}
-
-	// Next host: the root's cookie is enough, if it covers it.
-	if u := loc(serve("GET", root+link.LoginPath+"?to=web.b.boxes.example.com", sibling, "box", nil)); u.Host != "web.b.boxes.example.com" {
-		t.Errorf("box token to web.b: %s", u)
-	}
-	if w := serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "box", nil); w.Code != 401 || strings.Contains(w.Body.String(), "token rejected") {
-		t.Errorf("box token to web.c: %d", w.Code)
-	}
-	// A link adds its token to the root's, newest first; without a host
-	// it goes to the splash.
-	w = serve("GET", root+link.LoginPath+"?token=all", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, "box.old", nil)
-	if c := cookie(w); c == nil || c.Value != "all.box" || loc(w).String() != "/" {
-		t.Errorf("link: cookie %+v, to %s", c, w.Header().Get("Location"))
-	}
-	// A cookie for a token that expires sooner goes with it.
-	hop = loc(serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
-	if c := cookie(serve("GET", hop.String(), sibling, "", nil)); c == nil || c.MaxAge > 3600 || c.MaxAge < 3500 {
-		t.Errorf("short-lived token's cookie %+v", c)
-	}
-	// A ticket for a token that went since doesn't work.
-	hop = loc(serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "cee", nil))
-	src.state.Tokens = slices.DeleteFunc(src.state.Tokens, func(k link.Token) bool { return k.Hash == auth.Hash("cee") })
-	s.setState(src.state, time.Now())
-	if w := serve("GET", hop.String(), sibling, "", nil); cookie(w) != nil || loc(w).Host != "boxes.example.com" {
-		t.Error("ticket outlived its token")
-	}
-
-	// Tokens that don't open the host, or anything, are rejected.
-	for _, tok := range []string{"tok", "old", "nope"} {
-		w := serve("POST", root+link.LoginPath, own, "", url.Values{"token": {tok}, "to": {"web.b.boxes.example.com"}, "next": {"/y"}})
-		if w.Code != 401 || cookie(w) != nil || !strings.Contains(w.Body.String(), "token rejected") || !strings.Contains(w.Body.String(), `value="/y"`) {
-			t.Errorf("%q for web.b: %d", tok, w.Code)
-		}
-	}
-	if w := serve("GET", root+link.LoginPath+"?to=nope.boxes.example.com", nav, "all", nil); w.Code != 404 {
-		t.Errorf("unknown host: %d", w.Code)
-	}
-	// Next stays on the host.
-	for _, c := range []struct{ next, want string }{
-		{"/a?b=1", "/a?b=1"}, {"//evil.example", "/"}, {"/\\evil.example", "/"}, {"/\t/evil.example", "/"},
-		{"https://evil.example/", "/"}, {link.LoginPath + "?token=x", "/"}, {"", "/"},
-	} {
-		hop := loc(serve("POST", root+link.LoginPath, own, "", url.Values{"token": {"tok"}, "to": {"pi.b.boxes.example.com"}, "next": {c.next}}))
-		if got := loc(serve("GET", hop.String(), sibling, "", nil)).String(); got != c.want {
-			t.Errorf("next %q: to %q, want %q", c.next, got, c.want)
-		}
-	}
-	// A body that doesn't parse sets nothing, even with a valid token in it.
-	r := httptest.NewRequest("POST", root+link.LoginPath, strings.NewReader("token=tok&next=%zz"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	if w.Code != 400 || cookie(w) != nil {
-		t.Errorf("malformed form: %d", w.Code)
-	}
-	// Other pages can't post a token, or log in inside a frame.
-	for _, hdr := range []map[string]string{
-		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
-		{"Origin": "https://evil.boxes.example.com"},
-	} {
-		if w := serve("POST", root+link.LoginPath, hdr, "", url.Values{"token": {"tok"}}); w.Code != 403 || cookie(w) != nil {
-			t.Errorf("post from elsewhere %q: %d", hdr, w.Code)
-		}
-	}
-	framed := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}
-	if w := serve("GET", root+link.LoginPath+"?token=all", framed, "", nil); w.Code != 403 || cookie(w) != nil {
-		t.Errorf("framed root login: %d", w.Code)
-	}
-	hop = loc(serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
-	if w := serve("GET", hop.String(), framed, "", nil); w.Code != 403 || cookie(w) != nil {
-		t.Errorf("framed ticket: %d", w.Code)
 	}
 }
 
@@ -701,8 +578,8 @@ func TestLoginPort(t *testing.T) {
 	s.HTTPSPort = 8443
 	for u, want := range map[string]string{
 		"https://pi.b.boxes.example.com:8443/x": "https://boxes.example.com:8443" + link.LoginPath,
-		"https://boxes.example.com:8443" + link.LoginPath + "?token=box&to=pi.b.boxes.example.com&next=/x": "https://pi.b.boxes.example.com:8443" + link.LoginPath,
-		"https://boxes.example.com:8443" + link.LoginPath + "?to=site.b.boxes.example.com&next=/x":         "https://site.b.boxes.example.com:8443/x",
+		"https://boxes.example.com:8443" + link.LoginPath + "/token/?token=cradle_box&to=pi.b.boxes.example.com&next=/x": "https://pi.b.boxes.example.com:8443" + link.LoginPath,
+		"https://boxes.example.com:8443" + link.LoginPath + "?to=site.b.boxes.example.com&next=/x":                       "https://site.b.boxes.example.com:8443/x",
 	} {
 		r := httptest.NewRequest("GET", u, nil)
 		r.Header.Set("Accept", "text/html")
@@ -752,14 +629,14 @@ func TestNonCleanOwnPrefix(t *testing.T) {
 	} {
 		hit = false
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+c.path+"?token=all", nil))
+		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+c.path+"?token=cradle_all", nil))
 		if hit || w.Code != http.StatusNotFound {
 			t.Errorf("public %s: hit=%v code=%d, want hit=false code=404", c.path, hit, w.Code)
 		}
 
 		hit = false
 		r := httptest.NewRequest("GET", "https://pi.b.boxes.example.com"+c.path, nil)
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", "Bearer cradle_tok")
 		w = httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		wantCode := http.StatusNotFound
@@ -772,7 +649,7 @@ func TestNonCleanOwnPrefix(t *testing.T) {
 
 		if c.isLogin {
 			w = httptest.NewRecorder()
-			s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+c.path+"?token=all", nil))
+			s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+c.path+"/token/?token=cradle_all", nil))
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
 				t.Errorf("root %s: code=%d loc=%q", c.path, w.Code, w.Header().Get("Location"))
 			}

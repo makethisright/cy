@@ -139,18 +139,51 @@ func completeTenant(_ *cobra.Command, args []string, _ string) ([]string, cobra.
 }
 
 // completeToken completes the first argument with token ids, each with
-// what it opens.
+// what it allows.
 func completeToken(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
+	return tokenIDs(""), cobra.ShellCompDirectiveNoFileComp
+}
+
+func tokenIDs(prefix string) []string {
 	var toks []api.Token
 	ask("/v1/tokens", &toks)
 	var out []string
 	for _, t := range toks {
-		out = append(out, cobra.CompletionWithDesc(strconv.FormatInt(t.ID, 10), tokenScope(t)))
+		var scopes []string
+		for _, g := range t.Grants {
+			if s := grantScope(g); !slices.Contains(scopes, s) {
+				scopes = append(scopes, s)
+			}
+		}
+		out = append(out, cobra.CompletionWithDesc(prefix+strconv.FormatInt(t.ID, 10), strings.Join(scopes, ", ")))
+	}
+	return out
+}
+
+// completeGrant completes the first argument with grant ids.
+func completeGrant(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var grants []api.Grant
+	ask("/v1/grants", &grants)
+	var out []string
+	for _, g := range grants {
+		out = append(out, cobra.CompletionWithDesc(strconv.FormatInt(g.ID, 10), printable(g.To)+": "+grantScope(g)))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeGrantee completes <identity> [<box> [<pname>]], where the identity is
+// a token.
+func completeGrantee(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) == 0 {
+		return tokenIDs("token:"), cobra.ShellCompDirectiveNoFileComp
+	}
+	return completeBoxPorts(cmd, args[1:], toComplete)
 }
 
 // credentialNames are the credentials box's image asks for, or with

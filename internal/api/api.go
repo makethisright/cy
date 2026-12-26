@@ -17,7 +17,7 @@
 //	GET    /v1/objects/{kind}/{name}       → Object
 //	POST   /v1/objects/{kind}/{name}       []Setting → Changed; the object must be new
 //	PATCH  /v1/objects/{kind}/{name}       Patch → Changed
-//	DELETE /v1/objects/{kind}/{name}[?purge=yes]  → Changed; a box's disks, credentials and tokens stay unless purged
+//	DELETE /v1/objects/{kind}/{name}[?purge=yes]  → Changed; a box's disks, credentials and the grants for all of it stay unless purged
 //	PUT    /v1/objects/{kind}/{name}/routes  Attach → Changed
 //	DELETE /v1/objects/{kind}/{name}/routes?service=<s>[&name=<n>...]  → Changed; all routes to s if no n is given
 //	GET    /v1/units/{kind}/{name}         → conf.Config, for `cradle run` to start the unit with
@@ -38,7 +38,10 @@
 //	GET    /v1/tokens[?box=<b>[&port=<p>]]  → []Token, those that open b (or its port p)
 //	POST   /v1/tokens                NewToken → Token
 //	POST   /v1/tokens/{id}/expire    Expire
-//	DELETE /v1/tokens/{id}
+//	DELETE /v1/tokens/{id}           also deletes its grants
+//	GET    /v1/grants[?box=<b>[&port=<p>]]  → []Grant, those that open b (or its port p)
+//	POST   /v1/grants                NewGrant → []Grant, one for each endpoint
+//	DELETE /v1/grants/{id}           also deletes its token, if that has no other
 //
 //	GET    /v1/requests[?tenant=<t>]    → []Request, newest first
 //	POST   /v1/requests/{id}/approve    → Request
@@ -143,7 +146,7 @@ const (
 type Route struct {
 	Hosts     map[string]int    `json:"hosts"`                // host → port in the box
 	URLs      map[string]string `json:"urls"`                 // host → URL
-	Public    []string          `json:"public,omitempty"`     // hosts that take no token
+	Public    []string          `json:"public,omitempty"`     // hosts that are open to anyone
 	Endpoints map[string]string `json:"endpoints"`            // host → endpoint
 	Ports     map[string]int    `json:"ports,omitempty"`      // logical port name → port in the box
 	PortNames map[string]string `json:"port_names,omitempty"` // host → logical port name
@@ -201,8 +204,8 @@ type BoxPort struct {
 // The image's default exposes (see box.Record.Expose) join the route if it
 // doesn't have them yet.
 //
-// Public makes every port in Ports take no token at all: anyone may use
-// them. Without it, they take a token again.
+// Public opens every port in Ports to anyone. Without it, they need a grant
+// again.
 //
 // Endpoints are the only ones that serve Ports then, or every port of the route
 // if Ports is empty. Without Endpoints, it is only the default one for Ports.
@@ -218,46 +221,74 @@ type Exposed struct {
 }
 
 // Host is one exposed host: its URL, the port in the box, how many live
-// tokens open it, whether it takes none, and which endpoint serves it.
+// grants open it, whether it takes none, and which endpoint serves it.
 type Host struct {
 	URL      string `json:"url"`
 	Port     int    `json:"port"`
-	Tokens   int    `json:"tokens"`
+	Grants   int    `json:"grants"`
 	Public   bool   `json:"public,omitempty"`
 	Endpoint string `json:"endpoint"`
 }
 
-// Token opens exposed hosts: every one of a tenant's boxes, or one box
-// (Box, by full name), or one named port of it (Box and Port).
-type Token struct {
-	ID        int64     `json:"id"`
-	Tenant    string    `json:"tenant"`
+// The actions of an Allow.
+const (
+	Open    = "open"    // open exposed ports
+	Approve = "approve" // approve the access requests of Tenant's boxes
+)
+
+// Allow is what someone may do: for every box of Tenant, or for Box (a full
+// name, which says the tenant), or for one named port of it, which is exposed
+// at each of Endpoints. Approve is only for a tenant, and at the endpoint of
+// the daemon's pages.
+type Allow struct {
+	Action    string    `json:"action,omitempty"` // empty: Open
+	Tenant    string    `json:"tenant,omitempty"`
 	Box       string    `json:"box,omitempty"`
 	Port      string    `json:"port,omitempty"`
-	Endpoints []string  `json:"endpoints,omitempty"`
-	Approve   bool      `json:"approve,omitempty"` // approves access requests, and opens nothing
-	Secret    string    `json:"secret"`
-	Note      string    `json:"note,omitempty"`
-	Created   time.Time `json:"created"`
-	Expires   time.Time `json:"expires,omitzero"` // zero: never
-	// Login is a link that logs a browser in with it. It is empty if none of
-	// Endpoints is configured.
+	Endpoints []string  `json:"endpoints,omitempty"` // empty: the default one, or that of the pages
+	Expires   time.Time `json:"expires,omitzero"`    // zero: never
+}
+
+// Grant lets To do Action at Endpoint. To is an identity of a login method, or
+// a group of identities, as <method>:<who>. A token is token:<id>.
+type Grant struct {
+	ID       int64     `json:"id"`
+	To       string    `json:"to"`
+	Action   string    `json:"action"`
+	Endpoint string    `json:"endpoint"`
+	Tenant   string    `json:"tenant"`
+	Box      string    `json:"box,omitempty"`
+	Port     string    `json:"port,omitempty"`
+	Created  time.Time `json:"created"`
+	Expires  time.Time `json:"expires,omitzero"` // zero: never
+}
+
+// NewGrant adds a grant for each of Endpoints. One that is there already gets
+// the new expiry. Grants of a token end with it at the latest.
+type NewGrant struct {
+	To string `json:"to"`
+	Allow
+}
+
+// Token is a secret, and what whoever has it may do.
+type Token struct {
+	ID      int64     `json:"id"`
+	Grants  []Grant   `json:"grants"`
+	Secret  string    `json:"secret"`
+	Note    string    `json:"note,omitempty"`
+	Created time.Time `json:"created"`
+	Expires time.Time `json:"expires,omitzero"` // zero: never
+	// Login is a link that logs a browser in with it. It is empty if the
+	// daemon has none of the grants' endpoints.
 	Login string `json:"login"`
 	// Hosts are the exposed hosts it opens now, as URLs.
 	Hosts []string `json:"hosts"`
 }
 
-// NewToken makes a token: for every box of Tenant, or for Box (a full
-// name, which says the tenant), or for one named port of it. With Approve,
-// it approves the access requests of Tenant instead.
+// NewToken makes a token with a grant for each of Endpoints.
 type NewToken struct {
-	Tenant    string    `json:"tenant,omitempty"`
-	Box       string    `json:"box,omitempty"`
-	Port      string    `json:"port,omitempty"`
-	Endpoints []string  `json:"endpoints,omitempty"` // that accept it; empty: the default one
-	Approve   bool      `json:"approve,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	Expires   time.Time `json:"expires,omitzero"` // zero: never
+	Note string `json:"note,omitempty"`
+	Allow
 }
 
 // Expire makes a token stop working at At (now, if zero); it stays listed

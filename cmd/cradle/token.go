@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -30,15 +28,8 @@ func tokenCmd() *cobra.Command {
 		Args:              cobra.MaximumNArgs(2),
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			q := url.Values{}
-			if len(args) > 0 {
-				q.Set("box", boxName(args[0]))
-			}
-			if len(args) > 1 {
-				q.Set("port", args[1])
-			}
 			var toks []api.Token
-			if err := apiClient().Do("GET", "/v1/tokens?"+q.Encode(), nil, &toks); err != nil {
+			if err := apiClient().Do("GET", "/v1/tokens?"+opening(args), nil, &toks); err != nil {
 				return err
 			}
 			for i, t := range toks {
@@ -51,63 +42,35 @@ func tokenCmd() *cobra.Command {
 		},
 	}
 
-	var expires, note, tenant string
-	var endpoints []string
-	var approve bool
+	var a allow
+	var note string
 	create := &cobra.Command{
-		Use:   "create (--tenant <tenant> | <box> [<pname>] | --approve [--tenant <tenant>])",
+		Use:   "create (--tenant <tenant> | <box> [<pname>] | --allow approve [--tenant <tenant>])",
 		Short: "Make a token for every box of a tenant, a box, or one named port of it, or for approving requests",
 		Long: `Makes a token for every box of the tenant, a box, or one named port of it.
-It expires in ` + defaultExpiry + ` unless --expires says otherwise.
+It expires in ` + defaultExpiry + ` unless --expires says otherwise. cradle grant add
+gives it more grants.
 
-With --approve, the token opens no hosts. Whoever has it can approve and
+With --allow approve, the token opens no hosts. Whoever has it can approve and
 revoke the access that boxes of the tenant (default: the context's)
 request. Don't store it in a box.`,
-		Args: func(cmd *cobra.Command, args []string) error {
-			if approve && len(args) > 0 {
-				return errors.New("--approve is for a tenant, not a box")
-			} else if approve {
-				return nil
-			}
-			if (tenant != "") == (len(args) > 0) || len(args) > 2 {
-				return errors.New("give --tenant, or a box and maybe a port")
-			}
-			return nil
-		},
+		Args:              cobra.MaximumNArgs(2),
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			req := api.NewToken{Tenant: tenant, Note: note, Endpoints: endpoints, Approve: approve}
-			if len(args) > 0 {
-				req.Box = boxName(args[0])
-			}
-			if len(args) > 1 {
-				req.Port = args[1]
-			}
-			var err error
-			if approve && tenant == "" {
-				if req.Tenant, _, err = currentTenant(); err != nil {
-					return err
-				}
-			}
-			if req.Expires, err = expiry(expires); err != nil {
+			on, err := a.on(args)
+			if err != nil {
 				return err
 			}
 			var t api.Token
-			if err := apiClient().Do("POST", "/v1/tokens", req, &t); err != nil {
+			if err := apiClient().Do("POST", "/v1/tokens", api.NewToken{Note: note, Allow: on}, &t); err != nil {
 				return err
 			}
 			printToken(t)
 			return nil
 		},
 	}
-	create.Flags().StringVar(&expires, "expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
+	a.flags(create, defaultExpiry)
 	create.Flags().StringVar(&note, "note", "", "what it's for, shown by ls")
-	create.Flags().StringVar(&tenant, "tenant", "", "open every box of this tenant")
-	create.Flags().StringSliceVar(&endpoints, "endpoint", nil, "open hosts at this endpoint (repeatable; default: the daemon's first)")
-	create.Flags().BoolVar(&approve, "approve", false, "approve access requests of the tenant's boxes, and open no hosts")
-	create.MarkFlagsMutuallyExclusive("approve", "endpoint")
-	create.RegisterFlagCompletionFunc("tenant", completeTenant)
-	create.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
 
 	expire := &cobra.Command{
 		Use:               "expire <id> [<in>]",
@@ -115,7 +78,7 @@ request. Don't store it in a box.`,
 		Args:              cobra.RangeArgs(1, 2),
 		ValidArgsFunction: completeToken,
 		RunE: func(_ *cobra.Command, args []string) error {
-			id, err := tokenID(args[0])
+			id, err := number("token", args[0])
 			if err != nil {
 				return err
 			}
@@ -133,11 +96,11 @@ request. Don't store it in a box.`,
 
 	rm := &cobra.Command{
 		Use:               "rm <id>",
-		Short:             "Remove a token",
+		Short:             "Remove a token and its grants",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeToken,
 		RunE: func(_ *cobra.Command, args []string) error {
-			id, err := tokenID(args[0])
+			id, err := number("token", args[0])
 			if err != nil {
 				return err
 			}
@@ -149,13 +112,13 @@ request. Don't store it in a box.`,
 	return cmd
 }
 
-// tokenID takes "3" or "#3", as ls prints it.
-func tokenID(s string) (string, error) {
-	s = strings.TrimPrefix(s, "#")
-	if _, err := strconv.ParseInt(s, 10, 64); err != nil {
-		return "", fmt.Errorf("bad token id %q", s)
+// number is the id of a kind, as "3", or as ls prints it: "#3" or "<kind>:3".
+func number(kind, s string) (string, error) {
+	id := strings.TrimPrefix(strings.TrimPrefix(s, "#"), kind+":")
+	if _, err := strconv.ParseInt(id, 10, 64); err != nil {
+		return "", fmt.Errorf("bad %s id %q", kind, s)
 	}
-	return s, nil
+	return id, nil
 }
 
 // expiry turns "90d", "12h" or "never" into a time from now (zero for
@@ -171,37 +134,19 @@ func expiry(s string) (time.Time, error) {
 	return time.Now().Add(d), nil
 }
 
-// tokenScope is what t opens: "tenant default", "box web", "port app.web".
-func tokenScope(t api.Token) string {
-	switch {
-	case t.Approve:
-		return "approver of tenant " + t.Tenant
-	case t.Port != "":
-		return "port " + t.Port + "." + t.Box
-	case t.Box != "":
-		return "box " + t.Box
-	}
-	return "tenant " + t.Tenant
-}
-
 func printToken(t api.Token) {
-	scope := tokenScope(t)
-	exp := "never expires"
-	switch {
-	case t.Expires.IsZero():
-	case time.Now().After(t.Expires):
-		exp = "EXPIRED " + t.Expires.Local().Format("2006-01-02 15:04")
-	default:
-		exp = "expires " + t.Expires.Local().Format("2006-01-02 15:04") + " (" + until(t.Expires) + ")"
-	}
-	fmt.Printf("#%d  %s  %s", t.ID, scope, exp)
-	if len(t.Endpoints) > 0 {
-		fmt.Printf("  [%s]", strings.Join(t.Endpoints, ","))
-	}
+	fmt.Printf("#%d  %s", t.ID, expires(t.Expires))
 	if t.Note != "" {
 		fmt.Printf("  %q", t.Note)
 	}
 	fmt.Println()
+	for _, g := range t.Grants {
+		fmt.Printf("  grant #%d: %s  [%s]", g.ID, grantScope(g), g.Endpoint)
+		if !g.Expires.Equal(t.Expires) {
+			fmt.Printf("  %s", expires(g.Expires))
+		}
+		fmt.Println()
+	}
 	fmt.Printf("  token: %s\n", t.Secret)
 	if t.Login != "" {
 		fmt.Printf("  login: %s\n", t.Login)

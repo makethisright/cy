@@ -71,7 +71,7 @@ Increasing `DiskSize=` grows the root zvol on the next start, and grows the data
 | `box/00000000`, ... | Its dataset's own files (`image.json` and the rest) as `zfs send`, in chunks of 4 MiB. `cat box/*` puts the stream back together. |
 | `disk/<disk>/00000000`, ... | Each of its disks (`root`, `data`, `prev`) as a full `zfs send`, chunked the same way. |
 
-The box's tokens and address do not go in the file. An imported box gets a new address, and its tokens are created again. A running box can be exported: its disks are snapshotted together, as if its power was cut at that moment. Every disk goes in the file in full, including one cloned from an image.
+The box's address and the grants for it do not go in the file. An imported box gets a new address, and its tokens are created again. A running box can be exported: its disks are snapshotted together, as if its power was cut at that moment. Every disk goes in the file in full, including one cloned from an image.
 
 `cradle import` names the box `--name`, or by default the name it was exported under. The name can be in any tenant that exists on the host. The import refuses a name that a box already uses, or that still has a route or credentials. It refuses settings that are not valid on this host, for example one whose `Network=` the tenant doesn't have, before it receives the disks. `--machine-id` and `--host-keys` take `keep` (the default) or `new`. `new` gives the box its own machine ID, or removes its SSH host keys from `/etc/ssh` so that sshd creates new ones on the next boot. If the box's `/etc/hostname` still holds its old name, the import removes it and `/etc/hosts`, and the next start writes both for the new name.
 
@@ -107,7 +107,7 @@ cradle new web --network dev --start
 - Don't pass `--image`. Without it, the box keeps its disk. With it, the box is reseeded if the image has changed since.
 - The copy can have another name: change it in `new`, in `mountpoint=` and in `cradle new`.
 - Pass the other settings to `cradle new`. `cyac`'s are in `/var/lib/cyac/conf`. A disk smaller than `--disk` (default **50G**) grows on the first start.
-- Tokens, exposed ports and credentials aren't copied.
+- Grants, exposed ports and credentials aren't copied.
 - The copy has the machine ID (`machine_id` in `image.json`) and SSH host keys of the original. Change them before you run both on one network.
 - Destroy the `@copy` snapshots, as above. While one exists, `cradle` can't reseed the box or destroy its disks.
 
