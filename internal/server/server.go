@@ -29,15 +29,13 @@ import (
 	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/sh"
-	"github.com/makethisright/cradle/internal/units"
 )
 
 type Server struct {
-	Objects   *objects.Objects
-	Boxes     *boxes.Boxes
-	Plugins   []core.Plugin
-	Run       *run.Runner // for commands, consoles, images and reseeds
-	Systemctl units.Systemctl
+	Objects *objects.Objects
+	Boxes   *boxes.Boxes
+	Plugins []core.Plugin
+	Run     *run.Runner // for commands, consoles, kills and images
 }
 
 // Handlers returns the API, and the pages that plugins have on the root domain
@@ -60,10 +58,10 @@ func (s *Server) Handlers() (api, pages http.Handler) {
 	mux.HandleFunc("POST /v1/objects/service/{name}/restart", httpapi.JSON(s.restartService))
 	mux.HandleFunc("GET /v1/units/{kind}/{name}", httpapi.JSON(s.unitConfig))
 	mux.HandleFunc("GET /v1/boxes", httpapi.JSON(s.list))
-	mux.HandleFunc("POST /v1/boxes/{name}/start", httpapi.JSON(s.unit("start")))
-	mux.HandleFunc("POST /v1/boxes/{name}/stop", httpapi.JSON(s.unit("stop")))
+	mux.HandleFunc("POST /v1/boxes/{name}/start", httpapi.JSON(s.unit(s.Boxes.Start)))
+	mux.HandleFunc("POST /v1/boxes/{name}/stop", httpapi.JSON(s.unit(s.Boxes.Stop)))
 	mux.HandleFunc("POST /v1/boxes/{name}/kill", httpapi.JSON(s.kill))
-	mux.HandleFunc("POST /v1/boxes/{name}/restart", httpapi.JSON(s.unit("restart")))
+	mux.HandleFunc("POST /v1/boxes/{name}/restart", httpapi.JSON(s.unit(s.Boxes.Restart)))
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", httpapi.JSON(s.reseed))
@@ -146,15 +144,9 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, peerUID{}, cred.Uid)
 }
 
-// unit starts or stops the box's unit; systemd does the rest.
-func (s *Server) unit(verb string) func(*http.Request) (any, error) {
-	return func(r *http.Request) (any, error) {
-		name := r.PathValue("name")
-		if err := s.hasBox(name); err != nil {
-			return nil, err
-		}
-		return nil, s.Systemctl(verb, units.Name(conf.KindBox, name))
-	}
+// unit has do start or stop the box, and waits for it.
+func (s *Server) unit(do func(box string, wait bool) error) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) { return nil, do(r.PathValue("name"), true) }
 }
 
 // kill ends the box's VM, and waits until its unit has cleaned up. A stop that
@@ -171,24 +163,15 @@ func (s *Server) kill(r *http.Request) (any, error) {
 	if err := rt.Kill(vm); err != nil {
 		return nil, err
 	}
-	return nil, s.Systemctl("stop", units.Name(conf.KindBox, name))
+	return nil, s.Boxes.Stop(name, true)
 }
 
-// reseed asks for the box's disk to be seeded again on its next start,
-// and restarts it if it runs, so that is now.
 func (s *Server) reseed(r *http.Request) (any, error) {
 	req, err := httpapi.Decode[api.Reseed](r.Body)
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if err := s.hasBox(name); err != nil {
-		return nil, err
-	}
-	if err := s.Run.MarkReseed(name, req); err != nil {
-		return nil, err
-	}
-	return nil, s.Systemctl("try-restart", units.Name(conf.KindBox, name))
+	return nil, s.Boxes.Reseed(r.PathValue("name"), req)
 }
 
 func (s *Server) prune(r *http.Request) (any, error) {

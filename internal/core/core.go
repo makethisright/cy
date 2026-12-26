@@ -95,16 +95,31 @@ func Update(o Objects, fn func(*State) (Change, error)) (before, after *State, e
 // Services reaches the units of services.
 type Services interface {
 	// RestartService restarts the units of a service, or starts them. With
-	// onlyRunning, it leaves those that don't run.
-	RestartService(service string, onlyRunning bool) error
+	// onlyRunning, it leaves those that don't run. wait is as for Boxes.Start.
+	RestartService(service string, onlyRunning, wait bool) error
+	// ServiceUnits returns the units of the tenant's services, by service. One
+	// that has no units or can't be used isn't in it.
+	ServiceUnits(tenant string) (map[string][]Unit, error)
+}
+
+// Unit is a systemd unit.
+type Unit struct {
+	Name  string
+	State string // systemd's ActiveState, such as active or failed
 }
 
 // ErrNotRunning is returned for a box that isn't running.
 var ErrNotRunning = errors.New("the box is not running")
 
-// Boxes reaches the running boxes.
+// Boxes starts and stops the boxes, and reaches the running ones.
 type Boxes interface {
 	State(box string) api.State
+	// Start, Stop and Restart return when it is done or failed, which can take
+	// longer than a page's request may. Without wait, they return when systemd
+	// has accepted it.
+	Start(box string, wait bool) error
+	Stop(box string, wait bool) error
+	Restart(box string, wait bool) error
 	// Image has the defaults of the image that the box's disk was made from. It
 	// is nil before the first start.
 	Image(box string) *box.Record

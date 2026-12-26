@@ -175,14 +175,14 @@ func newObjects(st *state.Store, rn *run.Runner) (*objects.Objects, error) {
 		return nil, err
 	}
 	return &objects.Objects{
-		State: st, Run: rn, Units: units.Dir, Zones: dns.Dir, Systemctl: units.Real,
+		State: st, Run: rn, Units: units.Dir, Zones: dns.Dir, Systemctl: units.Real, States: units.States,
 		// Not self: the Nix package wraps cradle, for its PATH.
 		Cradle: filepath.Join(filepath.Dir(self), "cradle"),
 	}, nil
 }
 
 func newBoxes(objs *objects.Objects, rn *run.Runner) *boxes.Boxes {
-	return &boxes.Boxes{Objects: objs, Run: rn}
+	return &boxes.Boxes{Objects: objs, Run: rn, Systemctl: units.Real}
 }
 
 type serverIn struct {
@@ -195,7 +195,7 @@ type serverIn struct {
 }
 
 func newServer(in serverIn) *server.Server {
-	return &server.Server{Objects: in.Objects, Boxes: in.Boxes, Plugins: in.Plugins, Run: in.Run, Systemctl: units.Real}
+	return &server.Server{Objects: in.Objects, Boxes: in.Boxes, Plugins: in.Plugins, Run: in.Run}
 }
 
 type proxyIn struct {

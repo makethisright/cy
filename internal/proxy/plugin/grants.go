@@ -120,19 +120,19 @@ func (p *Plugin) allow(st *core.State, a api.Allow) ([]auth.Grant, error) {
 		if endpoints, err = p.endpointsOr(a.Endpoints); err != nil {
 			return nil, err
 		}
-	case auth.Approve:
+	case auth.Approve, auth.Admin:
 		if g.Box != "" || g.Port != "" {
-			return nil, errors.New("approving is for a tenant, not for a box or port")
+			return nil, fmt.Errorf("%q is for a tenant, not for a box or port", g.Action)
 		}
 		if p.pages == nil {
-			return nil, errors.New("the daemon has no page for approving requests (cradle daemon --pages)")
+			return nil, fmt.Errorf("%q needs the pages of the daemon, which has none (cradle daemon --pages)", g.Action)
 		}
 		endpoints = []string{p.pages.Name}
 		if slices.ContainsFunc(a.Endpoints, func(e string) bool { return e != p.pages.Name }) {
-			return nil, fmt.Errorf("the page for approving requests is only at endpoint %q", p.pages.Name)
+			return nil, fmt.Errorf("%q is only for endpoint %q, which has the pages", g.Action, p.pages.Name)
 		}
 	default:
-		return nil, fmt.Errorf("unknown action %q, want %q or %q", g.Action, auth.Open, auth.Approve)
+		return nil, fmt.Errorf("unknown action %q, want %q, %q or %q", g.Action, auth.Open, auth.Approve, auth.Admin)
 	}
 	var out []auth.Grant
 	for _, e := range slices.Compact(slices.Sorted(slices.Values(endpoints))) {
@@ -202,10 +202,14 @@ func (p *Plugin) apiToken(t grants.Token, its []grants.Grant, rules []core.Rule)
 	if len(v.Hosts) > 1 {
 		to = ""
 	}
-	if len(v.Hosts) == 0 && slices.ContainsFunc(its, func(g grants.Grant) bool {
-		return g.Action == auth.Approve && p.pages != nil && g.Endpoint == p.pages.Name
-	}) {
-		login, next = p.pages, p.home
+	for _, g := range its {
+		if len(v.Hosts) > 0 || !p.forPages(g) {
+			continue
+		}
+		login = p.pages
+		if g.Action == auth.Approve {
+			next = p.home
+		}
 	}
 	for i, e := range p.endpoints {
 		if login == nil && slices.ContainsFunc(its, func(g grants.Grant) bool { return g.Action == auth.Open && g.Endpoint == e.Name }) {
@@ -216,6 +220,11 @@ func (p *Plugin) apiToken(t grants.Token, its []grants.Grant, rules []core.Rule)
 		v.Login = token.LoginURL(login.Site, t.Secret, to, next)
 	}
 	return v
+}
+
+// forPages reports whether g is for the pages, and at the endpoint that has them.
+func (p *Plugin) forPages(g grants.Grant) bool {
+	return g.Action != auth.Open && p.pages != nil && g.Endpoint == p.pages.Name
 }
 
 // opens counts the grants of gs that open the port of r at e now.

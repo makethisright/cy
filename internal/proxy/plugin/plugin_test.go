@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -205,7 +206,7 @@ func TestTokens(t *testing.T) {
 	for _, bad := range []api.Allow{
 		{}, {Port: "web"}, {Box: "nope"}, {Box: "a", Port: "ssh"}, {Tenant: "other"}, {Box: "a", Expires: time.Now().Add(-time.Hour)},
 		{Box: "a", Endpoints: []string{"public"}}, {Box: "a", Action: "destroy"},
-		{Box: "a", Action: api.Approve}, {Tenant: "nope", Action: api.Approve},
+		{Box: "a", Action: api.Approve}, {Tenant: "nope", Action: api.Approve}, {Box: "a", Action: api.Admin},
 	} {
 		if !d.refused(bad) {
 			t.Errorf("made %+v", bad)
@@ -232,6 +233,11 @@ func TestTokens(t *testing.T) {
 	if len(approver.Hosts) != 0 || approver.Login != "https://x.test/__cradle/login/token/?next=%2F__cradle%2Frequests&token="+approver.Secret {
 		t.Errorf("approver token %+v", approver)
 	}
+	admin := d.token(api.Allow{Tenant: "default", Action: api.Admin})
+	if len(admin.Hosts) != 0 || admin.Login != "https://x.test/__cradle/login/token/?next=%2F&token="+admin.Secret {
+		t.Errorf("admin token %+v", admin)
+	}
+	d.must("DELETE", "/v1/tokens/"+itoa(admin.ID), nil, nil)
 	for q, want := range map[string][]int64{
 		"":                {port.ID, box.ID, tenant.ID, other.ID, approver.ID},
 		"?box=a":          all,
@@ -473,10 +479,11 @@ func TestLostEndpoint(t *testing.T) {
 		t.Error("the rule is gone")
 	}
 
-	// No endpoint accepts a token that only approves if there are no pages.
+	// No endpoint accepts a token that is only for the pages if there are none.
 	d.token(api.Allow{Tenant: "default", Action: api.Approve})
+	d.token(api.Allow{Tenant: "default", Action: api.Admin})
 	d.pages = nil
-	if d.must("GET", "/v1/tokens", nil, &toks); len(toks) != 2 || toks[0].Login+toks[1].Login != "" {
+	if d.must("GET", "/v1/tokens", nil, &toks); len(toks) != 3 || toks[0].Login+toks[1].Login+toks[2].Login != "" {
 		t.Errorf("tokens %+v", toks)
 	}
 }
@@ -560,7 +567,8 @@ func TestSources(t *testing.T) {
 	}
 }
 
-// Only a live grant to approve, and only for its own tenant, makes an approver.
+// Only a live grant to approve, and only for its own tenant, makes an approver,
+// and one for admin an admin.
 func TestApprover(t *testing.T) {
 	d := newDaemon(t, "local=https://x.test")
 	d.change(core.Change{AddTenants: []string{"acme"}})
@@ -568,10 +576,12 @@ func TestApprover(t *testing.T) {
 	mine, hosts, old := d.token(approve), d.token(api.Allow{Tenant: "default"}), d.token(approve)
 	d.must("POST", "/v1/tokens/"+itoa(old.ID)+"/expire", api.Expire{}, nil)
 	d.grant("oidc-group:dev", api.Allow{Tenant: "acme", Action: api.Approve})
+	admin := d.token(api.Allow{Tenant: "acme", Action: api.Admin})
 
 	src := d.Sources(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		by, err := d.Approver(r)
-		fmt.Fprint(w, by, err)
+		approver, err := d.Approver(r)
+		admin, err2 := d.Admin(r)
+		fmt.Fprint(w, approver, admin, errors.Join(err, err2))
 	}))["local"]
 	of := func(t api.Token) auth.Identity { return auth.Identity{ID: token.Identity(t.Secret)} }
 	ask := func(who ...auth.Identity) string {
@@ -590,10 +600,13 @@ func TestApprover(t *testing.T) {
 		return string(body)
 	}
 	alice := auth.Identity{ID: "oidc:alice", Groups: []string{"oidc-group:dev"}}
-	if got, want := ask(of(hosts), of(mine), alice), "map[acme:oidc:alice default:token:"+itoa(mine.ID)+"] <nil>"; got != want {
+	if got, want := ask(of(hosts), of(mine), alice), "map[acme:oidc:alice default:token:"+itoa(mine.ID)+"] map[] <nil>"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
-	if got := ask(of(hosts), of(old), auth.Identity{ID: "nope"}); got != "map[] <nil>" {
+	if got := ask(of(hosts), of(old), auth.Identity{ID: "nope"}); got != "map[] map[] <nil>" {
 		t.Errorf("without a grant to approve: %q", got)
+	}
+	if got, want := ask(of(admin)), "map[] map[acme:token:"+itoa(admin.ID)+"] <nil>"; got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }

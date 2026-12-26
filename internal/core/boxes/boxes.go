@@ -17,12 +17,14 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 // Boxes is core.Boxes.
 type Boxes struct {
-	Objects core.Objects
-	Run     *run.Runner
+	Objects   core.Objects
+	Run       *run.Runner
+	Systemctl units.Systemctl
 
 	addFiles []func(box string) ([]core.File, error)
 	describe []func([]api.Box) error
@@ -108,6 +110,42 @@ func (b *Boxes) State(name string) api.State {
 		return api.State{Phase: api.Running}
 	}
 	return api.State{Phase: api.Stopped}
+}
+
+func (b *Boxes) Start(name string, wait bool) error { return b.unit("start", name, wait) }
+
+func (b *Boxes) Stop(name string, wait bool) error { return b.unit("stop", name, wait) }
+
+func (b *Boxes) Restart(name string, wait bool) error { return b.unit("restart", name, wait) }
+
+// Reseed asks for the box's disk to be seeded again on its next start, and
+// restarts it if it runs, so that is now.
+func (b *Boxes) Reseed(name string, req api.Reseed) error {
+	if err := b.has(name); err != nil {
+		return err
+	}
+	if err := b.Run.MarkReseed(name, req); err != nil {
+		return err
+	}
+	return b.unit("try-restart", name, true)
+}
+
+// unit does verb to the unit of box name; systemd does the rest.
+func (b *Boxes) unit(verb, name string, wait bool) error {
+	if err := b.has(name); err != nil {
+		return err
+	}
+	return b.Systemctl.Do(verb, wait, units.Name(conf.KindBox, name))
+}
+
+// has fails if there is no box name that can be used.
+func (b *Boxes) has(name string) error {
+	st, err := b.Objects.Load()
+	if err != nil {
+		return err
+	}
+	_, err = st.Box(name)
+	return err
 }
 
 func (b *Boxes) Image(name string) *box.Record { return b.Run.Image(name) }

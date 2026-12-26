@@ -103,6 +103,11 @@ type Rule struct {
 
 type Boxes interface {
 	State(box string) api.State
+	// Start, Stop and Restart return when it is done or failed. Without wait,
+	// they return when systemd has accepted it.
+	Start(box string, wait bool) error
+	Stop(box string, wait bool) error
+	Restart(box string, wait bool) error
 	// Image has the defaults of the image that the box's disk was made from,
 	// such as its ports and the credentials it asks for.
 	Image(box string) *box.Record
@@ -126,8 +131,17 @@ type Boxes interface {
 
 type Services interface {
 	// RestartService restarts the units of a service, or starts them. With
-	// onlyRunning, it leaves those that don't run.
-	RestartService(service string, onlyRunning bool) error
+	// onlyRunning, it leaves those that don't run. wait is as for Boxes.Start.
+	RestartService(service string, onlyRunning, wait bool) error
+	// ServiceUnits returns the units of the tenant's services, by service. One
+	// that has no units or can't be used isn't in it.
+	ServiceUnits(tenant string) (map[string][]Unit, error)
+}
+
+// Unit is a systemd unit.
+type Unit struct {
+	Name  string
+	State string // systemd's ActiveState, such as active or failed
 }
 ```
 
@@ -385,7 +399,7 @@ The proxy keeps where the browser wants to go in a cookie of its own while a `Lo
 ```go
 type Grant struct {
 	To       string // an identity's ID or one of its groups
-	Action   string // "open", or a plugin's own, such as "approve"
+	Action   string // "open", or one for the plugins' pages: "approve" or "admin"
 	Endpoint string
 	Tenant   string
 	Box      string // "": all of the tenant's
@@ -488,7 +502,7 @@ cradle daemon --endpoint local=https://boxes.internal --endpoint public=https://
 
 No code compares an endpoint's name:
 
-- The first `--endpoint` is the default of `cradle expose` and `cradle token create`. With `--allow approve`, the default is the endpoint of `--pages`.
+- The first `--endpoint` is the default of `cradle expose` and `cradle token create`. With `--allow approve` or `admin`, the default is the endpoint of `--pages`.
 - `--pages <endpoint>` is where plugins serve their pages. The links of the others refuse `Pages`. Without `--pages`, there are none. The approval page is therefore not on the internet unless you say so. The NixOS module uses the endpoint of `proxy.domain`, if that is set.
 
 This removes `MultiBackend`, `TunnelBackend`, `Connector`, `/v1/endpoints`, the attach and detach calls, and every `Edge` and `Peer` field.
