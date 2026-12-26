@@ -166,6 +166,10 @@ func workload(u *unit, p Paths, kind, name string, creds []conf.Secret) string {
 		u.set("LoadCredential", s.Name+":"+s.Path)
 	}
 	u.set("ExecStart", run(p, "start", kind, name))
+	if kind == conf.KindBox {
+		// Cloud Hypervisor exits on SIGTERM without shutting the guest down.
+		u.set("KillMode", "mixed")
+	}
 	u.set("ExecStopPost", run(p, "stop", kind, name))
 	return u.b.String()
 }

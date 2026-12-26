@@ -37,6 +37,7 @@ import (
 var (
 	chBinary     = "cloud-hypervisor"
 	startRetries = 50
+	stopTimeout  = 30 * time.Second
 )
 
 // Runtime implements driver.Runtime.
@@ -170,14 +171,19 @@ func (r Runtime) Start(m *driver.Machine) error {
 func (Runtime) Stop(m *driver.Machine) error {
 	// The agent asks PID 1 to power off (systemd or cyac-init alike). The
 	// ACPI power button covers a guest whose agent is gone, if systemd-logind
-	// runs there. Either way the VMM exits once the guest powers off.
-	agent.PowerOff(vsock(m))
+	// runs there. Either way the VMM exits once the guest powers off. The
+	// agent of a guest that is still booting doesn't answer yet.
+	deadline := time.Now().Add(stopTimeout)
+	asked := agent.PowerOff(vsock(m)) == nil
 	api(m, http.MethodPut, "vm.power-button", nil, nil)
-	for range 60 {
+	for time.Now().Before(deadline) {
 		if pid(m) == 0 {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
+		if !asked {
+			asked = agent.PowerOff(vsock(m)) == nil
+		}
 	}
 	if p := pid(m); p > 0 {
 		return syscall.Kill(p, syscall.SIGKILL)

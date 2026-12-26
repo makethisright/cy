@@ -16,6 +16,7 @@ After=cynetwork@web.acme.service
 Type=simple
 Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cybox box-a.acme
+KillMode=mixed
 ExecStopPost=/bin/cyac run stop cybox box-a.acme
 
 ==> cybox@box-a.service <==
@@ -32,6 +33,7 @@ After=cynetwork@dev.service cyservice@llm-proxy.service
 Type=simple
 Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cybox box-a
+KillMode=mixed
 ExecStopPost=/bin/cyac run stop cybox box-a
 
 ==> cybox@lost.service <==
@@ -61,6 +63,7 @@ After=cynetwork@web.service
 Type=simple
 Environment=CYAC_CONF=/var/lib/cyac/conf
 ExecStart=/bin/cyac run start cybox site
+KillMode=mixed
 ExecStopPost=/bin/cyac run stop cybox site
 
 ==> cydns@out.acme.service <==
