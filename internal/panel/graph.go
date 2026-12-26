@@ -12,16 +12,16 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 )
 
-// Graph is a tenant as the page shows it. The same objects and rules always make
-// the same one.
+// Graph is the tenant view sent to the panel. Output is deterministic for the
+// same objects and rules.
 type Graph struct {
-	Tenants  []string `json:"tenants"` // that the visitor may see
+	Tenants  []string `json:"tenants"` // tenants the caller may view
 	Tenant   string   `json:"tenant"`
 	Nodes    []*Node  `json:"nodes"`
 	Edges    []*Edge  `json:"edges"`
-	Problems []string `json:"problems,omitempty"` // why the graph lacks something
-	// Types and Secrets are what a new service can have. Secrets is nil if the
-	// visitor can't make one.
+	Problems []string `json:"problems,omitempty"` // graph-wide errors
+	// Types and Secrets populate service creation forms. Secrets is nil when
+	// secret management is unavailable.
 	Types   []conf.ServiceType `json:"types,omitempty"`
 	Secrets []api.Secret       `json:"secrets"`
 }
@@ -38,9 +38,9 @@ type Node struct {
 	Status   string        `json:"status,omitempty"`
 	Settings []api.Setting `json:"settings,omitempty"` // for Env only the variables' names
 	Units    []api.Setting `json:"units,omitempty"`    // of a service: each unit's name and state
-	Route    string        `json:"route,omitempty"`    // of a service: the name that a route to it has unless it says
-	Direct   bool          `json:"direct,omitempty"`   // a service that is the host's own way out
-	Actions  []string      `json:"actions,omitempty"`  // that the visitor can take
+	Route    string        `json:"route,omitempty"`    // default route name for a service
+	Direct   bool          `json:"direct,omitempty"`   // true for direct host-egress services
+	Actions  []string      `json:"actions,omitempty"`  // actions available to the caller
 	Problems []string      `json:"problems,omitempty"`
 }
 
@@ -61,16 +61,16 @@ type Edge struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-// Name is that of a core.Rule: a DNS name or conf.DefaultRoute, or a port's.
+// Name is a route target (DNS name or conf.DefaultRoute) or an exposed port.
 type Name struct {
 	Name   string `json:"name"`
-	Port   int    `json:"port,omitempty"` // the rest is for a port
+	Port   int    `json:"port,omitempty"` // Port, URL, and Public apply only to exposed ports
 	URL    string `json:"url,omitempty"`
 	Public bool   `json:"public,omitempty"`
 }
 
-// graph is that of tenant, without Tenants. If it can't learn what runs, it says
-// so in Problems.
+// graph builds the Graph for tenant (excluding Tenants). Runtime query failures
+// are recorded in Problems.
 func (p *Plugin) graph(tenant string) (*Graph, error) {
 	st, err := p.objects.Load()
 	if err != nil {
@@ -80,17 +80,17 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	boxes, err := p.boxes.List(tenant)
 	if err != nil {
 		slog.Error("the admin panel: listing the boxes", "error", err)
-		g.Problems = append(g.Problems, "The daemon can't tell the state of the boxes.")
+		g.Problems = append(g.Problems, "The daemon couldn't read box states.")
 	}
 	units, err := p.services.ServiceUnits(tenant)
 	if err != nil {
 		slog.Error("the admin panel: asking systemd", "error", err)
-		g.Problems = append(g.Problems, "The daemon can't tell whether the services run.")
+		g.Problems = append(g.Problems, "The daemon couldn't read service unit states.")
 	}
 	if p.secrets != nil {
 		if g.Secrets, err = p.secrets.List(tenant); err != nil {
 			slog.Error("the admin panel: listing the secrets", "error", err)
-			g.Problems = append(g.Problems, "The daemon can't list the secrets.")
+			g.Problems = append(g.Problems, "The daemon couldn't list secrets.")
 		} else {
 			g.Types = p.types
 		}
@@ -171,14 +171,14 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 			n.Actions = append(n.Actions, actionEdit, actionRemove)
 		}
 	}
-	// What only an edge leads to has no object.
+	// Nodes referenced only by edges don't have a backing object.
 	for _, n := range g.Nodes {
 		switch {
 		case n.Settings != nil || !conf.ValidKind(n.Kind):
 		case n.Kind == conf.KindService && n.Name == conf.DirectService:
 			n.Detail, n.Direct = "internet", true
 		default:
-			n.Problems = append(n.Problems, "It doesn't exist.")
+			n.Problems = append(n.Problems, "Object does not exist.")
 		}
 	}
 	return g, nil
@@ -232,12 +232,12 @@ func describeBox(n *Node, b api.Box) {
 		n.Problems = append(n.Problems, b.State.Error)
 	}
 	if b.Unresponsive {
-		n.Problems = append(n.Problems, "It doesn't respond.")
+		n.Problems = append(n.Problems, "Box doesn't respond.")
 	}
 }
 
-// describeService also adds the hosts that s has no route to. units are nil if
-// their state isn't known.
+// describeService populates service details, unit states, and missing-route
+// nodes. units is nil if systemd couldn't be queried.
 func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, attached bool) {
 	switch {
 	case s.Direct:
@@ -260,7 +260,7 @@ func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, att
 		}
 		down++
 		if attached {
-			n.Problems = append(n.Problems, fmt.Sprintf("%s doesn't run: it is %s.", u.Name, u.State))
+			n.Problems = append(n.Problems, fmt.Sprintf("%s is not running (%s).", u.Name, u.State))
 		}
 	}
 	switch {
@@ -273,14 +273,14 @@ func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, att
 		n.Status = "not running"
 	}
 	for _, host := range s.Unreachable() {
-		n.Problems = append(n.Problems, "It has no route to "+host+".")
+		n.Problems = append(n.Problems, "No route to "+host+".")
 		missing := &Node{ID: kindMissing + ":" + s.Name + ":" + host, Kind: kindMissing, Name: host, Status: "no route"}
 		g.Nodes = append(g.Nodes, missing)
 		g.edge(edgeMissing, n, missing)
 	}
 }
 
-// settings are o's as the page shows them.
+// settings returns o's settings with secret values redacted.
 func settings(o conf.Object) []api.Setting {
 	out := []api.Setting{}
 	for _, s := range o.Settings {

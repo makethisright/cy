@@ -14,8 +14,7 @@ type Systemctl func(args ...string) error
 // Real is the host's Systemctl.
 func Real(args ...string) error { return sh.Run("systemctl", args...) }
 
-// Do has systemctl do verb to units. Without wait, it returns when systemd has
-// accepted it.
+// Do runs systemctl verb on units, adding --no-block when wait is false.
 func (s Systemctl) Do(verb string, wait bool, units ...string) error {
 	args := []string{verb}
 	if !wait {
@@ -24,8 +23,8 @@ func (s Systemctl) Do(verb string, wait bool, units ...string) error {
 	return s(slices.Concat(args, units)...)
 }
 
-// States returns the ActiveState of each of units, which is inactive for one
-// that doesn't exist.
+// States returns the ActiveState for each unit (inactive if the unit doesn't
+// exist).
 func States(units ...string) ([]string, error) {
 	if len(units) == 0 {
 		return nil, nil

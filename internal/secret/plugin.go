@@ -15,7 +15,7 @@ import (
 	"github.com/makethisright/cradle/internal/httpapi"
 )
 
-// Plugin manages the secrets, and checks that those that services use exist.
+// Plugin manages service secrets and validates that referenced secrets exist.
 type Plugin struct {
 	store    Store
 	objects  core.Objects
@@ -36,9 +36,9 @@ func (p *Plugin) Routes(api, _ *http.ServeMux) {
 
 func (p *Plugin) Run(context.Context) error { return nil }
 
-// check refuses a service with a secret that doesn't exist, and to remove a
-// tenant with secrets, which would otherwise be those of a later tenant of that
-// name.
+// check rejects services referencing missing secrets and blocks removing
+// tenants that still have secrets (preventing a recreated tenant from
+// inheriting them).
 func (p *Plugin) check(e *core.Event) error {
 	for _, o := range e.Put {
 		for _, name := range o.Secrets() {
@@ -63,7 +63,7 @@ func (p *Plugin) check(e *core.Event) error {
 	return nil
 }
 
-// users are the services that use secret name.
+// users returns the services that reference secret name.
 func users(st *core.State, name string) []string {
 	var out []string
 	for _, o := range st.Objects {
@@ -74,7 +74,7 @@ func users(st *core.State, name string) []string {
 	return out
 }
 
-// List has the secrets of tenant, or of every tenant if it is empty.
+// List returns secrets for tenant, or all tenants if empty.
 func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 	st, err := p.objects.Load()
 	if err != nil {
@@ -106,8 +106,8 @@ func (p *Plugin) Set(name string, value []byte) error {
 	return p.with(name, func(st *core.State, _ bool) error { return p.set(st, name, value, true) })
 }
 
-// Replace is Set for a secret that exists. It returns when systemd has accepted
-// the restarts.
+// Replace updates an existing secret and starts async restarts of running
+// services that use it.
 func (p *Plugin) Replace(name string, value []byte) error {
 	return p.with(name, func(st *core.State, exists bool) error {
 		if !exists {
@@ -117,7 +117,7 @@ func (p *Plugin) Replace(name string, value []byte) error {
 	})
 }
 
-// Add stores value as secret name. It fails if there is one.
+// Add creates secret name with value, failing if it already exists.
 func (p *Plugin) Add(name string, value []byte) error {
 	return p.with(name, func(_ *core.State, exists bool) error {
 		if exists {
@@ -127,7 +127,7 @@ func (p *Plugin) Add(name string, value []byte) error {
 	})
 }
 
-// with calls fn while nothing can change the state, if name's tenant exists.
+// with runs fn under a read-consistent state view if name's tenant exists.
 func (p *Plugin) with(name string, fn func(st *core.State, exists bool) error) error {
 	_, tenant, ok := conf.SplitName(name)
 	if !ok {

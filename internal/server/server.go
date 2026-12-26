@@ -144,7 +144,7 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, peerUID{}, cred.Uid)
 }
 
-// unit has do start or stop the box, and waits for it.
+// unit runs a blocking box lifecycle action for the {name} path parameter.
 func (s *Server) unit(do func(box string, wait bool) error) func(*http.Request) (any, error) {
 	return func(r *http.Request) (any, error) { return nil, do(r.PathValue("name"), true) }
 }

@@ -46,7 +46,7 @@ const faces = ({ id, stylesheet }) => (stylesheet ? read(stylesheet).match(/@fon
 const when = (field, yes, no = "") => `{{if ${field}}}${yes}{{else}}${no}{{end}}`;
 const html = (element) => renderToStaticMarkup(element);
 
-// The theme's logo: its mark and name in one drawing, or the name as text.
+// Theme logo SVG, or plain wordmark text if no lockup exists.
 const logo = ({ lockup, wordmark }) =>
   lockup ? read(lockup).replace("<svg ", `<svg class="logo" role="img" aria-label="${wordmark}" `) : wordmark;
 

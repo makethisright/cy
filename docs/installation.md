@@ -56,7 +56,7 @@ The module configures the host for `cradle`:
             acceptTerms = true;
             defaults.email = "you@example.com";
           };
-          # Another look for the pages: services.cradle.proxy.theme = "cyberacme";
+          # Alternate page theme: services.cradle.proxy.theme = "cyberacme";
           # Offline hosts: services.cradle.proxy.localCA.enable = true;
           # Optional (must be set together): certFile (Nix path) and
           # keyFile (runtime path string outside the Nix store).

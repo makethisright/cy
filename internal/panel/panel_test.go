@@ -153,12 +153,12 @@ func TestGraph(t *testing.T) {
 	if want := map[string]summary{
 		"endpoint:gone":      {},
 		"endpoint:local":     {},
-		"box:web":            {"", "stopping: cleaning up", "<b>boom</b> It doesn't respond."},
+		"box:web":            {"", "stopping: cleaning up", "<b>boom</b> Box doesn't respond."},
 		"network:dev":        {"egress audit", "", ""},
-		"service:api":        {"echo", "running", "It has no route to up.com."},
+		"service:api":        {"echo", "running", "No route to up.com."},
 		"service:direct":     {"internet", "", ""},
 		"service:idle":       {"wg2.service", "running", ""},
-		"service:vpn":        {"exit wg0", "not running", "wg.service doesn't run: it is failed."},
+		"service:vpn":        {"exit wg0", "not running", "wg.service is not running (failed)."},
 		"missing:api:up.com": {"", "no route", ""},
 	}; !reflect.DeepEqual(nodes, want) {
 		t.Errorf("nodes %+v", nodes)

@@ -15,31 +15,31 @@ import (
 	"github.com/makethisright/cradle/internal/httpapi"
 )
 
-// Secrets keeps what services use. A name is a full one, such as nanogpt.acme.
+// Secrets manages tenant secrets. Names are full names, such as nanogpt.acme.
 type Secrets interface {
-	List(tenant string) ([]api.Secret, error) // without the values
-	Add(name string, value []byte) error      // fails if there is one of that name
-	// Replace fails if there is none. It restarts the running services that use
-	// it, but doesn't wait for that.
+	List(tenant string) ([]api.Secret, error) // without values
+	Add(name string, value []byte) error      // fails if the secret already exists
+	// Replace updates an existing secret and triggers async restarts of running
+	// services that use it.
 	Replace(name string, value []byte) error
-	Remove(name string) error // fails if a service uses it
+	Remove(name string) error // fails if any service uses it
 }
 
-// Prefab is what the visitor enters for a service with Type=.
+// Prefab is the request body for creating or editing a Type= service.
 type Prefab struct {
-	// Settings are all that it has of its type, by key. A file is
-	// secret:<name>, because any other would give the visitor files of the host.
+	// Settings holds type settings by key. File settings must use secret:<name>
+	// so users can't access host files.
 	Settings map[string]string `json:"settings"`
-	Secrets  map[string]string `json:"secrets"` // new ones, by name in the tenant
+	Secrets  map[string]string `json:"secrets"` // new secrets, keyed by short name
 }
 
-// NewPrefab is one that doesn't exist yet.
+// NewPrefab is the request body for creating a new Type= service.
 type NewPrefab struct {
 	Prefab
 	Tenant   string   `json:"tenant"`
-	Name     string   `json:"name"` // in the tenant, as the rest
+	Name     string   `json:"name"` // short name within the tenant
 	Type     string   `json:"type"`
-	Via      string   `json:"via"` // the service that it reaches its hosts through
+	Via      string   `json:"via"` // service used to reach upstream hosts
 	Networks []string `json:"networks"`
 }
 
@@ -82,7 +82,7 @@ func (p *Plugin) addService(r *http.Request, by map[string]string) error {
 	return err
 }
 
-// route is the rule that cradle attach makes from kind/name to service.
+// route builds the rule that cradle attach creates from kind/name to service.
 func route(kind, name string, service conf.Object) core.Rule {
 	return core.Rule{From: core.Ref{Kind: kind, Name: name}, Name: service.RouteName(), To: core.Ref{Kind: conf.KindService, Name: service.Name}}
 }
@@ -125,16 +125,17 @@ func (p *Plugin) removeService(r *http.Request, by map[string]string) error {
 	return err
 }
 
-// prefab returns service name, if the visitor may change and remove it.
+// prefab returns service name if the panel is allowed to edit or remove it.
 func (p *Plugin) prefab(st *core.State, name string) (conf.Object, error) {
 	o, err := st.Object(conf.KindService, name)
 	if err == nil && !p.isPrefab(o) {
-		err = fmt.Errorf("only cradle can change %s, because it isn't a prefab with only secrets", conf.Label(o.Kind, name))
+		err = fmt.Errorf("only cradle can change %s: it isn't a prefab using only secrets", conf.Label(o.Kind, name))
 	}
 	return o, err
 }
 
-// isPrefab reports whether o has nothing of the host.
+// isPrefab reports whether o is a prefab service with no host paths, units, or
+// exits.
 func (p *Plugin) isPrefab(o conf.Object) bool {
 	t := p.typeOf(o)
 	return t != nil && len(o.Get("Unit"))+len(o.Get("Exit")) == 0 && !slices.ContainsFunc(t.Settings, func(s conf.TypeSetting) bool {
@@ -153,7 +154,7 @@ func (p *Plugin) typeOf(o conf.Object) *conf.ServiceType {
 
 func isPath(file string) bool { return !strings.HasPrefix(file, conf.SecretPrefix) }
 
-// setPrefab gives o the settings of its type that req has.
+// setPrefab applies the type settings from req to o.
 func (p *Plugin) setPrefab(o *conf.Object, req Prefab) error {
 	t := p.typeOf(*o)
 	if t == nil {
@@ -178,8 +179,8 @@ func (p *Plugin) setPrefab(o *conf.Object, req Prefab) error {
 	return nil
 }
 
-// save adds secrets to tenant, and then makes the change that fn returns. If
-// that is refused, it removes them again.
+// save adds secrets to tenant and applies the change from fn. If the change is
+// rejected, the newly added secrets are removed.
 func (p *Plugin) save(tenant string, secrets map[string]string, fn func(*core.State) (core.Change, error)) error {
 	var added []string
 	err := func() error {
@@ -207,7 +208,7 @@ func (p *Plugin) save(tenant string, secrets map[string]string, fn func(*core.St
 	return err
 }
 
-// NewSecret is one that doesn't exist yet.
+// NewSecret is the request body for adding a new secret.
 type NewSecret struct {
 	Tenant string `json:"tenant"`
 	Name   string `json:"name"` // in the tenant

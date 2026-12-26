@@ -117,8 +117,8 @@ func (b *Boxes) Stop(name string, wait bool) error { return b.unit("stop", name,
 
 func (b *Boxes) Restart(name string, wait bool) error { return b.unit("restart", name, wait) }
 
-// Reseed asks for the box's disk to be seeded again on its next start, and
-// restarts it if it runs, so that is now.
+// Reseed marks the box's disk for reseeding on next start, and restarts it
+// immediately if running.
 func (b *Boxes) Reseed(name string, req api.Reseed) error {
 	if err := b.has(name); err != nil {
 		return err
@@ -129,7 +129,7 @@ func (b *Boxes) Reseed(name string, req api.Reseed) error {
 	return b.unit("try-restart", name, true)
 }
 
-// unit does verb to the unit of box name; systemd does the rest.
+// unit runs systemctl verb on the unit for box name.
 func (b *Boxes) unit(verb, name string, wait bool) error {
 	if err := b.has(name); err != nil {
 		return err
@@ -137,7 +137,7 @@ func (b *Boxes) unit(verb, name string, wait bool) error {
 	return b.Systemctl.Do(verb, wait, units.Name(conf.KindBox, name))
 }
 
-// has fails if there is no box name that can be used.
+// has returns an error if box name doesn't exist or isn't usable.
 func (b *Boxes) has(name string) error {
 	st, err := b.Objects.Load()
 	if err != nil {

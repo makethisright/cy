@@ -20,24 +20,22 @@ const KINDS = [
 ];
 const iconOf = (kind) => KINDS.find((k) => k.kind === kind).icon;
 
-// The fonts have only ASCII, so what the page itself says does too.
+// The embedded fonts only include ASCII, so keep UI text ASCII-only.
 const describe = (node) => [node.status, node.detail].filter(Boolean).join(" / ");
 
-const ENDED = "You aren't signed in for this panel any more. Reload the page to sign in.";
+const ENDED = "Your session for this panel has ended. Reload the page to sign in.";
 
-// post does an action. An error that the panel's handler returned has the status
-// as its code.
+// post sends an action request. Handler errors include the HTTP status as error.code.
 async function post(path, body) {
   const answer = await fetch(PATH + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
   if (answer.ok) return;
   if (answer.status === 401 || answer.status === 403) throw new Error(ENDED);
   const text = await answer.json().then((a) => a.error, () => null);
-  throw text === null ? new Error("The daemon didn't answer.") : Object.assign(new Error(text), { code: answer.status });
+  throw text === null ? new Error("The daemon didn't respond.") : Object.assign(new Error(text), { code: answer.status });
 }
 
-// useGraph asks for the graph of tenant while the page is visible, and when
-// reload is called. It keeps the last one if that fails, and the same object if
-// nothing changed.
+// useGraph polls the tenant graph while the page is visible, and on reload. It
+// keeps the previous graph on error and skips updates when the response is unchanged.
 function useGraph(tenant) {
   const [state, setState] = useState({});
   const reload = useRef(null);
@@ -60,7 +58,7 @@ function useGraph(tenant) {
         }
         const text = await answer.text();
         if (signal.aborted) return;
-        if (!answer.ok) throw new Error(answer.status === 404 ? "There is no such tenant, or you can't see it." : "The daemon didn't answer.");
+        if (!answer.ok) throw new Error(answer.status === 404 ? "Tenant not found or access denied." : "The daemon didn't respond.");
         const graph = text === last ? null : JSON.parse(text);
         setState((old) => ({ graph: graph ?? old.graph, at: new Date() }));
         last = text;
@@ -82,8 +80,7 @@ function useGraph(tenant) {
   return { ...state, reload: () => reload.current() };
 }
 
-// View has the graph, what is searched for and selected in it, what to show less of,
-// and what starts an action or opens a dialog.
+// View holds the graph, search and selection state, highlight set, and action/dialog callbacks.
 const View = createContext(null);
 
 const nameText = (name) => (name === "default" ? "everything else" : name);
@@ -185,7 +182,7 @@ const Names = ({ edge }) => {
   );
 };
 
-// Actions are the buttons for what can be done to node.
+// Actions renders the available action buttons for a node.
 function Actions({ node }) {
   const { run, open } = useContext(View);
   const [kind, name] = node.id.split(":");
@@ -198,7 +195,7 @@ function Actions({ node }) {
   return node.actions ? (
     <div className="actions">
       {node.actions.map((action) => (
-        <Button key={action} size="s" onClick={dialogs[action] ?? (() => run(`/${path}/${name}/${action}`, `${node.name}: ${action} was requested.`))}>
+        <Button key={action} size="s" onClick={dialogs[action] ?? (() => run(`/${path}/${name}/${action}`, `${node.name}: ${action} requested.`))}>
           {action === "route" ? "Add route" : action}
         </Button>
       ))}
@@ -206,9 +203,8 @@ function Actions({ node }) {
   ) : null;
 }
 
-// Dialog asks before something changes, and then calls send. If the daemon
-// refuses it, the dialog stays open and says why. Otherwise saved gets the error,
-// or the text that send returned.
+// Dialog confirms a change and calls send. On 400 errors it stays open and
+// shows the error; otherwise saved receives the error or returned message.
 function Dialog({ title, code, button = "Save", danger, disabled, send, close, saved, children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState();
@@ -218,7 +214,7 @@ function Dialog({ title, code, button = "Save", danger, disabled, send, close, s
     try {
       saved(null, await send());
     } catch (failure) {
-      if (failure.code !== 400) return saved(failure); // it may be saved, or the graph is an old one
+      if (failure.code !== 400) return saved(failure); // change may be saved, or graph is stale
       setError(failure.message);
       setBusy(false);
     }
@@ -241,19 +237,18 @@ function Dialog({ title, code, button = "Save", danger, disabled, send, close, s
   );
 }
 
-// Effects says what changes of routes do to open connections and boxes.
+// Effects shows how route changes affect open connections and running boxes.
 const Effects = ({ of: { breaks, cut, restart } }) => (
   <>
-    {breaks ? <Notice tone="caution">This restarts the tenant's router. Open connections of all its boxes break.</Notice> : null}
-    {cut.length && !breaks ? <Notice tone="caution">This was the last route of network <code>{cut.join(", ")}</code>. Open connections of its boxes break.</Notice> : null}
-    {restart.length ? <Notice tone="caution"><code>{restart.join(", ")}</code> {restart.length === 1 ? "follows" : "follow"} this only after a restart.</Notice> : null}
+    {breaks ? <Notice tone="caution">This restarts the tenant's router and breaks open connections for all its boxes.</Notice> : null}
+    {cut.length && !breaks ? <Notice tone="caution">This removes the last route for network <code>{cut.join(", ")}</code> and breaks open connections for its boxes.</Notice> : null}
+    {restart.length ? <Notice tone="caution"><code>{restart.join(", ")}</code> must restart to apply this change.</Notice> : null}
   </>
 );
-const restartText = ({ restart }) => (restart.length ? ` Restart ${restart.join(", ")}, so that it applies there too.` : "");
+const restartText = ({ restart }) => (restart.length ? ` Restart ${restart.join(", ")} to apply this change.` : "");
 
-// RouteDialog adds routes from a network or service, or removes one. It keeps
-// the graph that it was opened with, because the daemon checks what the visitor
-// saw.
+// RouteDialog adds or removes routes for a network or service, keeping the
+// graph snapshot it opened with for conflict checks.
 function RouteDialog({ graph, from, to: target, remove, ...dialog }) {
   const services = graph.nodes.filter((n) => n.kind === "service" && n.route && n.id !== from);
   const [to, setTo] = useState(target ?? services[0]?.id);
@@ -271,7 +266,7 @@ function RouteDialog({ graph, from, to: target, remove, ...dialog }) {
   const risky = changes.some((c) => c.name === "default" && c.was);
   const send = async () => {
     await post("/routes", { from, changes });
-    return does.restart.length ? `The change is saved.${restartText(does)}` : "";
+    return does.restart.length ? `Saved.${restartText(does)}` : "";
   };
   const effect = ({ name, was, to: next }) => {
     if (next) return was ? `moves from ${was} to ${next}` : `leads to ${next}`;
@@ -307,8 +302,7 @@ const ZONE = "cyac.internal";
 const plain = { spellCheck: false, autoCapitalize: "none", autoComplete: "off" };
 const serviceOption = (n) => ({ value: n.id, label: n.name, code: n.detail });
 
-// SecretValue is one line, because that is all that fits into such an input. It
-// would drop the line breaks of a longer text without a word.
+// SecretValue accepts a single line because password inputs silently strip newlines.
 function SecretValue({ value, onChange, ...rest }) {
   const [lines, setLines] = useState(false);
   return (
@@ -319,7 +313,7 @@ function SecretValue({ value, onChange, ...rest }) {
         setLines(more);
         if (more) e.preventDefault();
       }}
-      hint="One line. It isn't shown again." error={lines ? "This has more than one line. Use cradle secret set for it." : undefined}
+      hint="Single line. Not shown again." error={lines ? "Multi-line values aren't supported here. Use cradle secret set." : undefined}
     />
   );
 }
@@ -327,8 +321,8 @@ function SecretValue({ value, onChange, ...rest }) {
 const NEW = "new";
 const sentence = (text) => text && `${text[0].toUpperCase()}${text.slice(1)}.`;
 
-// ServiceDialog makes a service with Type=, or changes the settings of node. What
-// it asks for comes from the type.
+// ServiceDialog creates a prefab service (Type=) or edits an existing node's
+// settings, building fields from the service type.
 function ServiceDialog({ graph, node, ...dialog }) {
   const { tenant, types, secrets } = graph;
   const [name, setName] = useState(node?.name ?? "");
@@ -365,17 +359,17 @@ function ServiceDialog({ graph, node, ...dialog }) {
     };
     if (node) {
       await post(`/services/${service}`, body);
-      return `${name} has the new settings.`;
+      return `Updated ${name}.`;
     }
     await post("/services", { ...body, tenant, name, type: type.name, via: exit, networks: chosen.map((n) => n.name) });
-    return `${name} is added.${chosen.length ? ` Boxes reach it at http://${host}.` : ""}${restartText(does)}`;
+    return `Added ${name}.${chosen.length ? ` Boxes can reach it at http://${host}.` : ""}${restartText(does)}`;
   };
   const complete = name && type.settings.every((s) => !s.required || valueOf(s)) && fresh.every((s) => s.name && s.value);
   return (
     <Dialog {...dialog} send={send} title={node ? "Edit service" : "New service"} code={node ? `Service ${name}` : `Tenant ${tenant}`} disabled={!complete}>
       {types.length > 1 && !node ? <Select label="Type" value={type.name} onChange={(t) => set("Type", t)} options={types.map((t) => ({ value: t.name, label: t.name }))} /> : null}
       <p><code>{type.name}</code> is {type.about}.</p>
-      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lower-case letters, digits and dashes." />}
+      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
       {type.settings.map((s) => {
         const props = { label: s.key.replace(/([a-z])([A-Z])/g, "$1 $2"), value: valueOf(s), hint: sentence(s.usage), code: s.required ? "Required" : undefined };
         if (!s.file) return <Field key={s.key} {...props} {...plain} onChange={(e) => set(s.key, e.target.value)} />;
@@ -397,7 +391,7 @@ function ServiceDialog({ graph, node, ...dialog }) {
           </fieldset>
         );
       })}
-      {node ? <p>If the service runs, it restarts.</p> : (
+      {node ? <p>Saving restarts the service if it is running.</p> : (
         <>
           <Select label="Reaches its hosts through" value={via} onChange={setVia} options={exits.map(serviceOption)} />
           <fieldset>
@@ -422,11 +416,11 @@ function RemoveService({ graph, node, remove, ...dialog }) {
   const own = routes.filter((e) => e.from === node.id);
   const send = async () => {
     await post(`/services/${node.id.split(":")[1]}/remove`);
-    return `${node.name} is removed.`;
+    return `Removed ${node.name}.`;
   };
   return (
     <Dialog {...dialog} send={send} title="Remove service" code={`Service ${node.name}`} button="Remove" danger disabled={clients.length > 0}>
-      {clients.length ? <p>Remove the routes to it first, from <code>{clients.map((e) => name(e.from)).join(", ")}</code>.</p> : <p>It stops, and its settings are deleted. Its secrets stay.</p>}
+      {clients.length ? <p>Remove routes to this service first (from <code>{clients.map((e) => name(e.from)).join(", ")}</code>).</p> : <p>This stops the service and deletes its settings. Its secrets are kept.</p>}
       {clients.length ? null : <Effects of={effects(graph, own.flatMap((e) => e.names.map(() => ({ from: e.from, was: name(e.to), to: "" }))))} />}
     </Dialog>
   );
@@ -440,11 +434,11 @@ function SecretDialog({ graph, secret, ...dialog }) {
   const send = async () => {
     if (secret) await post(`/secrets/${secret.name}`, { value });
     else await post("/secrets", { tenant: graph.tenant, name, value });
-    return `Secret ${name} is ${secret ? "replaced" : "added"}.`;
+    return `${secret ? "Replaced" : "Added"} secret ${name}.`;
   };
   return (
     <Dialog {...dialog} send={send} title={secret ? "Replace secret" : "New secret"} code={secret ? `Secret ${name}` : `Tenant ${graph.tenant}`} disabled={!name || !value}>
-      {secret ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lower-case letters, digits and dashes." />}
+      {secret ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
       <SecretValue value={value} onChange={setValue} data-autofocus={secret ? "" : undefined} />
       {services.length ? <p>This restarts <code>{services.map(ownName).join(", ")}</code>, if running.</p> : null}
     </Dialog>
@@ -455,11 +449,11 @@ function RemoveSecret({ graph, secret, remove, ...dialog }) {
   const name = ownName(secret.name);
   const send = async () => {
     await post(`/secrets/${secret.name}/remove`);
-    return `Secret ${name} is removed.`;
+    return `Removed secret ${name}.`;
   };
   return (
     <Dialog {...dialog} send={send} title="Remove secret" code={`Secret ${name}`} button="Remove" danger>
-      <p>The daemon deletes its value. No service uses it.</p>
+      <p>Deletes this secret. No service uses it.</p>
     </Dialog>
   );
 }
@@ -472,7 +466,7 @@ function Secrets() {
     <div className="list">
       <section>
         <h2 className="cy-mark">Secrets</h2>
-        <p>Only services use these, and their values are never shown.</p>
+        <p>Secrets are available only to services. Values are never shown.</p>
         <div className="actions"><Button size="s" onClick={() => open(SecretDialog, {})}>New secret</Button></div>
         {found.length ? (
           <Table
@@ -556,13 +550,13 @@ const Edges = ({ title, edges, end }) => {
   ) : null;
 };
 
-// Details is about the selected node or edge.
+// Details shows the selected node or edge.
 function Details() {
   const { graph, selected, select, name } = useContext(View);
   const node = graph.nodes.find((n) => n.id === selected);
   const edge = graph.edges.find((e) => edgeID(e) === selected);
   const top = useRef(null);
-  const opener = useRef(null); // gets the focus back
+  const opener = useRef(null); // element to restore focus to on close
   useEffect(() => {
     const at = document.activeElement;
     if (!top.current) {
@@ -619,7 +613,7 @@ const count = (n) => String(n).padStart(2, "0");
 
 const VIEWS = [{ value: "graph", label: "Graph" }, { value: "list", label: "List" }, { value: "secrets", label: "Secrets" }];
 
-// Bar counts what runs.
+// Bar shows problem counts and running box/service totals.
 function Bar({ graph, at, problems }) {
   const running = (kind) => {
     const all = graph.nodes.filter((n) => n.kind === kind && n.status);
@@ -644,8 +638,8 @@ function Panel() {
   const [search, setSearch] = useState("");
   const [selected, select] = useState(null);
   const { graph, at, error, reload } = useGraph(tenant);
-  const [dialog, setDialog] = useState(null); // its component as Is, and its props
-  const [note, setNote] = useState(null); // how the last action went
+  const [dialog, setDialog] = useState(null); // active dialog component (Is) and props
+  const [note, setNote] = useState(null); // status banner for the last action
   const removed = useRef(false);
   const main = useRef(null);
   const finish = (failure, text) => {
@@ -657,7 +651,7 @@ function Panel() {
   useEffect(() => {
     if (dialog || !removed.current) return;
     removed.current = false;
-    (document.querySelector(".details") ?? main.current)?.focus(); // the button that had it is gone
+    (document.querySelector(".details") ?? main.current)?.focus(); // previous trigger button was removed
   }, [dialog]);
   const run = (path, text) => post(path).then(() => finish(null, text), finish);
 
@@ -730,7 +724,7 @@ function Panel() {
   );
 }
 
-// The theme's mark and name, which nix/pages.nix puts into the page.
+// Theme logo HTML injected by nix/pages.nix.
 const brand = document.getElementById("brand")?.innerHTML ?? "cradle";
 
 createRoot(document.getElementById("panel")).render(<Panel />);

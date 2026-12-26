@@ -314,8 +314,8 @@ func (o *Objects) updateService(before []*conf.Config, after *conf.Config, name 
 	return nil
 }
 
-// RestartService is core.Services.RestartService. It can run while a change
-// does, or in View.
+// RestartService implements core.Services.RestartService. Safe to call during
+// Apply or View.
 func (o *Objects) RestartService(name string, onlyRunning, wait bool) error {
 	st, err := o.State.Load()
 	if err != nil {
@@ -338,7 +338,7 @@ func (o *Objects) RestartService(name string, onlyRunning, wait bool) error {
 	return o.Systemctl.Do(verb, wait, units.OfService(s)...)
 }
 
-// ServiceUnits is core.Services.ServiceUnits.
+// ServiceUnits implements core.Services.ServiceUnits.
 func (o *Objects) ServiceUnits(tenant string) (map[string][]core.Unit, error) {
 	st, err := o.State.Load()
 	if err != nil {

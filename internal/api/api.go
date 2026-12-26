@@ -74,8 +74,8 @@ type Object struct {
 	Name     string    `json:"name"`
 	Settings []Setting `json:"settings"`
 	Error    string    `json:"error,omitempty"`
-	// Unreachable are the hosts that a service connects to, but has no route
-	// for. Only those of a service with Type= are known.
+	// Unreachable lists hosts that a Type= service connects to without a
+	// matching route.
 	Unreachable []string `json:"unreachable,omitempty"`
 }
 
@@ -94,10 +94,9 @@ type Attach struct {
 	Replace bool     `json:"replace,omitempty"`
 }
 
-// Changed answers a change of an object. Restart lists the running boxes
-// that only follow it once they restart. Unreachable is what the object lacks
-// routes for, if it is a service, and the services that it has routes to: by
-// service, as in Object.
+// Changed is returned after modifying an object. Restart lists running boxes
+// that need a restart to apply the change. Unreachable maps affected services
+// to hosts they lack routes for.
 type Changed struct {
 	Restart     []string            `json:"restart,omitempty"`
 	Unreachable map[string][]string `json:"unreachable,omitempty"`
@@ -366,7 +365,8 @@ type Credential struct {
 	Modified time.Time `json:"modified"`
 }
 
-// Secret is a stored secret, without its value. Services are those that use it.
+// Secret describes a stored secret without its value. Services lists services
+// using it.
 type Secret struct {
 	Name     string    `json:"name"`
 	Modified time.Time `json:"modified"`

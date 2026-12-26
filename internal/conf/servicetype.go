@@ -35,11 +35,11 @@ type Process struct {
 	// flag of Program that gets the path of a copy. The copy is made when the
 	// process starts.
 	Files map[string]string
-	Hosts []string // that it connects to: DNS names, or IP addresses
+	Hosts []string // hosts it connects to: DNS names or IP addresses
 }
 
-// Unreachable lists the hosts that s's process connects to, but that none of
-// its routes leads to. Names are as in a Route.
+// Unreachable returns hosts that s's process connects to with no matching
+// route, normalized like Route names.
 func (s *Service) Unreachable() []string {
 	if s.Process == nil {
 		return nil
@@ -59,14 +59,13 @@ func (s *Service) Unreachable() []string {
 	return out
 }
 
-// SecretsDir has the secrets that services use, as <tenant>/<name>.
+// SecretsDir is the root directory for service secrets (<tenant>/<name>).
 const SecretsDir = "/var/lib/cradle/secrets"
 
-// SecretPrefix is before the name of a secret in a setting that is a File.
+// SecretPrefix marks a tenant secret reference in a File setting.
 const SecretPrefix = "secret:"
 
-// Secrets are the full names of the secrets that service o's settings refer to:
-// secret:<name> is one of o's tenant.
+// Secrets returns the full names of all secrets referenced by service o.
 func (o Object) Secrets() []string {
 	var out []string
 	for _, s := range o.Settings {

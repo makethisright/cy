@@ -14,8 +14,8 @@ type Setting struct {
 	Value string `json:"value"`
 }
 
-// WithoutSecret is s as messages and the admin panel show it. Of Env= that is
-// only the variable's name, because its value can be a secret.
+// WithoutSecret returns s with secret values redacted for errors and the admin
+// panel (for Env=, only the variable name is kept).
 func (s Setting) WithoutSecret() Setting {
 	if s.Key == "Env" {
 		name, _, ok := strings.Cut(s.Value, "=")

@@ -92,13 +92,13 @@ func Update(o Objects, fn func(*State) (Change, error)) (before, after *State, e
 	}
 }
 
-// Services reaches the units of services.
+// Services controls and inspects systemd units for services.
 type Services interface {
-	// RestartService restarts the units of a service, or starts them. With
-	// onlyRunning, it leaves those that don't run. wait is as for Boxes.Start.
+	// RestartService restarts or starts a service's units. With onlyRunning,
+	// stopped units aren't started. wait works like Boxes.Start.
 	RestartService(service string, onlyRunning, wait bool) error
-	// ServiceUnits returns the units of the tenant's services, by service. One
-	// that has no units or can't be used isn't in it.
+	// ServiceUnits returns the units for each usable service in tenant that has
+	// units.
 	ServiceUnits(tenant string) (map[string][]Unit, error)
 }
 
@@ -114,12 +114,12 @@ var ErrNotRunning = errors.New("the box is not running")
 // Boxes starts and stops the boxes, and reaches the running ones.
 type Boxes interface {
 	State(box string) api.State
-	// List has the boxes of tenant that can be used, or of every tenant if it is
-	// empty, with what Describe adds.
+	// List returns usable boxes for tenant (or all tenants if empty), including
+	// fields added by Describe.
 	List(tenant string) ([]api.Box, error)
-	// Start, Stop and Restart return when it is done or failed, which can take
-	// longer than a page's request may. Without wait, they return when systemd
-	// has accepted it.
+	// Start, Stop, and Restart wait for systemd to finish when wait is true;
+	// otherwise they return once systemd accepts the job (avoiding proxy
+	// timeouts).
 	Start(box string, wait bool) error
 	Stop(box string, wait bool) error
 	Restart(box string, wait bool) error
