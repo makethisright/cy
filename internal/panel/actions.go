@@ -65,18 +65,23 @@ func (p *Plugin) setRoutes(r *http.Request, by map[string]string) error {
 	case len(req.Changes) == 0:
 		return errors.New("enter a name")
 	}
+	seen := map[string]bool{}
+	for i := range req.Changes {
+		c := &req.Changes[i]
+		if name, ok := conf.DNSName(c.Name); ok || name == conf.DefaultRoute {
+			c.Name = name
+		}
+		if seen[c.Name] || c.Was == c.To {
+			return fmt.Errorf("want one change for %s", c.Name)
+		}
+		seen[c.Name] = true
+	}
 	service := func(name string) core.Ref {
 		return core.Ref{Kind: conf.KindService, Name: conf.FullName(name, tenant)}
 	}
 	err = core.UpdateRules(p.firewall, tenant, func(rules []core.Rule) (add, remove []core.Rule, err error) {
 		for _, c := range req.Changes {
-			if c.Was == c.To {
-				return nil, nil, fmt.Errorf("there is nothing to change for %s", c.Name)
-			}
 			rule := core.Rule{From: from, Name: c.Name}
-			if name, ok := conf.DNSName(c.Name); ok {
-				rule.Name = name
-			}
 			i := slices.IndexFunc(rules, rule.Replaces)
 			if i < 0 && c.Was != "" || i >= 0 && (c.Was == "" || rules[i].To != service(c.Was)) {
 				return nil, nil, httpapi.Error{Code: http.StatusConflict, Err: fmt.Errorf("the route for %s has changed meanwhile, so nothing is saved", c.Name)}

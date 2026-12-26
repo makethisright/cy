@@ -110,8 +110,10 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 			n.Actions = []string{actionRoute}
 			describeNetwork(n, st.Config.Networks[o.Name])
 		case conf.KindService:
-			n.Actions = []string{actionRoute}
-			n.Route = o.RouteName()
+			n.Route, n.Direct = o.RouteName(), o.IsDirect()
+			if !n.Direct {
+				n.Actions = []string{actionRoute}
+			}
 		case conf.KindBox:
 			if i := slices.IndexFunc(boxes, func(b api.Box) bool { return b.Name == o.Name }); i >= 0 {
 				describeBox(n, boxes[i])
@@ -224,7 +226,7 @@ func describeBox(n *Node, b api.Box) {
 func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, attached bool) {
 	switch {
 	case s.Direct:
-		n.Detail, n.Direct = "internet", true
+		n.Detail = "internet"
 	case s.Exit != "":
 		n.Detail = "exit " + s.Exit
 	case s.Type != "":

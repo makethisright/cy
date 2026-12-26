@@ -108,7 +108,7 @@ function GraphNode({ data: node }) {
   ].filter(Boolean).join(" ");
   return (
     <>
-      <Handle type="target" position={Position.Left} isConnectable={node.kind === "service"} isConnectableStart={false} className={connecting && node.kind === "service" ? "drop" : undefined} />
+      <Handle type="target" position={Position.Left} isConnectable={!!node.route} isConnectableStart={false} className={connecting && node.route ? "drop" : undefined} />
       <button type="button" className={state} aria-pressed={selected === node.id} onClick={() => select(node.id)}>
         <span className="node__kind cy-mark">
           <Icon name={iconOf(node.kind)} /> {node.kind}
@@ -212,7 +212,8 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
   const client = graph.nodes.find((n) => n.id === from);
   const service = services.find((n) => n.id === to);
   const typed = text ?? service?.route ?? "";
-  const changes = (remove ? [remove] : namesIn(typed))
+  const names = remove ? [remove] : service ? namesIn(typed) : [];
+  const changes = names
     .map((name) => ({ name, was: routeOf(graph, from, name), to: remove ? "" : service?.name ?? "" }))
     .filter((c) => c.was !== c.to);
   const boxes = boxesBehind(graph, from);
@@ -259,7 +260,7 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
         )}
         {changes.length ? (
           <ul>{changes.map((c) => <li key={c.name}>{c.name === "default" && !c.to ? null : <><code>{nameText(c.name)}</code>{" "}</>}{effect(c)}</li>)}</ul>
-        ) : <p>{typed && !remove ? "These routes exist already." : "Enter a name."}</p>}
+        ) : <p>{names.length ? "These routes exist already." : "Enter a name."}</p>}
         <p>{boxes.length ? <>This applies to {boxes.length === 1 ? "box" : "boxes"} <code>{boxes.join(", ")}</code>.</> : "No box uses this yet."}{breaks ? null : " Open connections stay open."}</p>
         {breaks ? <Notice tone="caution">This restarts the tenant's router. Open connections of all its boxes break.</Notice> : null}
         {restart.length ? <Notice tone="caution"><code>{restart.join(", ")}</code> {restart.length === 1 ? "follows" : "follow"} this only after a restart.</Notice> : null}

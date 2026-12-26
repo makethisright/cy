@@ -305,7 +305,7 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
 | `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
 | `secret` | `Services.RestartService` for the services that use a secret that is set again. It observes changes to refuse a service with a secret that doesn't exist, and the removal of a tenant that has some. `conf` knows where the files are. |
-| `panel` | `Objects.Load` for the objects and rules, `Boxes.List`, and `Services.ServiceUnits`. `panel.Admins` says who the visitor is. |
+| `panel` | `Objects.Load` for the objects and rules, `Boxes.List` and `Services.ServiceUnits`. `Firewall.Set` for routes, and `Boxes.Start`, `Stop`, `Restart` and `Services.RestartService` for the other actions. `panel.Admins` says who the visitor is. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
 | `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 

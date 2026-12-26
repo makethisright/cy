@@ -45,6 +45,8 @@ func TestRoutes(t *testing.T) {
 		"was nowhere":    {`{"from":"network:dev","changes":[{"name":"b.com","to":"vpn"}]}`, 409, nil},
 		"is gone":        {`{"from":"network:dev","changes":[{"name":"gone.com","was":"api"}]}`, 409, nil},
 		"no name":        {`{"from":"network:dev","changes":[]}`, 400, nil},
+		"default again":  {`{"from":"network:dev","changes":[{"name":"Default.","to":"direct"}]}`, 409, nil},
+		"twice":          {`{"from":"network:dev","changes":[{"name":"b.com","was":"api"},{"name":"B.com","was":"api","to":"vpn"}]}`, 400, nil},
 		"no change":      {`{"from":"network:dev","changes":[{"name":"new.com"}]}`, 400, nil},
 		"bad name":       {`{"from":"network:dev","changes":[{"name":"a b","to":"vpn"}]}`, 400, nil},
 		"no service":     {`{"from":"network:dev","changes":[{"name":"new.com","to":"nope"}]}`, 400, nil},
