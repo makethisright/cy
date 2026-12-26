@@ -130,6 +130,7 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 			if i := slices.IndexFunc(boxes, func(b api.Box) bool { return b.Name == o.Name }); i >= 0 {
 				describeBox(n, boxes[i])
 			}
+			n.Actions = append(n.Actions, actionEdit, actionRemove)
 			for _, network := range o.Get("Network") {
 				g.edge(edgeMember, n, g.node(core.Ref{Kind: conf.KindNetwork, Name: conf.FullName(network, tenant)}))
 			}

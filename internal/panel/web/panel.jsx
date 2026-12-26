@@ -186,11 +186,12 @@ const Names = ({ edge }) => {
 function Actions({ node }) {
   const { run, open } = useContext(View);
   const [kind, name] = node.id.split(":");
-  const path = kind === "box" ? "boxes" : "services";
+  const box = kind === "box";
+  const path = box ? "boxes" : "services";
   const dialogs = {
     route: () => open(RouteDialog, { from: node.id }),
-    edit: () => open(ServiceDialog, { node }),
-    remove: () => open(RemoveService, { node, remove: true }),
+    edit: () => open(box ? BoxDialog : ServiceDialog, { node }),
+    remove: () => open(box ? RemoveBox : RemoveService, { node, remove: true }),
   };
   return node.actions ? (
     <div className="actions">
@@ -303,17 +304,17 @@ const plain = { spellCheck: false, autoCapitalize: "none", autoComplete: "off" }
 const serviceOption = (n) => ({ value: n.id, label: n.name, code: n.detail });
 
 // SecretValue accepts a single line because password inputs silently strip newlines.
-function SecretValue({ value, onChange, ...rest }) {
+function SecretValue({ value, onChange, instead = " Use cradle secret set.", ...rest }) {
   const [lines, setLines] = useState(false);
   return (
     <Field
-      label="Value" type="password" value={value} {...plain} {...rest} onChange={(e) => { setLines(false); onChange(e.target.value); }}
+      label="Value" type="password" value={value} hint="Single line. Not shown again." {...plain} {...rest} onChange={(e) => { setLines(false); onChange(e.target.value); }}
       onPaste={(e) => {
         const more = e.clipboardData.getData("text").trim().includes("\n");
         setLines(more);
         if (more) e.preventDefault();
       }}
-      hint="Single line. Not shown again." error={lines ? "Multi-line values aren't supported here. Use cradle secret set." : undefined}
+      error={lines ? `Multi-line values aren't supported here.${instead}` : undefined}
     />
   );
 }
@@ -426,6 +427,120 @@ function RemoveService({ graph, node, remove, ...dialog }) {
   );
 }
 
+const BOX_FIELDS = [
+  { key: "Image", label: "Image", hint: "From a registry, such as docker.io/library/debian:13." },
+  { key: "CPU", label: "CPUs", hint: "Default 1." },
+  { key: "Memory", label: "Memory", hint: "Default 1G." },
+  { key: "DiskSize", label: "Disk", hint: "Default 50G. A disk can grow, but not shrink." },
+];
+const MORE_BOX_FIELDS = [
+  { key: "Exec", label: "Command", hint: "Replaces the image's command." },
+  { key: "User", label: "User", hint: "The user that the command runs as." },
+  { key: "WorkingDirectory", label: "Working directory", hint: "The directory that the command runs in." },
+  { key: "Volume", label: "Volumes", multiline: true, rows: 3, hint: "Paths in the box to keep when the image changes, one per line." },
+  { key: "DataSize", label: "Data disk", hint: "The size of the disk for volumes. Default: the same as Disk." },
+  { key: "MemoryMin", label: "Minimum memory", hint: "Memory that the host never takes back. Default: a quarter." },
+];
+
+const linesOf = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+
+// BoxDialog creates a box or edits node. It sends only the settings that were
+// edited, and gets the names of variables without their values.
+function BoxDialog({ graph, node, ...dialog }) {
+  const { tenant } = graph;
+  const networks = graph.nodes.filter((n) => n.kind === "network" && n.actions).map((n) => n.name);
+  const [was] = useState(() => {
+    const all = (key) => (node?.settings ?? []).filter((s) => s.key === key).map((s) => s.value).join("\n");
+    const keys = ["Network", "Root", "Autostart", ...[...BOX_FIELDS, ...MORE_BOX_FIELDS].map((f) => f.key)];
+    return Object.fromEntries(keys.map((key) => [key, all(key)]));
+  });
+  const [name, setName] = useState(node?.name ?? "");
+  const [form, setForm] = useState({ ...was, Network: was.Network || (networks[0] ?? "") });
+  const [env, setEnv] = useState(() => [...new Set((node?.settings ?? []).filter((s) => s.key === "Env").map((s) => s.value))].map((name) => ({ id: name, name, kept: true, value: "" })));
+  const [envEdited, setEnvEdited] = useState(false);
+  const [start, setStart] = useState(true);
+
+  const set = (key, value) => setForm((old) => ({ ...old, [key]: value }));
+  const changeEnv = (change) => { setEnvEdited(true); setEnv(change); };
+  const setVariable = (id, part) => changeEnv((old) => old.map((v) => (v.id === id ? { ...v, ...part } : v)));
+  const changed = Object.keys(form).filter((key) => linesOf(form[key]).join("\n") !== was[key]);
+  const autostart = ["yes", "true", "1"].includes(form.Autostart);
+  const running = !!node?.actions.includes("stop");
+  const restart = running && (envEdited || changed.some((key) => key !== "Autostart"));
+
+  const send = async () => {
+    const body = { settings: Object.fromEntries(changed.map((key) => [key, linesOf(form[key])])) };
+    if (envEdited) body.env = env.map((v) => ({ name: v.name.trim(), value: v.kept && !v.value ? null : v.value }));
+    if (node) {
+      await post(`/boxes/${fullName(name, tenant)}`, body);
+      return `Updated ${name}.${restart ? ` Restart ${name} to apply this change.` : ""}`;
+    }
+    await post("/boxes", { ...body, tenant, name, start });
+    return `Added ${name}.${start ? " It is starting." : ""}`;
+  };
+  const field = ({ key, ...rest }) => (
+    <Field key={key} {...rest} {...plain} value={form[key]} onChange={(e) => set(key, e.target.value)} code={key === "Image" && !node ? "Required" : undefined} />
+  );
+  const options = [...new Set([...networks, form.Network])].filter(Boolean);
+  const complete = name && form.Network && (node ? changed.length > 0 || envEdited : form.Image.trim()) && env.every((v) => v.name.trim());
+  return (
+    <Dialog {...dialog} send={send} title={node ? "Edit box" : "New box"} code={node ? `Box ${name}` : `Tenant ${tenant}`} disabled={!complete}>
+      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
+      {options.length ? <Select label="Network" value={form.Network} onChange={(v) => set("Network", v)} options={options.map((n) => ({ value: n, label: n }))} />
+        : <Notice tone="caution">This tenant has no networks yet. Create one with <code>cradle network new {fullName("dev", tenant)}</code>.</Notice>}
+      {BOX_FIELDS.map(field)}
+      <fieldset>
+        <legend className="cy-mark">Environment variables</legend>
+        {env.map((v) => (
+          <div key={v.id} className="variable">
+            {v.kept ? <code>{v.name}</code> : <Field label="Variable" value={v.name} onChange={(e) => setVariable(v.id, { name: e.target.value })} {...plain} />}
+            <SecretValue value={v.value} onChange={(value) => setVariable(v.id, { value })} instead="" hint={undefined} aria-label={`Value of ${v.name || "the new variable"}`} placeholder={v.kept ? "Unchanged" : undefined} />
+            <Button size="xs" className="remove" aria-label={`Remove ${v.name || "the new variable"}`} onClick={() => changeEnv((old) => old.filter((o) => o.id !== v.id))}>Remove</Button>
+          </div>
+        ))}
+        <div className="actions"><Button size="s" onClick={() => changeEnv((old) => [...old, { id: crypto.randomUUID(), name: "", value: "" }])}>Add variable</Button></div>
+      </fieldset>
+      <Checkbox label="Start with the host" checked={autostart} onChange={(on) => set("Autostart", on ? "yes" : "")} />
+      {node ? null : <Checkbox label="Start now" checked={start} onChange={setStart} />}
+      <details>
+        <summary className="cy-mark">More settings</summary>
+        <div className="form">
+          {MORE_BOX_FIELDS.map(field)}
+          <Select
+            label="When the image changes" value={form.Root} onChange={(v) => set("Root", v)}
+            options={[{ value: "", label: "As the image specifies" }, { value: "replace", label: "Replace the root disk" }, { value: "keep", label: "Keep the root disk" }]}
+          />
+        </div>
+      </details>
+      {node && changed.includes("Image") && form.Root !== "keep" ? (
+        <Notice tone="caution">The next start replaces the root disk with the new image{form.Root ? "" : ", unless the image specifies to keep it"}. The box loses all files outside its volumes.</Notice>
+      ) : null}
+      {restart ? <Notice tone="caution"><code>{name}</code> must restart to apply this change.</Notice> : null}
+    </Dialog>
+  );
+}
+
+function RemoveBox({ graph, node, remove, ...dialog }) {
+  const [purge, setPurge] = useState(false);
+  const stopped = !node.actions.includes("stop");
+  const ports = graph.edges.some((e) => e.kind === "port" && e.to === node.id);
+  const send = async () => {
+    await post(`/boxes/${node.id.split(":")[1]}/remove`, { purge });
+    return `Removed ${node.name}.${purge ? "" : " Its disks are kept."}`;
+  };
+  return (
+    <Dialog {...dialog} send={send} title="Remove box" code={`Box ${node.name}`} button="Remove" danger disabled={!stopped}>
+      {stopped ? (
+        <>
+          <p>This deletes the box's settings{ports ? " and stops serving its ports" : ""}.{purge ? "" : " Its disks, credentials and the grants for the whole box are kept, and a new box with this name gets them."}</p>
+          <Checkbox label="Also destroy its disks, credentials and grants" checked={purge} onChange={setPurge} />
+          {purge ? <Notice tone="alert">All files in the box are lost. This can't be undone.</Notice> : null}
+        </>
+      ) : <p>Stop this box first.</p>}
+    </Dialog>
+  );
+}
+
 // SecretDialog adds a secret, or replaces the value of secret.
 function SecretDialog({ graph, secret, ...dialog }) {
   const [name, setName] = useState(secret ? ownName(secret.name) : "");
@@ -486,6 +601,48 @@ function Secrets() {
             })}
           />
         ) : <p>{graph.secrets.length ? "Nothing matches." : "This tenant has no secrets yet."}</p>}
+      </section>
+    </div>
+  );
+}
+
+// Routes lists the exposed ports, and the routes of networks and services.
+function Routes() {
+  const { graph, search, name, open } = useContext(View);
+  const words = search.toLowerCase().split(/\s+/);
+  const rows = (kind) => graph.edges.filter((e) => e.kind === kind).flatMap((edge) => (edge.names ?? []).map((n) => ({ edge, n })))
+    .filter(({ edge, n }) => {
+      const text = [name(edge.from), name(edge.to), n.name, nameText(n.name), n.port, n.url, n.public && "public"].join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  const ports = rows("port");
+  const routes = rows("route");
+  const none = (kind, text) => <p>{graph.edges.some((e) => e.kind === kind) ? "Nothing matches." : text}</p>;
+  return (
+    <div className="list">
+      <section>
+        <h2 className="cy-mark"><Icon name="external" /> Exposed ports</h2>
+        {ports.length ? (
+          <Table
+            label="Exposed ports" columns={[{ key: "url", label: "URL", width: "45%" }, { key: "box", label: "Box" }, { key: "port", label: "Port" }, { key: "endpoint", label: "Endpoint" }]}
+            rows={ports.map(({ edge, n }) => ({
+              url: <>{n.url ? <code><a href={n.url} target="_blank" rel="noreferrer">{n.url}</a></code> : "not served"} {n.public ? <Badge tone="caution">Public</Badge> : null}{n.url ? null : <Problem texts={edge.problems} />}</>,
+              box: <Link id={edge.to}>{name(edge.to)}</Link>, port: <code>{n.name} :{n.port}</code>, endpoint: <Link id={edge.from}>{name(edge.from)}</Link>,
+            }))}
+          />
+        ) : none("port", "No box has an exposed port.")}
+      </section>
+      <section>
+        <h2 className="cy-mark"><Icon name="layers" /> Routes</h2>
+        {routes.length ? (
+          <Table
+            label="Routes" columns={[{ key: "from", label: "From" }, { key: "name", label: "Name", width: "40%" }, { key: "to", label: "To service" }, { key: "actions", label: "Actions" }]}
+            rows={routes.map(({ edge, n }) => ({
+              from: <><Link id={edge.from}>{name(edge.from)}</Link> {edge.from.split(":")[0]}</>, name: <code>{nameText(n.name)}</code>, to: <Link id={edge.to}>{name(edge.to)}</Link>,
+              actions: <Button size="xs" className="remove" aria-label={`Remove ${n.name} from ${name(edge.from)}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button>,
+            }))}
+          />
+        ) : none("route", "This tenant has no routes.")}
       </section>
     </div>
   );
@@ -585,6 +742,9 @@ function Details() {
           <>
             <Rows title="Units" rows={node.units} />
             <Edges title="Leads to" edges={graph.edges.filter((e) => e.from === node.id)} end="to" />
+            {node.kind === "box" ? graph.edges.filter((e) => e.kind === "member" && e.from === node.id).map(({ to }) => (
+              <Edges key={to} title={`Routes of network ${name(to)}`} edges={graph.edges.filter((e) => e.kind === "route" && e.from === to)} end="to" />
+            )) : null}
             <Edges title="Reached from" edges={graph.edges.filter((e) => e.to === node.id)} end="from" />
             <Rows title="Settings" rows={node.settings} />
           </>
@@ -611,7 +771,7 @@ const Problems = ({ all }) => (all.length === 0 ? null : (
 
 const count = (n) => String(n).padStart(2, "0");
 
-const VIEWS = [{ value: "graph", label: "Graph" }, { value: "list", label: "List" }, { value: "secrets", label: "Secrets" }];
+const VIEWS = [{ value: "graph", label: "Graph" }, { value: "list", label: "List" }, { value: "routes", label: "Routes" }, { value: "secrets", label: "Secrets" }];
 
 // Bar shows problem counts and running box/service totals.
 function Bar({ graph, at, problems }) {
@@ -691,6 +851,7 @@ function Panel() {
           <Select aria-label="Tenant" block={false} value={graph.tenant} onChange={show} options={graph.tenants.map((t) => ({ value: t, label: t }))} />
         ) : null}
         <Tabs label="View" indexed={false} value={view} onChange={setView} items={VIEWS.filter((v) => v.value !== "secrets" || graph?.secrets)} />
+        {graph ? <Button size="s" onClick={() => shown.open(BoxDialog, {})}>New box</Button> : null}
         {graph?.types ? <Button size="s" onClick={() => shown.open(ServiceDialog, {})}>New service</Button> : null}
         <InputGroup>
           <Addon><Icon name="search" /></Addon>
@@ -711,7 +872,7 @@ function Panel() {
               <div role="tabpanel" aria-label={VIEWS.find((v) => v.value === view).label}>
                 {view === "secrets" ? graph.secrets && <Secrets />
                   : graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
-                  : view === "graph" ? <Flow key={graph.tenant} /> : <List />}
+                  : view === "graph" ? <Flow key={graph.tenant} /> : view === "routes" ? <Routes /> : <List />}
               </div>
             </main>
             <Details />
