@@ -12,7 +12,9 @@ import (
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/archive"
 	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/proxy"
 )
 
 // fakeHost puts a zfs on PATH whose only datasets are root disks, which
@@ -86,6 +88,7 @@ func TestExportImport(t *testing.T) {
 	}
 
 	withCreds := export("?credentials=yes")
+	systemd.calls = nil
 	if code, body := importAs(withCreds, "name=c&machine_id=new"); code != 200 {
 		t.Fatalf("import: %d %s", code, body)
 	}
@@ -98,8 +101,8 @@ func TestExportImport(t *testing.T) {
 	if data, _, _ := s.Credentials.For("default", "c", "ssh"); string(data) != "secret" {
 		t.Errorf("credential %q", data)
 	}
-	if rt := exposed(t, s)["c"]; rt.Ports["web"] != 80 || !rt.Public["web"] {
-		t.Errorf("exposed %+v", rt)
+	if got, want := exposed(t, s, "c"), []core.Rule{core.Expose(proxy.LocalEdge, "c", "web", 80, true)}; !slices.Equal(got, want) {
+		t.Errorf("exposed %+v, want %+v", got, want)
 	}
 	if !slices.Equal(systemd.calls, []string{"daemon-reload"}) {
 		t.Errorf("systemctl %q", systemd.calls)

@@ -1,6 +1,6 @@
 // Package state is the daemon's database: the tenants, the objects they
 // declare (see package conf), the numbers leased to those (see package
-// lease), the ports that boxes expose, and the access that boxes requested.
+// lease), the rules from endpoints, and the access that boxes requested.
 // Only the daemon opens it.
 package state
 
@@ -20,13 +20,12 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/lease"
-	"github.com/makethisright/cradle/internal/proxy"
 )
 
 // Store is the database.
 type Store struct {
 	db      *sql.DB
-	version int64 // of the objects (see core.State); only a transaction may use it
+	version int64 // see core.State; only a transaction may use it
 }
 
 const schema = `
@@ -56,15 +55,10 @@ CREATE TABLE leases (
 	PRIMARY KEY (pool, number),
 	UNIQUE (pool, owner)
 ) STRICT;
-CREATE TABLE exposed_ports (
-	box    TEXT NOT NULL,  -- full name
-	name   TEXT NOT NULL,
-	port   INTEGER NOT NULL,
-	public INTEGER NOT NULL,
-	edges  TEXT NOT NULL,  -- comma-separated; empty: local
-	PRIMARY KEY (box, name)
-) STRICT;
 `
+
+// schemaVersion counts the changes of the tables.
+const schemaVersion = 2
 
 // Open opens the database at path, making it (root's, 0600) if need be.
 func Open(path string) (*Store, error) {
@@ -91,14 +85,16 @@ func create(tx *sql.Tx) error {
 	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	switch version {
-	case 0: // new
-	case 1:
+	switch {
+	case version == 0: // new
+	case version < schemaVersion:
+		return fmt.Errorf("version %d is of an older cradle, and isn't migrated: move the file away to start anew", version)
+	case version == schemaVersion:
 		return nil
 	default:
 		return fmt.Errorf("version %d is of a newer cradle", version)
 	}
-	if _, err := tx.Exec(schema + requestsSchema + `PRAGMA user_version = 1`); err != nil {
+	if _, err := tx.Exec(schema + rulesSchema + requestsSchema + fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return err
 	}
 	return addTenant(tx, conf.DefaultTenant)
@@ -209,6 +205,11 @@ func (s *Store) load(tx *sql.Tx) (*core.State, error) {
 	if st.Objects, err = objects(tx); err != nil {
 		return nil, err
 	}
+	exp, err := exposed(tx)
+	if err != nil {
+		return nil, err
+	}
+	st.Rules = rules(st.Objects, exp)
 	held, err := leases(tx)
 	if err != nil {
 		return nil, err
@@ -324,6 +325,10 @@ func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event)
 		if c.Version != 0 && c.Version != ev.Before.Version {
 			return core.ErrChanged
 		}
+		c, err := putRoutes(ev.Before, c)
+		if err != nil {
+			return err
+		}
 		if ev.After, err = changed(ev.Before, c); err != nil {
 			return err
 		}
@@ -346,6 +351,9 @@ func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event)
 			if err := saveObject(tx, o); err != nil {
 				return err
 			}
+		}
+		if err := saveExposed(tx, ev.Before.Exposed(""), ev.After.Exposed("")); err != nil {
+			return err
 		}
 		if err := forget(tx, ev.After.Config, goneBoxes); err != nil {
 			return err
@@ -416,6 +424,11 @@ func changed(before *core.State, c core.Change) (*core.State, error) {
 			return nil, fmt.Errorf("this would break %w", p)
 		}
 	}
+	exp, err := changeExposed(before.Exposed(""), after, c)
+	if err != nil {
+		return nil, err
+	}
+	after.Rules = rules(after.Objects, exp)
 
 	for _, name := range c.RemoveTenants {
 		if name == conf.DefaultTenant {
@@ -436,57 +449,4 @@ func changed(before *core.State, c core.Change) (*core.State, error) {
 		after.Tenants = slices.DeleteFunc(after.Tenants, func(t string) bool { return t == name })
 	}
 	return after, nil
-}
-
-// Exposed returns the exposed ports of each box, by full name.
-func (s *Store) Exposed() (map[string]proxy.Route, error) {
-	out := map[string]proxy.Route{}
-	return out, s.tx(func(tx *sql.Tx) error {
-		return each(tx, `SELECT box, name, port, public, edges FROM exposed_ports`, func(r *sql.Rows) error {
-			var box, name, edges string
-			var port int
-			var public bool
-			if err := r.Scan(&box, &name, &port, &public, &edges); err != nil {
-				return err
-			}
-			rt := out[box]
-			set(&rt.Ports, name, port)
-			if public {
-				set(&rt.Public, name, true)
-			}
-			if edges != "" {
-				set(&rt.Edges, name, strings.Split(edges, ","))
-			}
-			out[box] = rt
-			return nil
-		})
-	})
-}
-
-func set[V any](m *map[string]V, key string, v V) {
-	if *m == nil {
-		*m = map[string]V{}
-	}
-	(*m)[key] = v
-}
-
-// SaveExposed replaces the exposed ports of box. A nil r removes them.
-func (s *Store) SaveExposed(box string, r *proxy.Route) error {
-	return s.tx(func(tx *sql.Tx) error { return saveExposed(tx, box, r) })
-}
-
-func saveExposed(tx *sql.Tx, box string, r *proxy.Route) error {
-	if !conf.ValidFullName(box) {
-		return fmt.Errorf("invalid box name %q", box)
-	}
-	if _, err := tx.Exec(`DELETE FROM exposed_ports WHERE box = ?`, box); err != nil || r == nil {
-		return err
-	}
-	for name, port := range r.Ports {
-		if _, err := tx.Exec(`INSERT INTO exposed_ports (box, name, port, public, edges) VALUES (?, ?, ?, ?, ?)`,
-			box, name, port, r.Public[name], strings.Join(r.Edges[name], ",")); err != nil {
-			return err
-		}
-	}
-	return nil
 }

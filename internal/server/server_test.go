@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/boxes"
+	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/driver"
@@ -49,7 +49,7 @@ func testServer(t *testing.T) *Server {
 	bx := &boxes.Boxes{Objects: objs, Run: rn}
 	creds := credential.Store{Dir: t.TempDir()}
 	s := &Server{
-		Objects: objs, Boxes: bx, Plugins: []core.Plugin{credential.New(creds, objs, bx)},
+		Objects: objs, Firewall: &firewall.Firewall{Objects: objs}, Boxes: bx, Plugins: []core.Plugin{credential.New(creds, objs, bx)},
 		State: st, Run: rn, Domain: "X.test", Tokens: store, Credentials: creds, RoutesChanged: func() error { return nil },
 	}
 	s.Register()
@@ -282,13 +282,14 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-func exposed(t *testing.T, s *Server) map[string]proxy.Route {
+// exposed are the rules from endpoints to box.
+func exposed(t *testing.T, s *Server, box string) []core.Rule {
 	t.Helper()
-	routes, err := s.State.Exposed()
+	rules, _, err := s.Firewall.Rules("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return routes
+	return core.Exposed(rules, box)
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -303,15 +304,14 @@ func TestExposeMerge(t *testing.T) {
 		t.Helper()
 		mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: ports, Public: public}, nil)
 	}
-	route := func() map[string]proxy.Route {
-		t.Helper()
-		return exposed(t, s)
+	rule := func(name string, port int, public bool) core.Rule {
+		return core.Expose(proxy.LocalEdge, "a", name, port, public)
 	}
 
 	expose(true, map[string]int{"service-a": 8080, "service-b": 8081})
 	expose(false, map[string]int{"service-a": 8080, "service-c": 8082})
-	want := proxy.Route{Ports: map[string]int{"service-a": 8080, "service-b": 8081, "service-c": 8082}, Public: map[string]bool{"service-b": true}}
-	if got := route()["a"]; !reflect.DeepEqual(got, want) {
+	want := []core.Rule{rule("service-a", 8080, false), rule("service-b", 8081, true), rule("service-c", 8082, false)}
+	if got := exposed(t, s, "a"); !slices.Equal(got, want) {
 		t.Errorf("after two exposes: %+v, want %+v", got, want)
 	}
 	var boxes []api.Box
@@ -325,14 +325,14 @@ func TestExposeMerge(t *testing.T) {
 		t.Error("unexposed a port the route doesn't have")
 	}
 	expose(false, map[string]int{"service-b": 9000})
-	want = proxy.Route{Ports: map[string]int{"service-a": 8080, "service-b": 9000}}
-	if got := route()["a"]; !reflect.DeepEqual(got, want) {
+	want = []core.Rule{rule("service-a", 8080, false), rule("service-b", 9000, false)}
+	if got := exposed(t, s, "a"); !slices.Equal(got, want) {
 		t.Errorf("after unexpose and re-expose: %+v, want %+v", got, want)
 	}
 
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=service-a&port=service-b", nil, nil)
-	if _, ok := route()["a"]; ok {
-		t.Error("route outlived its last port")
+	if got := exposed(t, s, "a"); len(got) > 0 {
+		t.Errorf("left %+v", got)
 	}
 }
 

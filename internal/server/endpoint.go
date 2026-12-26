@@ -11,6 +11,7 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/proxy"
 )
@@ -118,13 +119,15 @@ func (s *Server) detachEndpoint(r *http.Request) (any, error) {
 	return nil, s.notifyRoutes()
 }
 
-func forRouteHosts(ep endpoint, box string, r proxy.Route, fn func(portName, host string)) {
-	for _, n := range slices.Sorted(maps.Keys(r.Ports)) {
-		if !r.OnEdge(n, ep.Name) {
+// each calls fn for those of rules that are from e, with the host that each is
+// served at.
+func (e endpoint) each(rules []core.Rule, fn func(r core.Rule, host string)) {
+	for _, r := range rules {
+		if r.From != (core.Ref{Kind: core.KindEndpoint, Name: e.Name}) {
 			continue
 		}
-		if h, ok := ep.hostFor(box, n); ok && h != "" {
-			fn(n, h)
+		if h, ok := e.hostFor(r.To.Name, r.Name); ok {
+			fn(r, h)
 		}
 	}
 }

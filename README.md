@@ -59,7 +59,7 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and choosing address leases. |
 | `internal/dns`, `internal/mapping`, `internal/egress` | Per-tenant `cradle dns` resolver (`cradle-dns@`) and its helpers (`cradle-map@`, `cradle-egress@`). |
 | `internal/proxy`, `internal/token`, `internal/localca` | HTTPS reverse proxy, SQLite token store, and local CA. |
-| `internal/core` | What plugins use of the daemon: objects and boxes. `core/objects` changes objects and updates the host, `core/boxes` reports on running boxes. |
+| `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
 | `internal/credential`, `internal/metrics` | Plugins: credentials for boxes, and box metrics. |
 | `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, the boxes' MCP servers, and client. |
 | `internal/decision` | Asks a decision model about an access request. |

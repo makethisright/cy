@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,14 +23,14 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	routes, err := s.State.Exposed()
+	rules, _, err := s.Firewall.Rules("")
 	if err != nil {
 		return nil, err
 	}
 	out := []api.Token{}
 	for _, t := range toks {
 		if box == "" || (!t.Approve && t.Tenant == conf.TenantOf(box) && (t.Box == "" || t.Box == box && (port == "" || t.Port == "" || t.Port == port))) {
-			out = append(out, s.apiToken(t, routes))
+			out = append(out, s.apiToken(t, rules))
 		}
 	}
 	return out, nil
@@ -40,7 +38,7 @@ func (s *Server) listTokens(r *http.Request) (any, error) {
 
 // apiToken is t with the hosts it opens, and its login link: on the
 // root, and on to its host if it opens just one.
-func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Token {
+func (s *Server) apiToken(t token.Token, rules []core.Rule) api.Token {
 	v := api.Token{
 		ID: t.ID, Tenant: t.Tenant, Box: t.Box, Port: t.Port, Edges: t.Edges, Secret: t.Secret, Note: t.Note,
 		Created: t.Created, Expires: t.Expires, Hosts: []string{}, Approve: t.Approve,
@@ -58,16 +56,14 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 		if login.Domain == "" {
 			login = ep
 		}
-		for _, box := range slices.Sorted(maps.Keys(routes)) {
-			forRouteHosts(ep, box, routes[box], func(n, h string) {
-				if t.Covers(conf.TenantOf(box), box, n) {
-					if host == "" {
-						login, host = ep, h
-					}
-					v.Hosts = append(v.Hosts, ep.url(h))
+		ep.each(rules, func(r core.Rule, h string) {
+			if t.Covers(r.Tenant(), r.To.Name, r.Name) {
+				if host == "" {
+					login, host = ep, h
 				}
-			})
-		}
+				v.Hosts = append(v.Hosts, ep.url(h))
+			}
+		})
 	}
 	if login.Domain != "" {
 		to := ""
@@ -94,11 +90,6 @@ func (s *Server) createToken(r *http.Request) (any, error) {
 }
 
 func (s *Server) newToken(st *core.State, req api.NewToken) (v api.Token, err error) {
-	// Routes first: a token made but not shown would be lost.
-	routes, err := s.State.Exposed()
-	if err != nil {
-		return v, err
-	}
 	tenant, err := st.Scope(req.Tenant, req.Box)
 	if err != nil {
 		return v, err
@@ -124,7 +115,7 @@ func (s *Server) newToken(st *core.State, req api.NewToken) (v api.Token, err er
 		return v, err
 	}
 	slog.Info("created token", "id", t.ID, "scope", sc.String(), "expires", t.Expires)
-	return s.apiToken(t, routes), nil
+	return s.apiToken(t, st.Rules), nil
 }
 
 func (s *Server) expireToken(r *http.Request) (any, error) {

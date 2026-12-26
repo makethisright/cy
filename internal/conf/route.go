@@ -61,8 +61,8 @@ var (
 	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\-]+(@[A-Za-z0-9:_.\\-]+)?\.service$`)
 )
 
-// defaultRoute is what a Route= for everything else has as its name.
-const defaultRoute = "default"
+// DefaultRoute is what a Route= for everything else has as its name.
+const DefaultRoute = "default"
 
 // parseRoute reads a Route=. Its Service is a name in the client's tenant.
 func parseRoute(v string) (Route, error) {
@@ -74,7 +74,7 @@ func parseRoute(v string) (Route, error) {
 	if !ok || !ValidName(service) {
 		return Route{}, bad("Route", v, "want <name>|default service:<name>")
 	}
-	if strings.EqualFold(strings.TrimSuffix(words[0], "."), defaultRoute) {
+	if strings.EqualFold(strings.TrimSuffix(words[0], "."), DefaultRoute) {
 		return Route{"", service}, nil
 	}
 	name, ok := DNSName(words[0])
@@ -107,26 +107,26 @@ func parseRoutes(f *fields, ref func(string) string) []Route {
 }
 
 // setting is r as a Route=, if r.Service is a name in the client's tenant.
-func (r Route) setting() string { return cmp.Or(r.Name, defaultRoute) + " service:" + r.Service }
+func (r Route) setting() string { return cmp.Or(r.Name, DefaultRoute) + " service:" + r.Service }
 
 // RouteName is what a route to service o is for unless it says: "default" for
 // an exit, and <name>.cyac.internal for any other service.
 func (o Object) RouteName() string {
 	if NameOf(o.Name) == DirectService || len(o.Get("Exit")) > 0 || slices.Contains(o.Get("Kind"), "direct") {
-		return defaultRoute
+		return DefaultRoute
 	}
 	return NameOf(o.Name) + "." + Domain
 }
 
-// RouteTo is the service, by its name in o's tenant, that o's route for name
-// leads to, if it has one.
-func (o Object) RouteTo(name string) (service string, ok bool) {
+// Routes are the routes of o, without those that can't be read.
+func (o Object) Routes() []Route {
+	var out []Route
 	for _, v := range o.Get("Route") {
-		if r, err := parseRoute(v); err == nil && r.Name == name {
-			return r.Service, true
+		if r, err := parseRoute(v); err == nil {
+			out = append(out, Route{r.Name, FullName(r.Service, TenantOf(o.Name))})
 		}
 	}
-	return "", false
+	return out
 }
 
 // Attach adds a route to service, which is in o's tenant, for each of names,

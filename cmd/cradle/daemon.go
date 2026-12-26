@@ -21,6 +21,7 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/boxes"
+	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/decision"
@@ -54,6 +55,7 @@ func daemonCore() fx.Option {
 		fx.Provide(
 			func(o *objects.Objects) core.Objects { return o },
 			func(b *boxes.Boxes) core.Boxes { return b },
+			func(o core.Objects) core.Firewall { return &firewall.Firewall{Objects: o} },
 			// Not only the plugin's: exports have credentials too.
 			func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} },
 		),
@@ -174,6 +176,7 @@ type serverIn struct {
 
 	Options     daemonOptions
 	Objects     *objects.Objects
+	Firewall    core.Firewall
 	Boxes       *boxes.Boxes
 	State       *state.Store
 	Tokens      *token.Store
@@ -185,7 +188,7 @@ type serverIn struct {
 
 func newServer(in serverIn) *server.Server {
 	s := &server.Server{
-		Objects: in.Objects, Boxes: in.Boxes, Plugins: in.Plugins,
+		Objects: in.Objects, Firewall: in.Firewall, Boxes: in.Boxes, Plugins: in.Plugins,
 		State: in.State, Tokens: in.Tokens, Credentials: in.Credentials, Run: in.Run, Systemctl: units.Real,
 		Domain: in.Options.Domain, HTTPSPort: in.Options.HTTPSPort, RoutesChanged: in.Tables.Reload,
 	}

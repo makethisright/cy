@@ -71,30 +71,33 @@ func (s *Server) checkChange(e *core.Event) error {
 	return nil
 }
 
-// removed deletes the exposed ports of the boxes that e removes, and the tokens
-// of those that it purges.
+// removed deletes the tokens of the ports that no endpoint serves after e, and
+// of the boxes that it purges.
 func (s *Server) removed(e *core.Event) error {
+	kept := map[string][]string{} // the ports of each box
+	for _, r := range e.After.Exposed("") {
+		kept[r.To.Name] = append(kept[r.To.Name], r.Name)
+	}
+	for _, r := range e.Before.Exposed("") {
+		box := r.To.Name
+		if slices.Contains(kept[box], r.Name) {
+			continue
+		}
+		if n, err := s.Tokens.DropPorts(box, kept[box]); err != nil {
+			return err
+		} else if n > 0 {
+			slog.Info("deleted port tokens", "box", box, "count", n, "kept_ports", kept[box])
+		}
+	}
+	if !e.Purge {
+		return nil
+	}
 	for _, k := range e.Remove {
 		if k.Kind != conf.KindBox {
 			continue
 		}
-		exposed, err := s.State.Exposed()
-		if err != nil {
+		if err := s.Tokens.DropBox(k.Name); err != nil {
 			return err
-		}
-		if _, ok := exposed[k.Name]; ok {
-			if err := s.removePorts(k.Name, nil, nil); err != nil {
-				return err
-			}
-			// Now, because a later step can fail.
-			if err := s.notifyRoutes(); err != nil {
-				return err
-			}
-		}
-		if e.Purge {
-			if err := s.Tokens.DropBox(k.Name); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

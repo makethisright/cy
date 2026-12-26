@@ -1,6 +1,6 @@
 // Package server is the cradle daemon's API, except for what plugins add to
-// it. It also still has the exposed ports, the tokens, the access requests, and
-// export and import, which become plugins or part of the core (see
+// it. It also still has the endpoints, the tokens, the access requests, and
+// export and import, which become plugins (see
 // docs/specs/separable-features.md). See package api for the endpoints.
 package server
 
@@ -45,9 +45,10 @@ import (
 // Server has to be registered before it is used (see Register).
 type Server struct {
 	Objects   *objects.Objects
+	Firewall  core.Firewall
 	Boxes     *boxes.Boxes
 	Plugins   []core.Plugin
-	State     *state.Store // for the exposed ports and the access requests
+	State     *state.Store // for the access requests
 	Run       *run.Runner  // for commands, consoles, images and exports
 	Systemctl units.Systemctl
 	// Domain is the root domain: port p of box b answers at <p>.<b>.<Domain>.
@@ -185,24 +186,27 @@ func (s *Server) list(r *http.Request) (any, error) {
 
 // describeRoutes adds the exposed ports to the list of boxes.
 func (s *Server) describeRoutes(boxes []api.Box) error {
-	routes, err := s.State.Exposed()
+	all, _, err := s.Firewall.Rules("")
 	if err != nil {
 		return err
 	}
 	eps := s.activeEndpoints()
 	for i := range boxes {
 		b := &boxes[i]
-		rt, ok := routes[b.Name]
-		if !ok {
+		rules := core.Exposed(all, b.Name)
+		if len(rules) == 0 {
 			continue
 		}
-		ar := &api.Route{Hosts: map[string]int{}, URLs: map[string]string{}, Ports: maps.Clone(rt.Ports), PortNames: map[string]string{}}
+		ar := &api.Route{Hosts: map[string]int{}, URLs: map[string]string{}, Ports: map[string]int{}, PortNames: map[string]string{}}
+		for _, r := range rules {
+			ar.Ports[r.Name] = r.To.Port
+		}
 		for _, ep := range eps {
-			forRouteHosts(ep, b.Name, rt, func(n, h string) {
-				ar.Hosts[h] = rt.Ports[n]
+			ep.each(rules, func(r core.Rule, h string) {
+				ar.Hosts[h] = r.To.Port
 				ar.URLs[h] = ep.url(h)
-				ar.PortNames[h] = n
-				if rt.Public[n] {
+				ar.PortNames[h] = r.Name
+				if r.Public {
 					ar.Public = append(ar.Public, h)
 				}
 				if ep.Name != proxy.LocalEdge {
@@ -305,125 +309,93 @@ func (s *Server) expose(r *http.Request) (any, error) {
 		return nil, err
 	}
 	name := r.PathValue("name")
-	var route *proxy.Route
-	if err := s.Objects.View(func(st *core.State) (err error) {
-		route, err = s.addRoute(st, name, req)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	if err := s.notifyRoutes(); err != nil {
-		return nil, err
-	}
-	return s.exposed(name, route), nil
-}
-
-func setPortEdges(edges map[string][]string, port string, list []string) {
-	if norm := token.NormalizeEdges(list); len(norm) > 0 {
-		edges[port] = norm
-	} else {
-		delete(edges, port)
-	}
-}
-
-// addRoute adds req's ports to the box's route, or changes them, and
-// leaves the route's other ports as they were. It runs in Objects.View.
-func (s *Server) addRoute(st *core.State, name string, req api.Expose) (*proxy.Route, error) {
-	if _, err := st.Box(name); err != nil {
-		return nil, err
-	}
 	if req.Public && len(req.Ports) == 0 {
 		return nil, errors.New("--public needs the ports to make public, as <name>=<port>")
 	}
-	for _, e := range req.Edges {
-		if !conf.ValidName(e) {
-			return nil, fmt.Errorf("invalid edge name %q", e)
-		}
+	if err := s.hasBox(name); err != nil {
+		return nil, err
 	}
-	routes, err := s.State.Exposed()
+	var rules []core.Rule
+	err = core.UpdateRules(s.Firewall, conf.TenantOf(name), func(all []core.Rule) (add, remove []core.Rule, err error) {
+		old := core.Exposed(all, name)
+		rules, err = s.exposeRules(name, old, req)
+		return rules, old, err
+	})
+	if err == nil || errors.Is(err, core.ErrNotApplied) {
+		slog.Info("exposed ports", "box", name, "rules", rules)
+	}
 	if err != nil {
 		return nil, err
 	}
-	old := routes[name]
+	return s.exposed(rules), nil
+}
+
+// exposeRules are the rules to box name once req's ports are added to old, or
+// changed. The other ports stay as they were.
+func (s *Server) exposeRules(name string, old []core.Rule, req api.Expose) ([]core.Rule, error) {
 	ports := map[string]int{}
-	if img := s.Run.Image(name); img != nil {
+	if img := s.Boxes.Image(name); img != nil {
 		maps.Copy(ports, img.Expose)
 	}
-	maps.Copy(ports, old.Ports)
+	for _, r := range old {
+		ports[r.Name] = r.To.Port
+	}
 	maps.Copy(ports, req.Ports)
 	if len(ports) == 0 {
 		return nil, errors.New("no ports given, and the image exposes none")
 	}
-	if err := s.checkPorts(name, ports); err != nil {
-		return nil, err
-	}
-	public := map[string]bool{}
-	maps.Copy(public, old.Public)
-	for n := range req.Ports {
-		if req.Public {
-			public[n] = true
-		} else {
-			delete(public, n)
+	var out []core.Rule
+	for _, n := range slices.Sorted(maps.Keys(ports)) {
+		if err := s.checkHost(name, n); err != nil {
+			return nil, err
+		}
+		_, given := req.Ports[n]
+		public, endpoints := given && req.Public, []string{}
+		for _, r := range old {
+			if r.Name == n {
+				public = public || r.Public && !given
+				endpoints = append(endpoints, r.From.Name)
+			}
+		}
+		if given || len(req.Ports) == 0 && len(req.Edges) > 0 {
+			endpoints = slices.Clone(req.Edges)
+		}
+		if len(endpoints) == 0 || len(req.Ports) == 0 && len(req.Edges) == 0 {
+			endpoints = append(endpoints, proxy.LocalEdge)
+		}
+		slices.Sort(endpoints)
+		for _, ep := range slices.Compact(endpoints) {
+			out = append(out, core.Expose(ep, name, n, ports[n], public))
 		}
 	}
-	edges := map[string][]string{}
-	for n, es := range old.Edges {
-		if _, ok := ports[n]; ok && len(es) > 0 {
-			edges[n] = slices.Clone(es)
-		}
-	}
-	switch {
-	case len(req.Edges) > 0 || len(req.Ports) > 0:
-		targets := req.Ports
-		if len(targets) == 0 {
-			targets = ports
-		}
-		for n := range targets {
-			setPortEdges(edges, n, req.Edges)
-		}
-	default:
-		for n := range ports {
-			setPortEdges(edges, n, append(slices.Clone(old.PortEdges(n)), proxy.LocalEdge))
-		}
-	}
-	route := &proxy.Route{Ports: ports, Public: public, Edges: edges}
-	if err := s.State.SaveExposed(name, route); err != nil {
-		return nil, err
-	}
-	slog.Info("exposed route", "box", name, "ports", ports, "public", slices.Sorted(maps.Keys(public)), "edges", edges)
-	return route, nil
+	return out, nil
 }
 
-// checkPorts fails unless box name can expose ports.
-func (s *Server) checkPorts(name string, ports map[string]int) error {
-	for n, p := range ports {
-		if !conf.ValidName(n) {
-			return fmt.Errorf("invalid port name %q", n)
-		}
-		if p < 1 || p > 65535 {
-			return fmt.Errorf("%s: need a port between 1 and 65535", n)
-		}
-		// autocert only serves hosts that pass the same check (no "--" in
-		// positions 3 and 4, no trailing hyphen).
-		h := proxy.Host(n, name, s.Domain)
-		if _, err := idna.Lookup.ToASCII(h); err != nil {
-			return fmt.Errorf("%s can't get a certificate: %w", h, err)
-		}
+// checkHost fails if port of box name can't get a certificate.
+func (s *Server) checkHost(name, port string) error {
+	if !conf.ValidName(port) {
+		return fmt.Errorf("invalid port name %q", port)
+	}
+	// autocert only serves hosts that pass the same check (no "--" in
+	// positions 3 and 4, no trailing hyphen).
+	h := proxy.Host(port, name, s.Domain)
+	if _, err := idna.Lookup.ToASCII(h); err != nil {
+		return fmt.Errorf("%s can't get a certificate: %w", h, err)
 	}
 	return nil
 }
 
 // exposed is what expose answers: every host across active endpoints, with
 // how many live tokens open it, and whether it takes none.
-func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
+func (s *Server) exposed(rules []core.Rule) *api.Exposed {
 	toks, _ := s.Tokens.List()
 	now := time.Now()
 	e := &api.Exposed{Hosts: map[string]api.Host{}}
 	for _, ep := range s.activeEndpoints() {
-		forRouteHosts(ep, name, *r, func(n, host string) {
-			h := api.Host{URL: ep.url(host), Port: r.Ports[n], Public: r.Public[n], Endpoint: ep.Name}
+		ep.each(rules, func(r core.Rule, host string) {
+			h := api.Host{URL: ep.url(host), Port: r.To.Port, Public: r.Public, Endpoint: ep.Name}
 			for _, t := range toks {
-				if t.Live(now) && t.ForEdge(ep.Name) && t.Covers(conf.TenantOf(name), name, n) {
+				if t.Live(now) && t.ForEdge(ep.Name) && t.Covers(r.Tenant(), r.To.Name, r.Name) {
 					h.Tokens++
 				}
 			}
@@ -433,76 +405,33 @@ func (s *Server) exposed(name string, r *proxy.Route) *api.Exposed {
 	return e
 }
 
-// unexpose removes the ports named in ?port= from the box's route, with
-// their port tokens, or the whole route if none are named. With ?edge=,
-// only those endpoints are removed from the selected ports; a port with
-// no remaining endpoints is removed completely.
+// unexpose removes the ports named in ?port= of the box, or all of them if none
+// are named. With ?edge=, only those endpoints are removed from the selected
+// ports; a port with no remaining endpoints is removed completely.
 func (s *Server) unexpose(r *http.Request) (any, error) {
-	q := r.URL.Query()
-	if err := s.Objects.View(func(*core.State) error {
-		return s.removePorts(r.PathValue("name"), q["port"], q["edge"])
-	}); err != nil {
-		return nil, err
-	}
-	return nil, s.notifyRoutes()
-}
-
-// removePorts runs while nothing else changes the exposed ports: in
-// Objects.View, or while an object is removed.
-func (s *Server) removePorts(name string, names, edges []string) error {
-	routes, err := s.State.Exposed()
-	if err != nil {
-		return err
-	}
-	route, ok := routes[name]
-	if !ok {
-		return fmt.Errorf("%s is not exposed", name)
-	}
-	for _, n := range names {
-		if _, ok := route.Ports[n]; !ok {
-			return fmt.Errorf("%s has no port named %q", name, n)
+	name, q := r.PathValue("name"), r.URL.Query()
+	names, edges := q["port"], q["edge"]
+	err := core.UpdateRules(s.Firewall, conf.TenantOf(name), func(all []core.Rule) (add, remove []core.Rule, err error) {
+		old := core.Exposed(all, name)
+		if len(old) == 0 {
+			return nil, nil, fmt.Errorf("%s is not exposed", name)
 		}
-	}
-	targets := names
-	if len(targets) == 0 {
-		targets = slices.Collect(maps.Keys(route.Ports))
-	}
-	for _, n := range targets {
-		var keep []string
-		if len(edges) > 0 {
-			for _, e := range route.PortEdges(n) {
-				if !slices.Contains(edges, e) {
-					keep = append(keep, e)
-				}
+		for _, n := range names {
+			if !slices.ContainsFunc(old, func(r core.Rule) bool { return r.Name == n }) {
+				return nil, nil, fmt.Errorf("%s has no port named %q", name, n)
 			}
 		}
-		if len(keep) == 0 {
-			delete(route.Ports, n)
-			delete(route.Public, n)
-			delete(route.Edges, n)
-		} else {
-			if route.Edges == nil {
-				route.Edges = map[string][]string{}
+		for _, r := range old {
+			if (len(names) == 0 || slices.Contains(names, r.Name)) && (len(edges) == 0 || slices.Contains(edges, r.From.Name)) {
+				remove = append(remove, r)
 			}
-			setPortEdges(route.Edges, n, keep)
 		}
+		return nil, remove, nil
+	})
+	if err == nil || errors.Is(err, core.ErrNotApplied) {
+		slog.Info("unexposed", "box", name, "ports", names, "edges", edges)
 	}
-	keep := slices.Collect(maps.Keys(route.Ports))
-	// Tokens first, so a failure leaves the route to try again with.
-	if n, err := s.Tokens.DropPorts(name, keep); err != nil {
-		return err
-	} else if n > 0 {
-		slog.Info("deleted port tokens", "box", name, "count", n, "kept_ports", keep)
-	}
-	saved := &route
-	if len(route.Ports) == 0 {
-		saved = nil
-	}
-	if err := s.State.SaveExposed(name, saved); err != nil {
-		return err
-	}
-	slog.Info("unexposed", "box", name, "ports", names, "edges", edges, "left", slices.Sorted(maps.Keys(route.Ports)))
-	return nil
+	return nil, err
 }
 
 // command returns a command that runs args inside the running box; start

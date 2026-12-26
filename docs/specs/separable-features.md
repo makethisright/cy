@@ -47,6 +47,7 @@ type Objects interface {
 // State is all that the core has saved: tenants, objects and rules.
 type State struct {
 	Version int64 // counts every change of any of them
+	Rules   []Rule
 	// ...
 }
 
@@ -56,6 +57,7 @@ type Change struct {
 	Put                       []conf.Object
 	Remove                    []conf.Key
 	Purge                     bool // also destroy the removed boxes' disks, and what plugins have for them
+	AddRules, RemoveRules     []Rule
 }
 
 // ErrChanged is returned if the state is no longer that of Version. Nothing
@@ -79,7 +81,7 @@ type Observer struct {
 type Firewall interface {
 	// Rules also returns the version of the State they are from.
 	Rules(tenant string) (rules []Rule, version int64, err error)
-	// Set adds and removes rules at once. Setting the same again does nothing.
+	// Set adds and removes rules at once. Setting the same again changes none.
 	Set(version int64, add, remove []Rule) error
 }
 
@@ -144,7 +146,7 @@ The firewall only manages state. `cradle attach` and `cradle expose` change the 
 
 It refuses only rules that can't work, such as one to a service that doesn't exist. It doesn't record who asked for a rule, or why. An endpoint is only a name to it.
 
-The rules from a network or a service are its `Route=` settings, so `Set` and `Apply` change the same data. The rules from endpoints are in a table of the core. A network or a service has one rule for a name. An endpoint has one for each name of each box. `Set` refuses a second one, unless `remove` has the first.
+The rules from a network or a service are its `Route=` settings, so `Set` and `Apply` change the same data. `Set` is `Apply` with only rules. An import uses `Apply` to save a box and its rules at once. The rules from endpoints are in a table of the core. A network or a service has one rule for a name. An endpoint has one for each name of each box. `Set` refuses a second one, unless `remove` has the first.
 
 If a box is removed, `Apply` removes the rules to it in the same transaction. A later box of that name isn't exposed.
 

@@ -28,13 +28,16 @@ type Objects interface {
 	Observe(o Observer)
 }
 
-// Change is a change of the objects.
+// Change is a change of the objects and rules. The rules to a box go with it.
 type Change struct {
 	Version                   int64 // of the State that it is based on; 0: any
 	AddTenants, RemoveTenants []string
 	Put                       []conf.Object // new ones, and new settings of others
 	Remove                    []conf.Key
 	Purge                     bool // also destroy the disks of the removed boxes, and what plugins have for them
+	// AddRules can have rules that exist, and RemoveRules rules that don't. A
+	// rule that replaces another is only added if RemoveRules has the other.
+	AddRules, RemoveRules []Rule
 }
 
 var (
@@ -53,7 +56,8 @@ type Event struct {
 }
 
 // Observer has a function for each step of a change. Each can be nil. They run
-// one after another, and must not call Apply or View, which would wait for them.
+// one after another, and must not call Apply, View or Firewall.Set, which would
+// wait for them.
 type Observer struct {
 	// Check can refuse a change.
 	Check func(*Event) error

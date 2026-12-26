@@ -25,7 +25,7 @@ import (
 // An export file (see package archive) holds, after its manifest:
 //
 //	box.ini          the box's settings (conf.Object.String)
-//	route.json       its exposed ports, if it has any (proxy.Route)
+//	route.json       its exposed ports, if it has any (route)
 //	credentials/<n>  its own credentials, if asked for
 //	box/             its dataset's own files, as zfs send (see run.Export)
 //	disk/<disk>/     each of its disks (root, data, prev), as zfs send
@@ -80,6 +80,40 @@ type file struct {
 	data []byte
 }
 
+// route has the exposed ports of an exported box, by name.
+type route struct {
+	Ports  map[string]int      `json:"ports,omitempty"`
+	Public map[string]bool     `json:"public_ports,omitempty"`
+	Edges  map[string][]string `json:"edges,omitempty"` // the endpoints; absent: local
+}
+
+func routeOf(rules []core.Rule) route {
+	rt := route{Ports: map[string]int{}, Public: map[string]bool{}, Edges: map[string][]string{}}
+	for _, r := range rules {
+		rt.Ports[r.Name] = r.To.Port
+		if r.Public {
+			rt.Public[r.Name] = true
+		}
+		rt.Edges[r.Name] = append(rt.Edges[r.Name], r.From.Name)
+	}
+	return rt
+}
+
+// rules are the rules that expose rt's ports as those of box name.
+func (rt route) rules(name string) []core.Rule {
+	var out []core.Rule
+	for n, port := range rt.Ports {
+		edges := rt.Edges[n]
+		if len(edges) == 0 {
+			edges = []string{proxy.LocalEdge}
+		}
+		for _, e := range edges {
+			out = append(out, core.Expose(e, name, n, port, rt.Public[n]))
+		}
+	}
+	return out
+}
+
 // exportFiles are the files of box name's export, all but its dataset.
 func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
 	st, err := s.Objects.Load()
@@ -91,12 +125,8 @@ func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
 		return nil, err
 	}
 	files := []file{{"box.ini", []byte(o.String())}}
-	routes, err := s.State.Exposed()
-	if err != nil {
-		return nil, err
-	}
-	if rt, ok := routes[name]; ok {
-		data, err := json.Marshal(rt)
+	if rules := st.Exposed(name); len(rules) > 0 {
+		data, err := json.Marshal(routeOf(rules))
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +183,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 	}
 	var (
 		decl  *conf.Object
-		route *proxy.Route
+		rules []core.Rule
 		creds = map[string][]byte{}
 		imp   *run.Import
 
@@ -173,15 +203,8 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 				err = imp.Receive(entry, r)
 			case entry == "box.ini":
 				decl, err = s.readBox(name, r)
-			case entry == "route.json":
-				route = &proxy.Route{}
-				var data []byte
-				if data, err = archive.ReadFile(r); err == nil {
-					err = json.Unmarshal(data, route)
-				}
-				if err == nil {
-					err = s.checkRoute(name, route)
-				}
+			case entry == "route.json" && decl != nil:
+				rules, err = s.readRoute(*decl, r)
 			case isCred && box.ValidCredential(cred):
 				if creds[cred], err = archive.ReadFile(r); err == nil && len(creds[cred]) > credential.MaxSize {
 					err = fmt.Errorf("%d bytes, more than %d", len(creds[cred]), credential.MaxSize)
@@ -204,7 +227,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 		if err := imp.Finish(a.Manifest.Snapshot, id); err != nil {
 			return err
 		}
-		notApplied, err = s.adopt(*decl, route, creds)
+		notApplied, err = s.adopt(*decl, rules, creds)
 		return err
 	}()
 	if err != nil {
@@ -233,18 +256,33 @@ func (s *Server) readBox(name string, r io.Reader) (*conf.Object, error) {
 	return &o, err
 }
 
-// checkRoute checks an export's route as expose would have made it: at
-// least one port, and public ones only among them.
-func (s *Server) checkRoute(name string, route *proxy.Route) error {
-	if len(route.Ports) == 0 {
-		return errors.New("no ports")
+// readRoute reads an export's route.json as the rules to box decl, and checks
+// that they can be added with it.
+func (s *Server) readRoute(decl conf.Object, r io.Reader) ([]core.Rule, error) {
+	data, err := archive.ReadFile(r)
+	if err != nil {
+		return nil, err
 	}
-	for n, public := range route.Public {
-		if _, ok := route.Ports[n]; !ok || !public {
-			return fmt.Errorf("public port %q isn't exposed", n)
+	var rt route
+	if err := json.Unmarshal(data, &rt); err != nil {
+		return nil, err
+	}
+	if len(rt.Ports) == 0 {
+		return nil, errors.New("no ports")
+	}
+	for n := range rt.Public {
+		if _, ok := rt.Ports[n]; !ok {
+			return nil, fmt.Errorf("public port %q isn't exposed", n)
 		}
 	}
-	return s.checkPorts(name, route.Ports)
+	for n := range rt.Ports {
+		if err := s.checkHost(decl.Name, n); err != nil {
+			return nil, err
+		}
+	}
+	rules := rt.rules(decl.Name)
+	_, err = s.State.Check(s.Run.InUse, core.Change{Put: []conf.Object{decl}, AddRules: rules})
+	return rules, err
 }
 
 // importable fails unless a box can be imported as name: nothing on the
@@ -276,10 +314,9 @@ func (s *Server) importable(name string) error {
 }
 
 // adopt saves what an imported box keeps outside its dataset: its
-// credentials, its settings, which make it a box, and its route.
-// notApplied is why the host doesn't follow what was saved, or why the box has
-// no route.
-func (s *Server) adopt(decl conf.Object, route *proxy.Route, creds map[string][]byte) (notApplied, err error) {
+// credentials, and its settings and rules, which make it a box.
+// notApplied is why the host doesn't follow what was saved.
+func (s *Server) adopt(decl conf.Object, rules []core.Rule, creds map[string][]byte) (notApplied, err error) {
 	name := decl.Name
 	sc := credential.Scope{Tenant: conf.TenantOf(name), Box: name}
 	defer func() {
@@ -294,24 +331,13 @@ func (s *Server) adopt(decl conf.Object, route *proxy.Route, creds map[string][]
 			return nil, err
 		}
 	}
-	_, after, err := core.Update(s.Objects, addNew(decl))
+	_, after, err := core.Update(s.Objects, func(st *core.State) (core.Change, error) {
+		c, err := addNew(decl)(st)
+		c.AddRules = rules
+		return c, err
+	})
 	if after == nil {
 		return nil, err
 	}
-	if route == nil {
-		return err, nil
-	}
-	exposeErr := s.Objects.View(func(st *core.State) error {
-		if _, err := st.Box(name); err != nil {
-			return err
-		}
-		return s.State.SaveExposed(name, route)
-	})
-	if exposeErr == nil {
-		exposeErr = s.notifyRoutes()
-	}
-	if exposeErr != nil {
-		exposeErr = fmt.Errorf("%w: the exposed ports: %w", core.ErrNotApplied, exposeErr)
-	}
-	return errors.Join(err, exposeErr), nil
+	return err, nil
 }
