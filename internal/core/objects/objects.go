@@ -58,7 +58,6 @@ func (o *Objects) View(fn func(*core.State) error) error {
 	return fn(st)
 }
 
-// Check returns why Apply would refuse c.
 func (o *Objects) Check(c core.Change) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -109,20 +108,7 @@ func (o *Objects) Apply(c core.Change) (*core.State, error) {
 			return nil, err
 		}
 	}
-	return o.save(func() (*core.Event, error) { return o.State.Change(o.Run.InUse, c) })
-}
-
-// Save makes the host follow a change that fn saves. Only approvals of access
-// requests use it, to save the request in the same transaction.
-func (o *Objects) Save(fn func() (*core.Event, error)) (*core.State, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.save(fn)
-}
-
-func (o *Objects) save(fn func() (*core.Event, error)) (*core.State, error) {
-	ev, err := fn()
-	if err != nil {
+	if ev, err = o.State.Change(o.Run.InUse, c); err != nil {
 		return nil, err
 	}
 	if err := errors.Join(o.apply(ev), o.changed(ev)); err != nil {

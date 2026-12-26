@@ -189,7 +189,11 @@ func (s *Server) toLogin(w http.ResponseWriter, r *http.Request, to, next string
 // localPath returns p if it is a path on this host, and "/" otherwise, so
 // a login can't send the browser anywhere else.
 func localPath(p string) string {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(path.Clean(p), link.LoginPath) {
+	file := p
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		file = p[:i]
+	}
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(path.Clean(file), link.LoginPath) {
 		return "/"
 	}
 	for _, c := range []byte(p) {

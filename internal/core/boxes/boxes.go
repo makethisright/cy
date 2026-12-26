@@ -128,6 +128,14 @@ func (b *Boxes) Dial(name string, port uint16) (c net.Conn, err error) {
 	return c, err
 }
 
+func (b *Boxes) Listen(name string, port uint32) (ln net.Listener, err error) {
+	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {
+		ln, err = rt.Listen(vm, port)
+		return err
+	})
+	return ln, err
+}
+
 func (b *Boxes) Metrics(name string) (m api.Metrics, err error) {
 	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {
 		m, err = rt.Metrics(vm)

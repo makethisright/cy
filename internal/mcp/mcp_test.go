@@ -1,4 +1,4 @@
-package server
+package mcp
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
@@ -37,34 +37,34 @@ func (r *listenRuntime) WriteFile(*driver.Machine, string, os.FileMode, os.FileM
 	return nil
 }
 
-// mcpBoxes is a server whose boxes a and b run, with their MCP servers.
-func mcpBoxes(t *testing.T) (*Server, *listenRuntime) {
+// mcpBoxes is a daemon whose boxes a and b run, with their MCP servers.
+func mcpBoxes(t *testing.T) (*daemon, *listenRuntime) {
 	t.Helper()
-	s := requestServer(t, "known.com service:direct")
+	d := newDaemon(t, "known.com service:direct")
 	dir, err := os.MkdirTemp("", "cradle") // t.TempDir can be too long for a socket
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	rt := &listenRuntime{dir: dir, up: map[string]bool{"a": true, "b": true}}
-	s.Run.Runtime = rt
-	s.SyncMCP()
+	d.run.Runtime = rt
+	d.sync()
 	t.Cleanup(func() {
-		for _, ln := range s.mcpFor {
+		for _, ln := range d.servers {
 			ln.Close()
 		}
 	})
-	return s, rt
+	return d, rt
 }
 
 // connect is an MCP client in box.
-func connect(t *testing.T, rt *listenRuntime, box string) *mcp.ClientSession {
+func connect(t *testing.T, rt *listenRuntime, box string) *sdk.ClientSession {
 	t.Helper()
 	c, err := net.Dial("unix", rt.path(box, 53))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), &mcp.IOTransport{Reader: c, Writer: c}, nil)
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "test"}, nil).Connect(t.Context(), &sdk.IOTransport{Reader: c, Writer: c}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,16 +73,16 @@ func connect(t *testing.T, rt *listenRuntime, box string) *mcp.ClientSession {
 }
 
 // tool calls a tool, and returns its error, if it failed.
-func tool[T any](t *testing.T, cs *mcp.ClientSession, name string, args any) (out T, failed string) {
+func tool[T any](t *testing.T, cs *sdk.ClientSession, name string, args any) (out T, failed string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.IsError {
-		return out, res.Content[0].(*mcp.TextContent).Text
+		return out, res.Content[0].(*sdk.TextContent).Text
 	}
 	data, _ := json.Marshal(res.StructuredContent)
 	if err := json.Unmarshal(data, &out); err != nil {
@@ -92,7 +92,7 @@ func tool[T any](t *testing.T, cs *mcp.ClientSession, name string, args any) (ou
 }
 
 func TestMCP(t *testing.T) {
-	s, rt := mcpBoxes(t)
+	d, rt := mcpBoxes(t)
 	a, b := connect(t, rt, "a"), connect(t, rt, "b")
 
 	list, failed := tool[accessResult](t, a, "list_access", nil)
@@ -100,7 +100,6 @@ func TestMCP(t *testing.T) {
 		t.Errorf("%+v, %s", list, failed)
 	}
 
-	// Without a decision model, it returns the link at once.
 	r, failed := tool[requestResult](t, a, "request_access", requestArgs{Names: []string{"new.com"}, Reason: "tests"})
 	if failed != "" || r.Status != api.Pending || r.Service != "direct" || r.URL != "https://x.test/__cradle/requests/1" || !strings.Contains(r.Next, "check_request") {
 		t.Errorf("%+v, %s", r, failed)
@@ -122,7 +121,7 @@ func TestMCP(t *testing.T) {
 	// check_request ends with the decision, not with its time.
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		s.decide(r.ID, true, "me", "")
+		d.decide(r.ID, true, "me")
 	}()
 	start := time.Now()
 	if got, failed := tool[requestResult](t, a, "check_request", checkArgs{ID: r.ID, WaitSeconds: 15}); got.Status != api.Approved || time.Since(start) > 10*time.Second {
@@ -152,8 +151,8 @@ func TestMCPLimits(t *testing.T) {
 
 // The servers follow the boxes: one that stopped or is gone has none, and
 // one that restarted gets a new socket.
-func TestSyncMCP(t *testing.T) {
-	s, rt := mcpBoxes(t)
+func TestSync(t *testing.T) {
+	d, rt := mcpBoxes(t)
 	answers := func(box string) bool {
 		c, err := net.Dial("unix", rt.path(box, 53))
 		if err == nil {
@@ -164,18 +163,18 @@ func TestSyncMCP(t *testing.T) {
 	if !answers("a") || !answers("b") {
 		t.Fatal("a running box has no server")
 	}
-	kept := s.mcpFor["b"]
+	kept := d.servers["b"]
 	os.Remove(rt.path("a", 53)) // as the box's run directory goes
 	rt.up["a"] = false
-	if s.SyncMCP(); answers("a") || s.mcpFor["a"] != nil || s.mcpFor["b"] != kept {
-		t.Errorf("servers %v", s.mcpFor)
+	if d.sync(); answers("a") || d.servers["a"] != nil || d.servers["b"] != kept {
+		t.Errorf("servers %v", d.servers)
 	}
 	rt.up["a"] = true
-	if s.SyncMCP(); !answers("a") {
+	if d.sync(); !answers("a") {
 		t.Error("a restarted box has no server")
 	}
-	save(t, s, core.Change{Remove: []conf.Key{{Kind: conf.KindBox, Name: "b"}}})
-	if s.SyncMCP(); answers("b") {
+	d.change(core.Change{Remove: []conf.Key{{Kind: conf.KindBox, Name: "b"}}})
+	if d.sync(); answers("b") {
 		t.Error("a removed box has a server")
 	}
 }

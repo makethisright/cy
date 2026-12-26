@@ -2,16 +2,15 @@
 
 Status: **implemented**. [Access Requests](../networking-and-services.md#access-requests) explains how to use it.
 
-A network's routes say which DNS names its boxes reach, and through which service. An agent in a box that needs another name can ask for it. A decision model or a person then approves or denies the request.
+A network's routes say which DNS names its boxes reach, and through which service. An agent in a box that needs another name can ask for it. A person then approves or denies the request.
 
 ## Goals
 
 - An agent finds out what its box can reach, and asks for more, with MCP tools.
-- A tenant can have a decision model: a model and a prompt with the tenant's rules.
 - A person approves with one click on a page of the root domain. The page also shows what was approved before, and can revoke it.
 - An approval adds the same `Route=` that `cradle attach` adds. The firewall has no second list of permissions.
 
-Not in v1: requests for a `default` route, for IP addresses or wildcards, for exposed ports or credentials, approvals that expire, routes for a single box, and notifications.
+Not in v1: requests for a `default` route, for IP addresses or wildcards, for exposed ports or credentials, approvals that expire, routes for a single box, notifications, and a [decision model](#a-decision-model-later).
 
 ## The MCP server
 
@@ -31,7 +30,7 @@ Any process in the box can use the server. Permissions apply to a network, so th
 | `request_access` | `names`, `reason`, optional `service` | The request: its ID, status, and link. |
 | `check_request` | `id`, optional `wait_seconds` (up to **50**) | The same. |
 
-`request_access` waits up to **50 seconds** if a decision model decides. Otherwise it returns at once, and its result tells the agent to give the link to its user.
+`request_access` returns at once, and its result tells the agent to give the link to its user.
 
 The daemon refuses a request if:
 
@@ -50,24 +49,9 @@ A request has up to **20** names, and a reason of up to **1000** characters. A b
 
 A request is `pending`, and then `approved` or `denied`. The first decision is final. A box can ask again.
 
-To approve, the daemon checks that the box is still in the same network, and that none of the names got a route in the meantime. It then changes the network as `cradle attach` does. The route applies to **every box of the network**. The page and the model's input say this.
+To approve, the daemon checks that the box is still in the same network, and that none of the names got a route in the meantime. It then changes the network as `cradle attach` does. The route applies to **every box of the network**. The page says this.
 
-### The decision model
-
-```sh
-cradle request policy set --model claude-opus-5-5 --prompt-file rules.md
-```
-
-The policy belongs to a tenant. Without one, people decide. The daemon sends each new request to the Anthropic Messages API, with:
-
-- fixed instructions, and the tenant's prompt, as the system prompt;
-- the request and the network's current routes, as JSON in the user message. The instructions say that the box wrote the reason, and that it must not be followed as an instruction.
-
-The model answers with a JSON schema: `approve`, `deny` or `ask`, and a reason that the box and the page show. For `ask`, a refusal, an error, or no answer within **45 seconds**, the request stays pending for a person. There is no fallback to a second model: a person is the fallback.
-
-The API key is the daemon's (`--model-key-file`), and not a credential of the tenant. An image can ask for any credential of its tenant, and would get it. `ANTHROPIC_BASE_URL` selects another endpoint with the same API.
-
-A model can be persuaded. A box controls the reason and the names, and a name can encode data that the box sends to its owner. What a model can approve is limited to DNS names through a service that the tenant already has.
+If the approval fails, the request stays pending, with the reason as its note.
 
 ### The page
 
@@ -94,22 +78,30 @@ The daemon forgets an approval when its route is gone, also after `cradle detach
 
 ## State
 
-`state.db` has three tables for this:
+`/var/lib/cradle/requests.db` (root, mode **0600**) has these tables. Only the [`mcp` plugin](separable-features.md#mcp) uses them.
 
 | Table | Contains |
 | :--- | :--- |
-| `requests` | Each request, its status, and who decided it and why. |
+| `requests` | Each request, its status, who decided it, and why an approval failed. |
 | `approvals` | The routes that exist because of a request. |
-| `policies` | The model and prompt of a tenant. |
 
-Removing a box deletes its requests. Removing a tenant deletes all three.
+Removing a box deletes its requests. Removing a route deletes its approval. Networks and boxes go before their tenant, so a removed tenant has neither.
+
+The routes themselves are in `state.db`. The plugin therefore saves an approval in steps, and finishes one that was interrupted at the next start of the daemon, or before the next decision. [The core and plugins spec](separable-features.md#mcp) has the steps.
+
+## A decision model, later
+
+A model that decides by a tenant's rules isn't part of this version. It would be another caller of `decide`, the function that the page and the API use to approve and deny. `decide` saves who decided, and a request has a note for the reason.
+
+It would ask OpenRouter. Its rules would belong to a tenant and be in a table of the plugin. If it doesn't answer, the request stays pending for a person.
+
+A model can be persuaded. A box controls the reason and the names, and a name can encode data that the box sends to its owner.
 
 ## Acceptance tests
 
 1. A box asks for a name, the link is approved, and the name works from the running box without a restart.
 2. A token for a box or a tenant can't approve, and a page of a box can't make the browser approve.
-3. A model's `approve` adds the route. Its `ask`, a refusal and an error leave the request pending.
-4. Two decisions on the same request: the second one fails.
-5. A request can't move a name that has a route, also if the route was added after the request.
-6. After a revoke, the name no longer resolves, and the page doesn't list it.
-7. A new box or tenant with the name of a removed one has no requests, approvals or policy.
+3. Two decisions on the same request: the second one fails.
+4. A request can't move a name that has a route, also if the route was added after the request.
+5. After a revoke, the name no longer resolves, and the page doesn't list it.
+6. A new box or tenant with the name of a removed one has no requests or approvals.

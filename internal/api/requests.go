@@ -13,8 +13,7 @@ type Request struct {
 	Reason  string    `json:"reason"` // the box's words
 	Created time.Time `json:"created"`
 	Status  string    `json:"status"`
-	// By is who approved or denied it, and Note is why. A pending request can
-	// have a Note too: why the decision model left it to a person.
+	// By is who approved or denied it. Note is why an approval failed.
 	By      string    `json:"by,omitempty"`
 	Note    string    `json:"note,omitempty"`
 	Decided time.Time `json:"decided,omitzero"`
@@ -52,10 +51,4 @@ type AccessPage struct {
 	// Access is what the tenants' networks have now, approved requests for a
 	// name in Request first.
 	Access []Access `json:"access"`
-}
-
-// Policy is a tenant's decision model, and the prompt with its rules.
-type Policy struct {
-	Model  string `json:"model"`
-	Prompt string `json:"prompt"`
 }

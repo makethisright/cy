@@ -64,7 +64,7 @@ func newDaemon(t *testing.T, endpoints ...string) *daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Routes(d.api)
+	d.Routes(d.api, http.NewServeMux())
 	d.change(core.Change{Put: []conf.Object{{Kind: conf.KindNetwork, Name: "dev"}, testBox("a"), testBox("b")}})
 	return d
 }
@@ -471,6 +471,13 @@ func TestLostEndpoint(t *testing.T) {
 	}
 	if len(d.rules("a")) != 1 {
 		t.Error("the rule is gone")
+	}
+
+	// No endpoint accepts a token that only approves if there are no pages.
+	d.token(api.Allow{Tenant: "default", Action: api.Approve})
+	d.pages = nil
+	if d.must("GET", "/v1/tokens", nil, &toks); len(toks) != 2 || toks[0].Login+toks[1].Login != "" {
+		t.Errorf("tokens %+v", toks)
 	}
 }
 

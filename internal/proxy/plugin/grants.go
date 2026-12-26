@@ -208,7 +208,7 @@ func (p *Plugin) apiToken(t grants.Token, its []grants.Grant, rules []core.Rule)
 		login, next = p.pages, p.home
 	}
 	for i, e := range p.endpoints {
-		if login == nil && slices.ContainsFunc(its, func(g grants.Grant) bool { return g.Endpoint == e.Name }) {
+		if login == nil && slices.ContainsFunc(its, func(g grants.Grant) bool { return g.Action == auth.Open && g.Endpoint == e.Name }) {
 			login = &p.endpoints[i]
 		}
 	}
@@ -259,6 +259,9 @@ func (p *Plugin) expireToken(r *http.Request) (any, error) {
 	req, err := httpapi.Decode[api.Expire](r.Body)
 	if err != nil {
 		return nil, err
+	}
+	if req.At.IsZero() {
+		req.At = time.Now()
 	}
 	return byID(r, "expired token", func(id int64) error { return p.grants.ExpireToken(id, req.At) }, "at", req.At)
 }

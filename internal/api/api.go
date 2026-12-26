@@ -46,9 +46,6 @@
 //	GET    /v1/requests[?tenant=<t>]    → []Request, newest first
 //	POST   /v1/requests/{id}/approve    → Request
 //	POST   /v1/requests/{id}/deny       → Request
-//	GET    /v1/policies/{tenant}        → Policy
-//	PUT    /v1/policies/{tenant}        Policy
-//	DELETE /v1/policies/{tenant}
 //
 // Errors come back as a non-2xx status with an Error body, except inside
 // the exec and console streams.
@@ -278,8 +275,8 @@ type Token struct {
 	Note    string    `json:"note,omitempty"`
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires,omitzero"` // zero: never
-	// Login is a link that logs a browser in with it. It is empty if the
-	// daemon has none of the grants' endpoints.
+	// Login is a link that logs a browser in with it. It is empty if no
+	// endpoint of the daemon accepts it.
 	Login string `json:"login"`
 	// Hosts are the exposed hosts it opens now, as URLs.
 	Hosts []string `json:"hosts"`

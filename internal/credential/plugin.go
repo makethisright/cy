@@ -30,7 +30,7 @@ func New(store Store, objects core.Objects, boxes core.Boxes) *Plugin {
 	return p
 }
 
-func (p *Plugin) Routes(api *http.ServeMux) {
+func (p *Plugin) Routes(api, _ *http.ServeMux) {
 	api.HandleFunc("GET /v1/credentials", httpapi.JSON(p.list))
 	api.HandleFunc("PUT /v1/credentials/{name}", p.set)
 	api.HandleFunc("DELETE /v1/credentials/{name}", httpapi.JSON(p.delete))

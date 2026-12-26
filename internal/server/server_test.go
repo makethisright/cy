@@ -52,14 +52,14 @@ func testServer(t *testing.T) *Server {
 	fw := &firewall.Firewall{Objects: objs}
 	creds := credential.Store{Dir: t.TempDir()}
 	px, err := proxyplugin.New(proxyplugin.Options{
-		Endpoints: []proxyplugin.Endpoint{{Name: testEndpoint, Site: link.Site{Domain: "x.test"}}}, Pages: testEndpoint, Home: RequestsPath,
+		Endpoints: []proxyplugin.Endpoint{{Name: testEndpoint, Site: link.Site{Domain: "x.test"}}},
 	}, objs, fw, bx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{
-		Objects: objs, Firewall: fw, Boxes: bx, Plugins: []core.Plugin{credential.New(creds, objs, bx), px}, Approvers: px,
-		State: st, Run: rn, Credentials: creds, DefaultEndpoint: testEndpoint,
+		Objects: objs, Boxes: bx, Plugins: []core.Plugin{credential.New(creds, objs, bx), px},
+		Run: rn, Credentials: creds, DefaultEndpoint: testEndpoint,
 	}
 	fakeSystemctl(s)
 	add(t, s, conf.KindNetwork, "dev")
@@ -110,7 +110,7 @@ func add(t *testing.T, s *Server, kind, name string, settings ...string) {
 // save saves c without applying it.
 func save(t *testing.T, s *Server, c core.Change) {
 	t.Helper()
-	if _, err := s.State.Change(s.Run.InUse, c); err != nil {
+	if _, err := s.Objects.State.Change(s.Run.InUse, c); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -157,6 +157,11 @@ func call(t *testing.T, h http.Handler, method, path string, in, out any) int {
 	return w.Code
 }
 
+func handler(s *Server) http.Handler {
+	api, _ := s.Handlers()
+	return api
+}
+
 func mustCall(t *testing.T, h http.Handler, method, path string, in, out any) {
 	t.Helper()
 	if code := call(t, h, method, path, in, out); code != 200 {
@@ -174,7 +179,7 @@ func TestListTenant(t *testing.T) {
 		"?tenant=none":    nil,
 	} {
 		var boxes []api.Box
-		mustCall(t, s.Handler(), "GET", "/v1/boxes"+q, nil, &boxes)
+		mustCall(t, handler(s), "GET", "/v1/boxes"+q, nil, &boxes)
 		var got []string
 		for _, b := range boxes {
 			got = append(got, b.Name)
@@ -188,11 +193,11 @@ func TestListTenant(t *testing.T) {
 // exposed are the rules from endpoints to box.
 func exposed(t *testing.T, s *Server, box string) []core.Rule {
 	t.Helper()
-	rules, _, err := s.Firewall.Rules("")
+	st, err := s.Objects.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return core.Exposed(rules, box)
+	return st.Exposed(box)
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -200,7 +205,7 @@ func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 // A box lists the credentials its image asks for, and whose it gets.
 func TestCredentialSlots(t *testing.T) {
 	s := testServer(t)
-	h := s.Handler()
+	h := handler(s)
 	var slots []api.CredentialSlot
 	if code := call(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots); code == 200 {
 		t.Error("listed the slots of a box that was never seeded")

@@ -1,7 +1,6 @@
 // Package server is the cradle daemon's API, except for what plugins add to
-// it. It also still has the access requests, and export and import, which
-// become plugins (see docs/specs/separable-features.md). See package api for
-// the API's paths.
+// it. It also still has export and import, which become a plugin (see
+// docs/specs/separable-features.md). See package api for the API's paths.
 package server
 
 import (
@@ -33,17 +32,14 @@ import (
 	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/sh"
-	"github.com/makethisright/cradle/internal/state"
 	"github.com/makethisright/cradle/internal/units"
 )
 
 type Server struct {
 	Objects   *objects.Objects
-	Firewall  core.Firewall
 	Boxes     *boxes.Boxes
 	Plugins   []core.Plugin
-	State     *state.Store // for the access requests
-	Run       *run.Runner  // for commands, consoles, images and exports
+	Run       *run.Runner // for commands, consoles, images and exports
 	Systemctl units.Systemctl
 	// Credentials are for exports and imports.
 	Credentials credential.Store
@@ -51,25 +47,14 @@ type Server struct {
 	DefaultEndpoint string
 
 	importMu sync.Mutex // serializes imports
-
-	// Decider asks the tenants' decision models; nil: people decide.
-	Decider Decider
-	// Approvers use the page of access requests; nil: there is none.
-	Approvers Approvers
-
-	decideMu sync.Mutex // serializes decisions on requests
-	waitMu   sync.Mutex
-	judging  map[int64]bool // the requests that a decision model works on
-	decided  chan struct{}  // closed when a request is decided or its model is done
-
-	mcpMu  sync.Mutex
-	mcpFor map[string]net.Listener // by box (see SyncMCP)
 }
 
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+// Handlers returns the API, and the pages that plugins have on the root domain
+// of an endpoint.
+func (s *Server) Handlers() (api, pages http.Handler) {
+	mux, pageMux := http.NewServeMux(), http.NewServeMux()
 	for _, p := range s.Plugins {
-		p.Routes(mux)
+		p.Routes(mux, pageMux)
 	}
 	mux.HandleFunc("GET /v1/tenants", httpapi.JSON(s.listTenants))
 	mux.HandleFunc("POST /v1/tenants/{name}", httpapi.JSON(s.addTenant))
@@ -93,13 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/import", httpapi.JSON(s.importBox))
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", httpapi.JSON(s.report))
 	mux.HandleFunc("POST /v1/images/prune", httpapi.JSON(s.prune))
-	mux.HandleFunc("GET /v1/requests", httpapi.JSON(s.listRequests))
-	mux.HandleFunc("POST /v1/requests/{id}/approve", httpapi.JSON(s.decideRequest(true)))
-	mux.HandleFunc("POST /v1/requests/{id}/deny", httpapi.JSON(s.decideRequest(false)))
-	mux.HandleFunc("GET /v1/policies/{tenant}", httpapi.JSON(s.showPolicy))
-	mux.HandleFunc("PUT /v1/policies/{tenant}", httpapi.JSON(s.setPolicy))
-	mux.HandleFunc("DELETE /v1/policies/{tenant}", httpapi.JSON(s.setPolicy))
-	return logRequests(mux)
+	return logRequests(mux), pageMux
 }
 
 // statusWriter records the status code for logRequests. Unwrap keeps

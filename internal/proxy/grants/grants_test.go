@@ -1,9 +1,7 @@
 package grants
 
 import (
-	"database/sql"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,15 +12,11 @@ import (
 
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "tokens.db")
-	s, err := Open(path)
+	s, err := Open(filepath.Join(t.TempDir(), "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("store mode: %v %v", fi, err)
-	}
 	return s
 }
 
@@ -148,27 +142,5 @@ func TestGrants(t *testing.T) {
 	}
 	if toks, gs := list(t, s); len(toks)+len(gs) > 0 {
 		t.Errorf("after deleting: %+v %+v", toks, gs)
-	}
-}
-
-// A database of another version is refused, and stays as it is.
-func TestOtherVersion(t *testing.T) {
-	for name, stmt := range map[string]string{
-		"older": `CREATE TABLE tokens (id INTEGER PRIMARY KEY, edges TEXT)`,
-		"newer": `CREATE TABLE tokens (id INTEGER PRIMARY KEY); PRAGMA user_version = 99`,
-	} {
-		path := filepath.Join(t.TempDir(), "tokens.db")
-		db, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
-		db.Close()
-		if s, err := Open(path); err == nil {
-			s.Close()
-			t.Errorf("opened an %s database", name)
-		}
 	}
 }

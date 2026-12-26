@@ -21,8 +21,8 @@ import (
 	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
-	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/mcp"
 	"github.com/makethisright/cradle/internal/metrics"
 	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
@@ -43,13 +43,12 @@ type daemonOptions struct {
 	Endpoints  []proxyplugin.Endpoint
 	LinkGroups map[string]string // of the endpoints' sockets, by endpoint
 	Pages      string            // the endpoint with the pages
-	ModelKey   string            // file with the API key for decision models
 }
 
 // daemonCore is the daemon without its plugins.
 func daemonCore() fx.Option {
 	return fx.Options(
-		fx.Provide(openState, newRunner, newObjects, newBoxes, newServer),
+		fx.Provide(openState, newRunner, newObjects, newBoxes, newServer, func() synced { return make(synced) }),
 		fx.Provide(
 			func(o *objects.Objects) core.Objects { return o },
 			func(b *boxes.Boxes) core.Boxes { return b },
@@ -67,10 +66,11 @@ func daemonPlugins() []fx.Option {
 		plugin(credential.New),
 		plugin(metrics.New),
 		fx.Options(
-			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) server.Approvers { return p }),
+			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) mcp.Approvers { return p }),
 			plugin(func(p *proxyplugin.Plugin) *proxyplugin.Plugin { return p }),
 			fx.Invoke(serveLinks),
 		),
+		fx.Options(fx.Provide(openRequests), plugin(newMCP)),
 	}
 }
 
@@ -94,6 +94,7 @@ func daemon(o daemonOptions) error {
 	slog.Info("cradle daemon starting", "version", version, "state_dir", stateDir, "socket", o.Socket)
 
 	var objs *objects.Objects
+	var done synced
 	app := fx.New(
 		fx.WithLogger(func() fxevent.Logger {
 			l := &fxevent.SlogLogger{Logger: slog.Default()}
@@ -101,7 +102,7 @@ func daemon(o daemonOptions) error {
 			l.UseErrorLevel(slog.LevelDebug) // Err, Start and Stop return them
 			return l
 		}),
-		fx.Supply(o), daemonCore(), fx.Options(daemonPlugins()...), fx.Populate(&objs),
+		fx.Supply(o), daemonCore(), fx.Options(daemonPlugins()...), fx.Populate(&objs, &done),
 	)
 	if err := app.Err(); err != nil {
 		return dig.RootCause(err)
@@ -120,6 +121,7 @@ func daemon(o daemonOptions) error {
 	if err := ready(); err != nil {
 		return err
 	}
+	close(done)
 
 	// Boxes are their units' business; they outlive the daemon.
 	sig := <-stopped
@@ -141,6 +143,10 @@ func daemon(o daemonOptions) error {
 func openState() (*state.Store, error) { return state.Open(filepath.Join(stateDir, "state.db")) }
 
 func openGrants() (*grants.Store, error) { return grants.Open(filepath.Join(stateDir, "tokens.db")) }
+
+func openRequests() (*mcp.Store, error) {
+	return mcp.OpenStore(filepath.Join(stateDir, "requests.db"))
+}
 
 func newRunner(o daemonOptions) (*run.Runner, error) {
 	rt, err := newRuntime(stateDir)
@@ -171,25 +177,19 @@ type serverIn struct {
 
 	Options     daemonOptions
 	Objects     *objects.Objects
-	Firewall    core.Firewall
 	Boxes       *boxes.Boxes
-	State       *state.Store
 	Credentials credential.Store
 	Run         *run.Runner
-	Approvers   server.Approvers `optional:"true"`
-	Plugins     []core.Plugin    `group:"plugins"`
+	Plugins     []core.Plugin `group:"plugins"`
 }
 
 func newServer(in serverIn) *server.Server {
 	s := &server.Server{
-		Objects: in.Objects, Firewall: in.Firewall, Boxes: in.Boxes, Plugins: in.Plugins, Approvers: in.Approvers,
-		State: in.State, Credentials: in.Credentials, Run: in.Run, Systemctl: units.Real,
+		Objects: in.Objects, Boxes: in.Boxes, Plugins: in.Plugins,
+		Credentials: in.Credentials, Run: in.Run, Systemctl: units.Real,
 	}
 	if len(in.Options.Endpoints) > 0 {
 		s.DefaultEndpoint = in.Options.Endpoints[0].Name
-	}
-	if in.Options.ModelKey != "" {
-		s.Decider = decision.Anthropic{KeyFile: in.Options.ModelKey}
 	}
 	return s
 }
@@ -206,18 +206,34 @@ type proxyIn struct {
 
 func newProxy(in proxyIn) (*proxyplugin.Plugin, error) {
 	return proxyplugin.New(proxyplugin.Options{
-		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages, Home: server.RequestsPath,
+		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages, Home: mcp.RequestsPath,
 	}, in.Objects, in.Firewall, in.Boxes, in.Grants)
 }
 
+type mcpIn struct {
+	fx.In
+
+	Store     *mcp.Store
+	Objects   core.Objects
+	Firewall  core.Firewall
+	Boxes     core.Boxes
+	Approvers mcp.Approvers `optional:"true"`
+}
+
+func newMCP(in mcpIn) *mcp.Plugin {
+	return mcp.New(in.Store, in.Objects, in.Firewall, in.Boxes, in.Approvers)
+}
+
 func serveAPI(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, s *server.Server) {
-	hs := &http.Server{Handler: s.Handler(), ConnContext: server.ConnContext}
+	api, _ := s.Handlers()
+	hs := &http.Server{Handler: api, ConnContext: server.ConnContext}
 	serveUnix(lc, sh, o.Socket, o.Group, func(ln *net.UnixListener) error { return hs.Serve(ln) })
 }
 
 // serveLinks serves what the proxies get, on a socket for each endpoint.
 func serveLinks(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, p *proxyplugin.Plugin, s *server.Server) error {
-	sources := p.Sources(s.Pages())
+	_, pages := s.Handlers()
+	sources := p.Sources(pages)
 	for name := range o.LinkGroups {
 		if sources[name] == nil {
 			return fmt.Errorf("--link-group %s: no such endpoint", name)
@@ -250,9 +266,8 @@ func serveUnix(lc fx.Lifecycle, sh fx.Shutdowner, path, group string, serve func
 	}, func() error { return ln.Close() }))
 }
 
-// followBoxes learns what the boxes do, and keeps their files and MCP servers
-// up to date.
-func followBoxes(lc fx.Lifecycle, rn *run.Runner, b *boxes.Boxes, s *server.Server) {
+// followBoxes learns what the boxes do, and keeps their files up to date.
+func followBoxes(lc fx.Lifecycle, rn *run.Runner, b *boxes.Boxes) {
 	ctx, cancel := context.WithCancel(context.Background())
 	lc.Append(fx.StartStopHook(func() {
 		go func() {
@@ -261,7 +276,6 @@ func followBoxes(lc fx.Lifecycle, rn *run.Runner, b *boxes.Boxes, s *server.Serv
 			}
 		}()
 		every(ctx, 5*time.Second, b.SyncFiles)
-		every(ctx, 5*time.Second, s.SyncMCP)
 	}, cancel))
 }
 
@@ -269,13 +283,24 @@ type pluginsIn struct {
 	fx.In
 
 	Plugins []core.Plugin `group:"plugins"`
+	Synced  synced
 }
+
+// synced is closed once the units are up to date and systemd knows that the
+// daemon is ready. Plugins only run then: a change that they make can wait for
+// units that start after the daemon.
+type synced chan struct{}
 
 func runPlugins(lc fx.Lifecycle, in pluginsIn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	lc.Append(fx.StartStopHook(func() {
 		for _, p := range in.Plugins {
 			go func() {
+				select {
+				case <-in.Synced:
+				case <-ctx.Done():
+					return
+				}
 				if err := p.Run(ctx); err != nil {
 					slog.Error("a plugin stopped", "plugin", fmt.Sprintf("%T", p), "error", err)
 				}

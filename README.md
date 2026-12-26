@@ -51,7 +51,7 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 
 | Package / Binary | Responsibility |
 | :--- | :--- |
-| `internal/state` | Stores objects, leases, exposed ports and access requests in SQLite, and checks changes. |
+| `internal/state` | Stores objects, leases and exposed ports in SQLite, and checks changes. |
 | `internal/conf` | Parses and validates the settings of objects. |
 | `internal/units` | Generates systemd units from them, and writes those that differ. |
 | `internal/render` | Renders `ip`, `nft`, `sysctl`, and `wg` plans. |
@@ -65,8 +65,9 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/pages` | HTML pages of the proxy and the daemon. |
 | `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
 | `internal/credential`, `internal/metrics` | Plugins: credentials for boxes, and box metrics. |
-| `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, the boxes' MCP servers, and client. |
-| `internal/decision` | Asks a decision model about an access request. |
+| `internal/mcp` | Plugin: the boxes' MCP servers, access requests with their SQLite store, and the page to approve them. |
+| `internal/sqlite` | Opens the SQLite databases of the core and the plugins. |
+| `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, and client. |
 | `internal/agent`, `cmd/cradle-init` | Static VM PID 1, initramfs builder, and vsock exec/proxy agent. |
 | `cmd/cradle`, `cmd/cradle-proxy`, `cmd/cradle-inject`, `cmd/cradle-wg` | CLI and daemon, the proxy and its relay, and what a service's units can run: a header-injecting proxy and WireGuard setup. |
 | `flake.nix`, `nix/` | Nix packages (`cradle`, `guest-kernel`) and NixOS module. |

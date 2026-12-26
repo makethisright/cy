@@ -16,7 +16,7 @@ Each layer imports only the ones below it:
 cmd/cradle     the fx chain, the only place that knows every part
 plugins        proxy   mcp   credential   metrics   export
 core           server   firewall ──► objects ◄── boxes
-database       state
+database       state   sqlite
 interfaces     core (the ones below)
 engine         units   run   render   dns   driver   conf
 ```
@@ -38,6 +38,8 @@ type Objects interface {
 	Load() (*State, error)
 	// Apply saves a change in one transaction, and updates the units.
 	Apply(c Change) (*State, error)
+	// Check says why Apply would refuse c, and changes nothing.
+	Check(c Change) error
 	// View calls fn with the state while nothing can change it.
 	View(fn func(*State) error) error
 	// Observe calls o for every change, also those of the firewall.
@@ -163,7 +165,7 @@ type Plugin interface {
 }
 ```
 
-A plugin is a constructor that takes the core's interfaces, and returns a `Plugin` to the fx group `plugins`. A plugin that observes changes, or adds files or descriptions, says so to the core in its constructor. `pages` comes with the plugin that needs it, in step 6.
+A plugin is a constructor that takes the core's interfaces, and returns a `Plugin` to the fx group `plugins`. A plugin that observes changes, or adds files or descriptions, says so to the core in its constructor.
 
 ```go
 fx.New(
@@ -186,11 +188,11 @@ If one plugin needs something of another, it defines an interface for it, and th
 
 To remove a plugin, delete its package, its command file, and its lines in the chain and in `rootCmd`.
 
-Each plugin has its own tables, which it creates itself. The core never reads them.
+Each plugin has its own database, which it creates itself. The core never reads them.
 
 ### `mcp`
 
-This plugin has everything about access requests: the MCP server, requests and their limits, decisions, the decision model, the approval page, and `cradle request`. The core only sees `Firewall.Set`.
+This plugin has everything about access requests: the MCP server, requests and their limits, decisions, the approval page, and `cradle request`. The core only sees `Firewall.Set`.
 
 To approve a request, the plugin:
 
@@ -205,9 +207,9 @@ To approve a request, the plugin:
 | `ErrChanged` | `approving`, and the plugin starts again at step 1. |
 | another error | `pending` with the error, and without the approvals. |
 
-If a check fails in step 1, the request is `pending` as well, without the approvals that an earlier try saved. After a start, the plugin continues with the requests that are `approving`. If all of a request's rules exist, it is `approved`. Otherwise, the plugin starts again at step 1.
+If a check fails in step 1, the request is `pending` as well, without the approvals that an earlier try saved. After a start, and before each decision, the plugin continues with the requests that are `approving`. If all of a request's rules exist, it is `approved`. Otherwise, the plugin starts again at step 1.
 
-It observes changes, and deletes the approvals of rules that are removed, the requests of boxes that are removed, and the decision models of tenants that are removed.
+It observes changes, and deletes the approvals of rules that are removed, and the requests of boxes that are removed. If a rule of an `approving` request is removed, that rule was saved, so the request is `approved` and the plugin doesn't add the rule again.
 
 The plugin doesn't know how its page is served, or how visitors sign in:
 
@@ -225,6 +227,8 @@ type Approvers interface {
 Without `Approvers`, there is no page and no link to one, and `cradle request approve` still works.
 
 Boxes connect to it over vsock as today, through `Boxes.Listen`, so `init mcp` and agents' settings stay the same.
+
+A model that decides on requests isn't part of this version. [The access requests spec](access-requests.md#a-decision-model-later) says where it fits.
 
 A later split into a service cuts between the MCP server and the calls to `Firewall`, `Objects` and `Boxes`.
 
@@ -476,7 +480,7 @@ The database formats change without a migration.
 7. A session cookie of one hostname doesn't work on another one, or on another site. One that has ended leads to the login page.
 8. If the box changes networks between a request and its approval, or the network is sealed, the approval fails. An unrelated change at the same time doesn't stop it.
 9. If the daemon is killed during an approval, the request is approved or pending after the next start, and its rules match. If the change is saved but not applied, the request is approved.
-10. A port that is removed and exposed again doesn't accept its old grants. This holds also if deleting them fails at first, or if a grant is added at the same time. A box that is removed and made again has no exposed port, no pending request and, after a purge, no credential. A tenant that is removed and made again has no decision model.
+10. A port that is removed and exposed again doesn't accept its old grants. This holds also if deleting them fails at first, or if a grant is added at the same time. A box that is removed and made again has no exposed port, no pending request and, after a purge, no credential.
 11. The same tests pass for a link over a Unix socket and over a tunnel.
 12. The VPS reaches only the ports of its endpoint, and has no approval page.
 13. Renaming the endpoint `local` changes nothing but the name.

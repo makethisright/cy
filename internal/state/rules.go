@@ -8,6 +8,7 @@ import (
 
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/sqlite"
 )
 
 // The rules from networks and services are the Route= settings of those. Only
@@ -24,7 +25,7 @@ CREATE TABLE exposed_ports (
 `
 
 func exposed(tx *sql.Tx) (out []core.Rule, err error) {
-	err = each(tx, `SELECT endpoint, box, name, port, public FROM exposed_ports ORDER BY box, name, endpoint`, func(r *sql.Rows) error {
+	err = sqlite.Each(tx, `SELECT endpoint, box, name, port, public FROM exposed_ports ORDER BY box, name, endpoint`, func(r *sql.Rows) error {
 		var endpoint, box, name string
 		var port int
 		var public bool

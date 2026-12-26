@@ -23,7 +23,7 @@ func (a *allow) flags(cmd *cobra.Command, expires string) {
 	f := cmd.Flags()
 	f.StringVar(&a.action, "allow", api.Open, "open: open exposed hosts; approve: approve access requests of the tenant's boxes")
 	f.StringVar(&a.tenant, "tenant", "", "for every box of this tenant")
-	f.StringSliceVar(&a.endpoints, "endpoint", nil, "at this endpoint (repeatable; default: the daemon's first)")
+	f.StringSliceVar(&a.endpoints, "endpoint", nil, "at this endpoint (repeatable; default: the daemon's first, or for --allow approve that of its --pages)")
 	f.StringVar(&a.expires, "expires", expires, "how long it works: <n>d, <n>h (any Go duration), or never")
 	cmd.RegisterFlagCompletionFunc("allow", cobra.FixedCompletions([]string{api.Open, api.Approve}, cobra.ShellCompDirectiveNoFileComp))
 	cmd.RegisterFlagCompletionFunc("tenant", completeTenant)
