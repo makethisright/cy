@@ -34,7 +34,7 @@ func TestProcess(t *testing.T) {
 			if len(probs) > 0 {
 				t.Fatal(probs)
 			}
-			if want := (&conf.Process{Program: "cradle-inject", Args: c.args, Files: files}); !reflect.DeepEqual(s.Process, want) {
+			if want := (&conf.Process{Program: "cradle-inject", Args: c.args, Files: files, Hosts: []string{"a.com"}}); !reflect.DeepEqual(s.Process, want) {
 				t.Errorf("got %+v, want %+v", s.Process, want)
 			}
 		})

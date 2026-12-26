@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -273,6 +274,34 @@ func TestAttachDetach(t *testing.T) {
 	want := []api.Setting{{Key: "Route", Value: "default service:direct"}, {Key: "Route", Value: "api.cyac.internal service:api"}, {Key: "Route", Value: "b.com service:api"}}
 	if !slices.Equal(o.Settings, want) {
 		t.Errorf("got %+v, want %+v", o.Settings, want)
+	}
+}
+
+// A change lists what the services that it is about can't reach.
+func TestUnreachable(t *testing.T) {
+	s := testServer(t)
+	hosts := []string{"a.com"}
+	for _, c := range []struct {
+		method, path string
+		in           any
+		want         map[string][]string
+	}{
+		{"POST", "service/api", []api.Setting{{Key: "Type", Value: "echo"}}, map[string][]string{"api": hosts}},
+		{"PUT", "network/dev/routes", api.Attach{Service: "api"}, map[string][]string{"api": hosts}},
+		{"PATCH", "box/a", api.Patch{"CPU": {"2"}}, nil},
+		{"PUT", "service/api/routes", api.Attach{Service: "direct"}, nil},
+		{"DELETE", "service/api/routes?service=direct", nil, map[string][]string{"api": hosts}},
+	} {
+		var got api.Changed
+		mustCall(t, handler(s), c.method, "/v1/objects/"+c.path, c.in, &got)
+		if !reflect.DeepEqual(got.Unreachable, c.want) {
+			t.Errorf("%s %s: got %v, want %v", c.method, c.path, got.Unreachable, c.want)
+		}
+	}
+	var o api.Object
+	mustCall(t, handler(s), "GET", "/v1/objects/service/api", nil, &o)
+	if !slices.Equal(o.Unreachable, hosts) {
+		t.Errorf("show: got %v, want %v", o.Unreachable, hosts)
 	}
 }
 

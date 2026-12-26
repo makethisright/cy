@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -118,7 +119,7 @@ func objectPath(kind, arg, suffix string) string {
 }
 
 // change asks the daemon for a change, and prints which running boxes must
-// restart for it.
+// restart for it, and which routes are missing.
 func change(method, path string, in any) error {
 	var out api.Changed
 	if err := apiClient().Do(method, path, in, &out); err != nil {
@@ -127,7 +128,21 @@ func change(method, path string, in any) error {
 	for _, b := range out.Restart {
 		fmt.Printf("%s runs without this change until it restarts: cradle restart %s\n", shortName(b), shortName(b))
 	}
+	for _, s := range slices.Sorted(maps.Keys(out.Unreachable)) {
+		printUnreachable(s, out.Unreachable[s])
+	}
 	return nil
+}
+
+// printUnreachable says which routes service lacks to reach hosts.
+func printUnreachable(service string, hosts []string) {
+	for _, host := range hosts {
+		to := conf.DirectService
+		if own, ok := strings.CutSuffix(host, "."+conf.Domain); ok {
+			to = own
+		}
+		fmt.Printf("%s has no route to %s yet. To add one: cradle attach service:%s %s\n", shortName(service), host, shortName(service), to)
+	}
 }
 
 // newCmd is `cradle new` for a box, and `cradle network new` and so on for the
@@ -263,6 +278,10 @@ func printUnusable(objs []api.Object) {
 	for _, o := range objs {
 		if o.Error != "" {
 			fmt.Printf("\n%s can't be used: %s\n", shortName(o.Name), o.Error)
+		}
+		if len(o.Unreachable) > 0 {
+			fmt.Println()
+			printUnreachable(o.Name, o.Unreachable)
 		}
 	}
 }

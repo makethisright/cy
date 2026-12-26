@@ -137,6 +137,8 @@ cradle attach service:nanogpt direct    # what it reaches the upstream by
 cradle attach dev nanogpt               # also starts it
 ```
 
+Without the first route, the proxy answers every request with a `502`. `cradle service new`, `cradle attach` and `cradle service ls` print the routes that a prefab still needs.
+
 Boxes on `dev` then use `http://nanogpt.cyac.internal/...`, and the proxy appends the path to the upstream's.
 
 | Flag | Is |

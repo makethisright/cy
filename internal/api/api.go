@@ -70,6 +70,9 @@ type Object struct {
 	Name     string    `json:"name"`
 	Settings []Setting `json:"settings"`
 	Error    string    `json:"error,omitempty"`
+	// Unreachable are the hosts that a service connects to, but has no route
+	// for. Only those of a service with Type= are known.
+	Unreachable []string `json:"unreachable,omitempty"`
 }
 
 // Patch replaces the values of each key in it. An empty list removes the
@@ -88,9 +91,12 @@ type Attach struct {
 }
 
 // Changed answers a change of an object. Restart lists the running boxes
-// that only follow it once they restart.
+// that only follow it once they restart. Unreachable is what the object lacks
+// routes for, if it is a service, and the services that it has routes to: by
+// service, as in Object.
 type Changed struct {
-	Restart []string `json:"restart,omitempty"`
+	Restart     []string            `json:"restart,omitempty"`
+	Unreachable map[string][]string `json:"unreachable,omitempty"`
 }
 
 type Box struct {

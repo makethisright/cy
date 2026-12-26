@@ -58,3 +58,25 @@ func TestServiceType(t *testing.T) {
 		})
 	}
 }
+
+func TestUnreachable(t *testing.T) {
+	for _, c := range []struct {
+		host   string
+		routes []Route
+		want   bool // it is unreachable
+	}{
+		{"api.a.com", nil, true},
+		{"api.a.com", []Route{{"a.com", "vpn"}}, true},
+		{"API.a.com.", []Route{{"api.a.com", "vpn"}}, false},
+		{"api.a.com", []Route{{"", "direct"}}, false},
+		{"1.1.1.1", []Route{{"", "direct"}}, false},
+		{"1.1.1.1", []Route{{"a.com", "vpn"}}, true},
+		{"b.cyac.internal", []Route{{"", "direct"}}, true}, // an exit never resolves it
+		{"b.cyac.internal", []Route{{"b.cyac.internal", "b"}}, false},
+	} {
+		s := &Service{Process: &Process{Hosts: []string{c.host}}, Routes: c.routes}
+		if got := len(s.Unreachable()) > 0; got != c.want {
+			t.Errorf("%s with %v: unreachable %t, want %t", c.host, c.routes, got, c.want)
+		}
+	}
+}

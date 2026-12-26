@@ -64,6 +64,9 @@ func shown(st *core.State, o conf.Object) api.Object {
 	if errors.As(st.Problem(o.Kind, o.Name), &p) {
 		v.Error = p.Err.Error()
 	}
+	if sv := st.Config.Services[o.Name]; o.Kind == conf.KindService && sv != nil {
+		v.Unreachable = sv.Unreachable()
+	}
 	return v
 }
 
@@ -111,7 +114,33 @@ func (s *Server) change(r *http.Request, fn func(*core.State) (core.Change, erro
 	if err != nil {
 		return nil, err
 	}
-	return api.Changed{Restart: s.outdated(before.Config, after.Config)}, nil
+	return api.Changed{
+		Restart:     s.outdated(before.Config, after.Config),
+		Unreachable: unreachable(after.Config, r.PathValue("kind"), r.PathValue("name")),
+	}, nil
+}
+
+// unreachable is what object kind/name, if it is a service, and the services
+// that it has routes to can't reach.
+func unreachable(c *conf.Config, kind, name string) map[string][]string {
+	var services []string
+	var routes []conf.Route
+	switch n, sv := c.Networks[name], c.Services[name]; {
+	case kind == conf.KindNetwork && n != nil:
+		routes = n.Routes
+	case kind == conf.KindService && sv != nil:
+		services, routes = []string{name}, sv.Routes
+	}
+	for _, r := range routes {
+		services = append(services, r.Service)
+	}
+	out := map[string][]string{}
+	for _, s := range services {
+		if hosts := c.Services[s].Unreachable(); len(hosts) > 0 {
+			out[s] = hosts
+		}
+	}
+	return out
 }
 
 // outdated lists the running boxes that a change from before to after changes,
