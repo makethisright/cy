@@ -583,10 +583,13 @@ function RemoveSecret({ graph, secret, remove, ...dialog }) {
 
 const ALL = "";
 
+// canChange reports whether the credentials of a box can be changed.
+const canChange = (box) => box.status !== "can't be used";
+
 // CredentialDialog sets a credential of a box, or of all boxes of the tenant.
 // box is a short name or ALL. If name and box are given, only the value is asked for.
-function CredentialDialog({ graph, name: fixed, box: fixedBox, replace = false, ...dialog }) {
-  const boxes = graph.nodes.filter((n) => n.kind === "box" && n.settings).map((n) => n.name);
+function CredentialDialog({ graph, name: fixed, box: fixedBox, replace = false, gone, ...dialog }) {
+  const boxes = graph.nodes.filter((n) => n.kind === "box" && n.settings && canChange(n)).map((n) => n.name);
   const known = [...new Set(graph.nodes.flatMap((n) => (n.credentials ?? []).map((slot) => slot.name)))];
   const [name, setName] = useState(fixed ?? "");
   const [box, setBox] = useState(fixedBox ?? ALL);
@@ -651,11 +654,11 @@ function Slots({ node }) {
           label="Credentials" columns={[{ key: "name", label: "Name" }, { key: "actions", label: "Actions" }]}
           rows={node.credentials.map((slot) => ({
             name: <><code>{slot.name}</code><div>{from[slot.from] ?? "Not set"}</div>{slot.about ? <div className="words">{slot.about}</div> : null}</>,
-            actions: slot.from === "box" ? <CredentialActions name={slot.name} box={node.name} />
-              : <Button size="xs" aria-label={`Set ${slot.name} for ${node.name}`} onClick={() => open(CredentialDialog, { name: slot.name, box: node.name })}>{slot.from ? "Override" : "Set"}</Button>,
+            actions: !canChange(node) ? null : slot.from === "box" ? <CredentialActions name={slot.name} box={node.name} />
+              : <Button size="xs" aria-label={`Set ${slot.name} for ${node.name}`} onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}>{slot.from ? "Override" : "Set"}</Button>,
           }))}
         />
-      ) : <p>{node.credentials ? "The image of this box declares none." : "This box has no disk yet. Its first start shows which ones its image declares."}</p>}
+      ) : <p>{node.credentials ? "The image of this box declares none." : "Unknown. The box shows which ones its image declares after its first start."}</p>}
     </section>
   );
 }
@@ -667,7 +670,7 @@ function Credentials() {
   const rows = graph.credentials.map(({ name, box, modified }) => {
     const id = box && `box:${box}`;
     const users = boxes.filter((n) => (id ? n.id === id : true) && n.credentials?.some((slot) => slot.name === name && slot.from === (id ? "box" : "tenant")));
-    return { name, id, box: box ? ownName(box) : ALL, modified, users, exists: !id || boxes.some((n) => n.id === id) };
+    return { name, id, box: box ? ownName(box) : ALL, modified, users, at: boxes.find((n) => n.id === id) };
   }).filter((c) => words.every((word) => [c.name, c.box || "all boxes", ...c.users.map((n) => n.name)].join(" ").toLowerCase().includes(word)));
   return (
     <section>
@@ -679,9 +682,9 @@ function Credentials() {
           label="Credentials of boxes" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "box", label: "For" }, { key: "set", label: "Set" }, { key: "users", label: "Used by" }, { key: "actions", label: "Actions" }]}
           rows={rows.map((c) => ({
             name: c.name, set: new Date(c.modified).toLocaleString("en-GB"),
-            box: !c.id ? "All boxes" : c.exists ? <Link id={c.id}>{c.box}</Link> : `${c.box} (removed)`,
+            box: !c.id ? "All boxes" : c.at ? <Link id={c.id}>{c.box}</Link> : `${c.box} (removed)`,
             users: c.users.length ? c.users.map((n) => <div key={n.id}><Link id={n.id}>{n.name}</Link></div>) : "nothing",
-            actions: c.exists ? <CredentialActions name={c.name} box={c.box} /> : null,
+            actions: !c.id || c.at && canChange(c.at) ? <CredentialActions name={c.name} box={c.box} /> : null,
           }))}
         />
       ) : <p>{graph.credentials.length ? "Nothing matches." : "This tenant has no credentials yet."}</p>}
@@ -924,7 +927,7 @@ function Panel() {
   const removed = useRef(false);
   const main = useRef(null);
   const finish = (failure, text) => {
-    removed.current = !!dialog?.remove;
+    removed.current = !!(dialog?.remove || dialog?.gone);
     setDialog(null);
     setNote(failure ? { tone: "alert", label: { 409: "Not saved", 500: "Not applied" }[failure.code] ?? "Failed", text: failure.message } : text && { tone: "info", label: "Done", text });
     reload();

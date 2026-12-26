@@ -45,7 +45,7 @@ func TestStore(t *testing.T) {
 	if err := s.Remove(box, "key"); err == nil {
 		t.Error("removed it twice")
 	}
-	for _, name := range []string{"", "..", "a/b", ".hidden"} {
+	for _, name := range []string{"", "..", "a/b", ".hidden", "key.new"} {
 		if err := s.Set(tenant, name, nil); err == nil {
 			t.Errorf("took name %q", name)
 		}

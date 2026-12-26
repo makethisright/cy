@@ -74,7 +74,7 @@ The panel manages the same [credentials](boxes-and-runtimes.md#credentials) as `
 - **Override** sets a credential for one box, which it then gets instead of the one for all boxes.
 - **Secrets** lists all credentials of the tenant, and which boxes use them. The page never shows their values.
 - A value can have several lines. The page adds a line break at the end of such a value if there is none.
-- If a box was removed without destroying its disks, its credentials are listed, but can't be changed.
+- The credentials of a box that can't be used, or that was removed without destroying its disks, are listed, but can't be changed.
 
 ## Problems
 

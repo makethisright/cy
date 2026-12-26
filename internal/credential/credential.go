@@ -47,7 +47,7 @@ func (s Store) path(sc Scope, name string) string {
 }
 
 func (s Store) checkedPath(sc Scope, name string) (string, error) {
-	if !box.ValidCredential(name) {
+	if !box.ValidCredential(name) || filepath.Ext(name) == ".new" { // see Set
 		return "", fmt.Errorf("invalid credential name %q", name)
 	}
 	return s.path(sc, name), nil
