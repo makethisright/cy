@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/objects"
@@ -421,6 +422,39 @@ func TestRestartNeeded(t *testing.T) {
 		if !slices.Equal(ch.Restart, c.want) {
 			t.Errorf("%s %v: restart %v, want %v", c.path, c.patch, ch.Restart, c.want)
 		}
+	}
+}
+
+func TestDefaultImage(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		settings []api.Setting
+		disk     bool // a removed box left one
+		want     []string
+	}{
+		{name: "none given", want: []string{conf.DefaultImage}},
+		{name: "given", settings: []api.Setting{{Key: "Image", Value: "i"}}, want: []string{"i"}},
+		{name: "disk left", disk: true},
+		{name: "disk left and given", settings: []api.Setting{{Key: "Image", Value: "i"}}, disk: true, want: []string{"i"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := testServer(t)
+			if c.disk {
+				writeImageRecord(t, s, "c", box.Record{Name: "c", Image: "old"})
+			}
+			mustCall(t, handler(s), "POST", "/v1/objects/box/c", append(c.settings, api.Setting{Key: "Network", Value: "dev"}), nil)
+			st, err := s.Objects.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := st.Object(conf.KindBox, "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := o.Get("Image"); !slices.Equal(got, c.want) {
+				t.Errorf("Image=%q, want %q", got, c.want)
+			}
+		})
 	}
 }
 

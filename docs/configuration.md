@@ -15,20 +15,19 @@
 ```sh
 cradle network new dev
 cradle attach dev direct
-cradle new web --network dev --image ghcr.io/boldsoftware/exeuntu \
-  --cpu 2 --memory 4G --disk 25G --autostart
+cradle new web --network dev --cpu 2 --memory 4G --disk 25G --autostart
 cradle start web
 ```
 
 `cradle show web` prints the settings, one `Key=Value` per line:
 
 ```ini
-Image=ghcr.io/boldsoftware/exeuntu
+Network=dev
 CPU=2
 Memory=4G
 DiskSize=25G
-Network=dev
 Autostart=yes
+Image=ghcr.io/makethisright/cybuntu:latest
 ```
 
 ## Changing Objects
@@ -66,7 +65,7 @@ With context `acme`, `cradle exec web` targets `web.acme`, and `web.default` tar
 
 | Kind | Keys |
 | :--- | :--- |
-| `box` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
+| `box` | `Image=` (set to `ghcr.io/makethisright/cybuntu:latest` if `cradle new` gives none, unless a removed box of that name left its disk), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
 | `network` | `Route=<name>\|default service:<service>` (repeatable), `Egress=` (`audit` or `enforce`, default **audit**, needs a `Route=`; see [Egress Audit](networking-and-services.md#egress-audit)) |
 | `service` | `Type=` (a prefab: [`inject`](networking-and-services.md#inject), with `Upstream=`, `ValueFile=`, `Header=` and `Scheme=`), `Unit=<unit>.service` (repeatable, required without `Type=` unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `network`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
 

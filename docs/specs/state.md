@@ -89,7 +89,7 @@ Names follow the [tenant context](../configuration.md#cli-tenant-context).
 ```sh
 cradle network new dev
 cradle attach dev direct                          # Route=default service:direct
-cradle new web --image ghcr.io/boldsoftware/exeuntu --cpu 2 --memory 4G --disk 25G --autostart
+cradle new web --image ghcr.io/makethisright/cybuntu:latest --cpu 2 --memory 4G --disk 25G --autostart
 cradle start web
 
 cradle set web --image ghcr.io/me/web:2           # the image

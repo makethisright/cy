@@ -17,7 +17,7 @@ The daemon writes a systemd unit for each object, serves the local API, and sync
 ```sh
 cradle network new dev
 cradle attach dev direct                # its boxes reach the internet through the host
-cradle new web --image ghcr.io/boldsoftware/exeuntu --cpu 2 --memory 4G --disk 25G --autostart
+cradle new web --cpu 2 --memory 4G --disk 25G --autostart  # --image defaults to ghcr.io/makethisright/cybuntu:latest
 
 cradle start web                        # seeds the ZFS disk on first start
 cradle set web --memory 8G              # applies when the box restarts

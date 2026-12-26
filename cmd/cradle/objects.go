@@ -29,7 +29,7 @@ type setting struct {
 // settings are the flags for each kind of object.
 var settings = map[string][]setting{
 	conf.KindBox: {
-		{flag: "image", key: "Image", usage: "the OCI image its disk is made from"},
+		{flag: "image", key: "Image", usage: "the OCI image its disk is made from (a new box's default is " + conf.DefaultImage + ")"},
 		{flag: "network", key: "Network", usage: "its network"},
 		{flag: "cpu", key: "CPU", usage: "the number of CPUs (default 1)"},
 		{flag: "memory", key: "Memory", usage: "its memory, such as 4G (default 1G)"},
@@ -337,7 +337,7 @@ func objectCmds() []*cobra.Command {
 	})
 	newBox.Long = `Creates a box. Without --network, it goes into its tenant's only network.
 Its disk is made from the image on its first start. If a removed box of
-the same name left its disk, the new box gets that.`
+the same name left its disk, the new box gets that, and --image has no default.`
 	newBox.Flags().BoolVar(&start, "start", false, "also start it")
 
 	purge := false
