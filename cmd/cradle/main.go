@@ -62,7 +62,7 @@ func rootCmd() *cobra.Command {
 A box is in one network, and its network's routes say what it can reach:
   cradle network new dev
   cradle attach dev direct
-  cradle new web --network dev --image ghcr.io/me/web --start
+  cradle new web --network dev --start
 
 The CLI talks to the daemon on $CRADLE_SOCKET (default /run/cradle/cradle.sock).
 The daemon keeps state in /var/lib/cradle, and box disks as zvols

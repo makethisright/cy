@@ -174,6 +174,10 @@ func (s *Server) addObject(r *http.Request) (any, error) {
 	for _, st := range settings {
 		o.Settings = append(o.Settings, conf.Setting(st))
 	}
+	// A disk that a removed box left stays as it is: with an Image=, it could be reseeded.
+	if kind == conf.KindBox && len(o.Get("Image")) == 0 && s.Boxes.Image(name) == nil {
+		o.Set("Image", conf.DefaultImage)
+	}
 	return s.change(r, addNew(o))
 }
 

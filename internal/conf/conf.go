@@ -57,6 +57,9 @@ const (
 // DefaultTenant is the tenant whose objects go by their bare names.
 const DefaultTenant = "default"
 
+// DefaultImage is the Image= of a box created without one.
+const DefaultImage = "ghcr.io/makethisright/cybuntu:latest"
+
 // Network is a Linux bridge: one broadcast domain on 10.44.<Index>.0/24.
 // What its members reach beyond each other is exactly what it routes.
 type Network struct {
