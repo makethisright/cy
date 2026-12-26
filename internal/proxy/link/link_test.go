@@ -8,7 +8,6 @@ import (
 	"net"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -77,9 +76,12 @@ func (s *source) State(context.Context) (link.State, error) {
 	if s.fail.Load() {
 		return link.State{}, errors.New("the database is gone")
 	}
-	return link.State{Ports: []link.Port{webPort}, Tokens: []link.Token{
-		{Hash: "x", Scope: auth.Scope{Tenant: "default", Box: "b"}, Expires: time.Unix(1e9, 0).UTC()},
-	}, Pages: true}, nil
+	return link.State{
+		Ports:  []link.Port{webPort},
+		Grants: []auth.Grant{{To: "oidc:alice", Action: auth.Open, Endpoint: "local", Tenant: "default", Box: "b"}},
+		Tokens: []link.Token{{ID: "token:x", Expires: time.Unix(1e9, 0).UTC()}},
+		Pages:  true,
+	}, nil
 }
 
 func (s *source) Dial(_ context.Context, p link.Port) (net.Conn, error) {
@@ -161,9 +163,9 @@ func TestLink(t *testing.T) {
 			if _, err := c.Dial(ctx, link.Port{Box: "b", Name: "ssh"}); err == nil || err.Error() != "no such port" {
 				t.Errorf("dialed a port that isn't there: %v", err)
 			}
-			who := []auth.Identity{auth.OfToken("x"), auth.OfToken("y")}
+			who := []auth.Identity{{ID: "token:x"}, {ID: "oidc:alice", Groups: []string{"oidc-group:dev"}}}
 			echo(c.Pages(ctx, who))
-			if got := <-src.who; !slices.Equal(got, who) {
+			if got := <-src.who; !reflect.DeepEqual(got, who) {
 				t.Errorf("pages for %v, want %v", got, who)
 			}
 		})

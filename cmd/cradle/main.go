@@ -85,7 +85,7 @@ under the ZFS dataset $CRADLE_ZFS (e.g. rpool/cradle).`,
 	root.AddCommand(objectCmds()...)
 	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
-	root.AddCommand(tokenCmd(), credentialCmd(), requestCmd())
+	root.AddCommand(tokenCmd(), grantCmd(), credentialCmd(), requestCmd())
 	root.AddCommand(hostCmds()...)
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
@@ -108,7 +108,7 @@ func hostCmds() []*cobra.Command {
 service to /run/systemd/system.
 
 Exposed ports are served at endpoints. Each has a cradle-proxy, which gets the
-endpoint's ports, tokens and connections to boxes on
+endpoint's ports, grants and connections to boxes on
 ` + linkDir + `/<name>.sock.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
@@ -480,20 +480,20 @@ func describe(st api.State) string {
 }
 
 func printExposed(e api.Exposed) {
-	bare := map[string]bool{} // the endpoints with a host that no token opens
+	bare := map[string]bool{} // the endpoints with a host that no grant opens
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		host := e.Hosts[h]
 		fmt.Printf("%s → :%d", host.URL, host.Port)
 		switch {
 		case host.Public:
-			fmt.Print("  (public: takes no token, anyone may use it)")
-		case host.Tokens == 0:
-			fmt.Print("  (no token opens it yet)")
+			fmt.Print("  (public: anyone may use it)")
+		case host.Grants == 0:
+			fmt.Print("  (nobody may open it yet)")
 			bare[host.Endpoint] = true
 		}
 		fmt.Println()
 	}
 	if len(bare) > 0 {
-		fmt.Printf("make one with: cradle token create --endpoint %s <box> [<pname>]\n", strings.Join(slices.Sorted(maps.Keys(bare)), ","))
+		fmt.Printf("make a token with: cradle token create --endpoint %s <box> [<pname>]\n", strings.Join(slices.Sorted(maps.Keys(bare)), ","))
 	}
 }

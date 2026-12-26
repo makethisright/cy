@@ -13,6 +13,7 @@ const (
 	// OwnPrefix is the proxy's on every host: nothing under it reaches a box,
 	// public or not. On the root domain, the source's pages are under it.
 	OwnPrefix = "/__cradle/"
+	// LoginPath is the login page. The login methods are below it.
 	LoginPath = OwnPrefix + "login"
 )
 
@@ -78,17 +79,11 @@ func (s Site) URL(host, path string) string {
 	return "https://" + AddPort(host, s.HTTPSPort) + path
 }
 
-// LoginURL is a link that logs a browser in with tok on the root domain. It
-// goes on to host to, or if that is empty, to next on the root domain.
-func (s Site) LoginURL(tok, to, next string) string {
-	q := url.Values{"token": {tok}}
-	if to != "" {
-		q.Set("to", to)
-	}
-	if next != "" {
-		q.Set("next", next)
-	}
-	return s.URL(s.Domain, LoginPath+"?"+q.Encode())
+// LoginURL is where the login method called name answers. Once a browser signed
+// in, it goes to path q["next"] of host q["to"], or of the root domain if that
+// is empty.
+func (s Site) LoginURL(name string, q url.Values) string {
+	return s.URL(s.Domain, LoginPath+"/"+name+"/?"+q.Encode())
 }
 
 // AddPort is host as URLs have it: with the port, unless that is 443, or 0

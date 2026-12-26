@@ -1,4 +1,4 @@
-/* CyberAcme's token page signals in cobalt instead of acid. */
+/* CyberAcme's login page signals in cobalt instead of acid. */
 html[data-signal="cobalt"] {
   --accent: var(--cobalt); --accent-edge: var(--cobalt); --on-accent: var(--on-cobalt); --on-accent-muted: #c9caff;
   --accent-text: var(--cobalt-text); --focus: var(--cobalt-text);
@@ -14,6 +14,7 @@ main { display: grid; grid-template: auto 1fr / minmax(0, 1fr); gap: var(--space
 .content .cy-pagehead h1 { font-size: clamp(32px, 4.4vw, 56px); line-height: 1; }
 form { display: grid; justify-items: start; gap: var(--space-4); margin-top: var(--space-8); }
 form .cy-field { width: 100%; }
+.content .cy-notice { margin-top: var(--space-8); }
 .cy-seq { margin-top: var(--space-8); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-top: var(--space-8); }
 a.cy-btn { text-decoration: none; }

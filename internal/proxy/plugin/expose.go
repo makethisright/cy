@@ -7,7 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"time"
+	"strings"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
@@ -90,22 +90,15 @@ func (p *Plugin) exposeRules(name string, old []core.Rule, req api.Expose) ([]co
 }
 
 // exposed is what expose answers: every host that is served, with how many live
-// tokens open it, and whether it takes none.
+// grants open it, and whether it takes none.
 func (p *Plugin) exposed(rules []core.Rule) (*api.Exposed, error) {
-	toks, err := p.tokens.List()
+	_, gs, err := p.grants.List()
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	out := &api.Exposed{Hosts: map[string]api.Host{}}
 	p.each(rules, func(e Endpoint, r core.Rule, host string) {
-		h := api.Host{URL: e.URL(host, ""), Port: r.To.Port, Public: r.Public, Endpoint: e.Name}
-		for _, t := range toks {
-			if t.Live(now) && slices.Contains(t.Endpoints, e.Name) && t.Covers(r.Tenant(), r.To.Name, r.Name) {
-				h.Tokens++
-			}
-		}
-		out.Hosts[host] = h
+		out.Hosts[host] = api.Host{URL: e.URL(host, ""), Port: r.To.Port, Grants: e.opens(gs, r), Public: r.Public, Endpoint: e.Name}
 	})
 	return out, nil
 }
@@ -134,6 +127,9 @@ func (p *Plugin) unexpose(r *http.Request) (any, error) {
 			if (len(names) == 0 || slices.Contains(names, r.Name)) && (len(endpoints) == 0 || slices.Contains(endpoints, r.From.Name)) {
 				remove = append(remove, r)
 			}
+		}
+		if len(remove) == 0 {
+			return nil, nil, fmt.Errorf("%s has none of these ports at endpoint %s", name, strings.Join(endpoints, ", "))
 		}
 		return nil, remove, nil
 	})

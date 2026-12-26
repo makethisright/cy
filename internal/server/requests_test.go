@@ -21,6 +21,8 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/auth/token"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 )
@@ -286,7 +288,7 @@ func TestAccessPage(t *testing.T) {
 func TestAccessPageHTML(t *testing.T) {
 	s := requestServer(t, "known.com service:direct")
 	me := approvers{"default": "me"}
-	if _, err := s.decide(mustAsk(t, s, "a", "old.com").ID, true, "token #1", ""); err != nil {
+	if _, err := s.decide(mustAsk(t, s, "a", "old.com").ID, true, "token:1", ""); err != nil {
 		t.Fatal(err)
 	}
 	r, err := s.ask("a", []string{"new.com"}, "", `<script>alert("x")</script>`)
@@ -297,7 +299,7 @@ func TestAccessPageHTML(t *testing.T) {
 
 	w := visitPage(s, me, "GET", path, nil)
 	body := w.Body.String()
-	for _, want := range []string{"new.com", "&lt;script&gt;", `value="approve"`, `value="deny"`, "old.com", "token #1", "set on the host"} {
+	for _, want := range []string{"new.com", "&lt;script&gt;", `value="approve"`, `value="deny"`, "old.com", "token:1", "set on the host"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page has no %q", want)
 		}
@@ -449,13 +451,18 @@ func TestApproveInBrowser(t *testing.T) {
 	}
 	t.Cleanup(func() { ln.Close() })
 	var tok api.Token
-	mustCall(t, s.Handler(), "POST", "/v1/tokens", api.NewToken{Tenant: conf.DefaultTenant, Approve: true}, &tok)
+	mustCall(t, s.Handler(), "POST", "/v1/tokens", api.NewToken{Allow: api.Allow{Tenant: conf.DefaultTenant, Action: api.Approve}}, &tok)
 	r := s.withURL(mustAsk(t, s, "a", "new.com"))
 
 	go link.Serve(ln, s.Approvers.(*proxyplugin.Plugin).Sources(s.Pages())[testEndpoint])
-	px := proxy.New(link.Site{Domain: "x.test"}, link.NewClient(func(ctx context.Context) (net.Conn, error) {
+	cache := proxy.NewCache(link.Site{Domain: "x.test"}, link.NewClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", ln.Addr().String())
 	}))
+	sessions, err := auth.NewSessions(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := proxy.New(cache, sessions, token.New(cache.Token))
 	var cookies []*http.Cookie
 	open := func(method, link, form string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, link, strings.NewReader(form))
@@ -481,7 +488,7 @@ func TestApproveInBrowser(t *testing.T) {
 	if w := open("POST", r.URL, "do=approve&id="+itoa(r.ID)); w.Code != http.StatusSeeOther {
 		t.Fatalf("approve: %d %s", w.Code, w.Body)
 	}
-	if got, _ := s.State.Request(r.ID); got.By != "token #1" || !slices.Contains(devRoutes(t, s), "new.com direct") {
+	if got, _ := s.State.Request(r.ID); got.By != "token:1" || !slices.Contains(devRoutes(t, s), "new.com direct") {
 		t.Errorf("%+v, routes %q", got, devRoutes(t, s))
 	}
 	if w := open("POST", r.URL, "do=revoke&network=dev&service=direct&name=new.com"); w.Code != http.StatusSeeOther || len(devRoutes(t, s)) != 1 {

@@ -25,10 +25,11 @@ import (
 	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/auth/token"
+	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
 )
 
 // daemon is a core with the network dev and the boxes a and b, and the plugin.
@@ -48,18 +49,18 @@ func newDaemon(t *testing.T, endpoints ...string) *daemon {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	toks, err := token.Open(filepath.Join(dir, "tokens.db"))
+	gs, err := grants.Open(filepath.Join(dir, "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { toks.Close() })
+	t.Cleanup(func() { gs.Close() })
 	rn := &run.Runner{State: t.TempDir(), Dir: filepath.Join(dir, "run")}
 	objs := &objects.Objects{
 		State: st, Run: rn, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cradle: "/bin/cradle",
 		Systemctl: func(...string) error { return nil },
 	}
 	d := &daemon{t: t, api: http.NewServeMux(), objects: objs}
-	d.Plugin, err = New(options(t, endpoints...), objs, &firewall.Firewall{Objects: objs}, &boxes.Boxes{Objects: objs, Run: rn}, toks)
+	d.Plugin, err = New(options(t, endpoints...), objs, &firewall.Firewall{Objects: objs}, &boxes.Boxes{Objects: objs, Run: rn}, gs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,10 +124,22 @@ func (d *daemon) expose(req api.Expose) (e api.Exposed) {
 	return e
 }
 
-func (d *daemon) token(req api.NewToken) (tok api.Token) {
+func (d *daemon) token(a api.Allow) (tok api.Token) {
 	d.t.Helper()
-	d.must("POST", "/v1/tokens", req, &tok)
+	d.must("POST", "/v1/tokens", api.NewToken{Allow: a}, &tok)
 	return tok
+}
+
+func (d *daemon) grant(to string, a api.Allow) (gs []api.Grant) {
+	d.t.Helper()
+	d.must("POST", "/v1/grants", api.NewGrant{To: to, Allow: a}, &gs)
+	return gs
+}
+
+// refused reports whether neither a token nor a grant can have a.
+func (d *daemon) refused(a api.Allow) bool {
+	return d.call("POST", "/v1/tokens", api.NewToken{Allow: a}, nil) != 200 &&
+		d.call("POST", "/v1/grants", api.NewGrant{To: "oidc:alice", Allow: a}, nil) != 200
 }
 
 func (d *daemon) rules(box string) []core.Rule {
@@ -172,29 +185,33 @@ func TestTokens(t *testing.T) {
 	}
 
 	in := time.Now().Add(time.Hour)
-	port := d.token(api.NewToken{Box: "a", Port: "web", Expires: in})
-	box := d.token(api.NewToken{Box: "a", Note: "phone"})
-	tenant := d.token(api.NewToken{Tenant: "default"})
-	if port.Secret == "" || port.Login != "https://x.test/__cradle/login?to=web.a.x.test&token="+port.Secret ||
+	port := d.token(api.Allow{Box: "a", Port: "web", Expires: in})
+	var box api.Token
+	d.must("POST", "/v1/tokens", api.NewToken{Note: "phone", Allow: api.Allow{Box: "a"}}, &box)
+	tenant := d.token(api.Allow{Tenant: "default"})
+	if !strings.HasPrefix(port.Secret, "cradle_") || port.Login != "https://x.test/__cradle/login/token/?next=%2F&to=web.a.x.test&token="+port.Secret ||
 		!slices.Equal(port.Hosts, []string{"https://web.a.x.test"}) || !port.Expires.Equal(in.Truncate(time.Second)) {
 		t.Errorf("port token %+v", port)
 	}
-	if box.Login != "https://x.test/__cradle/login?token="+box.Secret || !slices.Equal(box.Hosts, []string{"https://api.a.x.test", "https://web.a.x.test"}) || box.Note != "phone" {
+	if g := port.Grants; len(g) != 1 || g[0].To != "token:"+itoa(port.ID) || g[0].Port != "web" || !g[0].Expires.Equal(port.Expires) {
+		t.Errorf("port token's grants %+v", g)
+	}
+	if box.Login != "https://x.test/__cradle/login/token/?next=%2F&token="+box.Secret || !slices.Equal(box.Hosts, []string{"https://api.a.x.test", "https://web.a.x.test"}) || box.Note != "phone" {
 		t.Errorf("box token %+v", box)
 	}
-	if tenant.Tenant != conf.DefaultTenant || len(tenant.Hosts) != 3 {
+	if tenant.Grants[0].Tenant != conf.DefaultTenant || len(tenant.Hosts) != 3 {
 		t.Errorf("tenant token %+v", tenant)
 	}
-	for _, bad := range []api.NewToken{
-		{}, {Port: "web"}, {Box: "nope"}, {Box: "a", Port: "Not valid"}, {Tenant: "other"}, {Box: "a", Expires: time.Now().Add(-time.Hour)},
-		{Box: "a", Endpoints: []string{"public"}},
-		{Box: "a", Approve: true}, {Tenant: "nope", Approve: true}, {Tenant: "default", Endpoints: []string{"local"}, Approve: true},
+	for _, bad := range []api.Allow{
+		{}, {Port: "web"}, {Box: "nope"}, {Box: "a", Port: "ssh"}, {Tenant: "other"}, {Box: "a", Expires: time.Now().Add(-time.Hour)},
+		{Box: "a", Endpoints: []string{"public"}}, {Box: "a", Action: "destroy"},
+		{Box: "a", Action: api.Approve}, {Tenant: "nope", Action: api.Approve},
 	} {
-		if d.call("POST", "/v1/tokens", bad, nil) == 200 {
+		if !d.refused(bad) {
 			t.Errorf("made %+v", bad)
 		}
 	}
-	if e := d.expose(ports); e.Hosts["web.a.x.test"].Tokens != 3 || e.Hosts["api.a.x.test"].Tokens != 2 {
+	if e := d.expose(ports); e.Hosts["web.a.x.test"].Grants != 3 || e.Hosts["api.a.x.test"].Grants != 2 {
 		t.Errorf("expose counts %+v", e)
 	}
 
@@ -210,9 +227,9 @@ func TestTokens(t *testing.T) {
 	}
 	all := []int64{port.ID, box.ID, tenant.ID}
 	d.change(core.Change{AddTenants: []string{"acme"}})
-	other := d.token(api.NewToken{Tenant: "acme"})
-	approver := d.token(api.NewToken{Tenant: "default", Approve: true})
-	if !approver.Approve || len(approver.Hosts) != 0 || approver.Login != "https://x.test/__cradle/login?next=%2F__cradle%2Frequests&token="+approver.Secret {
+	other := d.token(api.Allow{Tenant: "acme"})
+	approver := d.token(api.Allow{Tenant: "default", Action: api.Approve})
+	if len(approver.Hosts) != 0 || approver.Login != "https://x.test/__cradle/login/token/?next=%2F__cradle%2Frequests&token="+approver.Secret {
 		t.Errorf("approver token %+v", approver)
 	}
 	for q, want := range map[string][]int64{
@@ -238,21 +255,93 @@ func TestTokens(t *testing.T) {
 	if got := ids(""); !slices.Equal(got, []int64{box.ID, tenant.ID}) {
 		t.Errorf("after rm: %v", got)
 	}
-	if e := d.expose(ports); e.Hosts["web.a.x.test"].Tokens != 1 {
+	if e := d.expose(ports); e.Hosts["web.a.x.test"].Grants != 1 {
 		t.Errorf("expired token counted: %+v", e)
 	}
+}
 
-	// Unexposing a port drops its tokens; unexposing the box drops the
-	// box's port tokens, and only those.
-	d.token(api.NewToken{Box: "a", Port: "api"})
-	p3 := d.token(api.NewToken{Box: "a", Port: "web"})
-	d.must("DELETE", "/v1/boxes/a/route?port=api", nil, nil)
-	if got := ids(""); !slices.Equal(got, []int64{box.ID, tenant.ID, p3.ID}) {
-		t.Errorf("after dropping api: %v", got)
+func TestGrants(t *testing.T) {
+	d := newDaemon(t, "local=https://x.test", "public=https://y.test")
+	both := []string{"local", "public"}
+	d.expose(api.Expose{Ports: map[string]int{"web": 80, "api": 3000}, Endpoints: both})
+	in := time.Now().Add(time.Hour)
+	tok := d.token(api.Allow{Box: "a", Port: "web", Expires: in})
+	to := "token:" + itoa(tok.ID)
+
+	gs := d.grant(to, api.Allow{Box: "a", Port: "api", Endpoints: both})
+	if len(gs) != 2 || gs[0].To != to || gs[0].Endpoint != "local" || gs[1].Endpoint != "public" || !gs[0].Expires.Equal(tok.Expires) {
+		t.Errorf("more for a token: %+v", gs)
+	}
+	alice := d.grant("oidc:alice@example.com", api.Allow{Box: "a"})[0]
+	if again := d.grant("oidc:alice@example.com", api.Allow{Box: "a", Expires: in})[0]; again.ID != alice.ID || again.Expires.IsZero() {
+		t.Errorf("added again: %+v", again)
+	}
+	for _, bad := range []string{"", "alice", ":alice", "oidc:", "token:99", "token:" + token.Identity("x")} {
+		if d.call("POST", "/v1/grants", api.NewGrant{To: bad, Allow: api.Allow{Box: "a"}}, nil) == 200 {
+			t.Errorf("made a grant for %q", bad)
+		}
+	}
+
+	list := func(q string) (out []string) {
+		t.Helper()
+		var gs []api.Grant
+		d.must("GET", "/v1/grants"+q, nil, &gs)
+		for _, g := range gs {
+			out = append(out, fmt.Sprintf("%s %s %s/%s", g.To, g.Endpoint, g.Box, g.Port))
+		}
+		return out
+	}
+	aliceA, web := "oidc:alice@example.com local a/", to+" local a/web"
+	apiLocal, apiPublic := to+" local a/api", to+" public a/api"
+	if got := list(""); !slices.Equal(got, []string{web, apiLocal, apiPublic, aliceA}) {
+		t.Errorf("ls: %q", got)
+	}
+	if got := list("?box=a&port=web"); !slices.Equal(got, []string{web, aliceA}) {
+		t.Errorf("ls of web: %q", got)
+	}
+
+	// The grants for a port end when it is removed from their endpoint.
+	d.must("DELETE", "/v1/boxes/a/route?port=api&endpoint=public", nil, nil)
+	if d.call("DELETE", "/v1/boxes/a/route?port=api&endpoint=public", nil, nil) == 200 {
+		t.Error("unexposed api at public again")
+	}
+	d.expose(api.Expose{Ports: map[string]int{"api": 3000}, Endpoints: both})
+	if got := list(""); !slices.Equal(got, []string{web, apiLocal, aliceA}) {
+		t.Errorf("after unexposing api at public: %q", got)
 	}
 	d.must("DELETE", "/v1/boxes/a/route", nil, nil)
-	if got := ids(""); !slices.Equal(got, []int64{box.ID, tenant.ID}) {
-		t.Errorf("after unexpose: %v", got)
+	if got := list(""); !slices.Equal(got, []string{aliceA}) {
+		t.Errorf("after unexposing all: %q", got)
+	}
+	var toks []api.Token
+	if d.must("GET", "/v1/tokens", nil, &toks); len(toks) != 0 {
+		t.Errorf("a token without grants is left: %+v", toks)
+	}
+
+	d.must("DELETE", "/v1/grants/"+itoa(alice.ID), nil, nil)
+	if got := list(""); len(got) != 0 || d.call("DELETE", "/v1/grants/"+itoa(alice.ID), nil, nil) == 200 {
+		t.Errorf("after rm: %q", got)
+	}
+}
+
+// Grants for all of a box stay when it is removed, and a tenant with grants
+// can't be removed.
+func TestRemove(t *testing.T) {
+	d := newDaemon(t, "local=https://x.test")
+	d.change(core.Change{AddTenants: []string{"acme"}})
+	acme := d.grant("oidc:alice", api.Allow{Tenant: "acme"})[0]
+	if _, err := d.objects.Apply(core.Change{RemoveTenants: []string{"acme"}}); err == nil || !strings.Contains(err.Error(), "oidc:alice") {
+		t.Errorf("removed a tenant with a grant: %v", err)
+	}
+	d.must("DELETE", "/v1/grants/"+itoa(acme.ID), nil, nil)
+	d.change(core.Change{RemoveTenants: []string{"acme"}})
+
+	d.expose(api.Expose{Ports: map[string]int{"web": 80}})
+	d.grant("oidc:alice", api.Allow{Box: "a"})
+	d.grant("oidc:alice", api.Allow{Box: "a", Port: "web"})
+	d.change(core.Change{Remove: []conf.Key{{Kind: conf.KindBox, Name: "a"}}})
+	if _, gs, err := d.grants.List(); err != nil || len(gs) != 1 || gs[0].Port != "" {
+		t.Errorf("after removing the box: %+v, %v", gs, err)
 	}
 }
 
@@ -324,11 +413,11 @@ func TestEndpoints(t *testing.T) {
 		}
 	}
 
-	local, public := d.token(api.NewToken{Box: "a"}), d.token(api.NewToken{Box: "a", Endpoints: []string{"public"}})
-	if local.Login != "https://x.internal:8443/__cradle/login?to=web.a.x.internal&token="+local.Secret || !slices.Equal(local.Hosts, []string{"https://web.a.x.internal:8443"}) {
+	local, public := d.token(api.Allow{Box: "a"}), d.token(api.Allow{Box: "a", Endpoints: []string{"public"}})
+	if local.Login != "https://x.internal:8443/__cradle/login/token/?next=%2F&to=web.a.x.internal&token="+local.Secret || !slices.Equal(local.Hosts, []string{"https://web.a.x.internal:8443"}) {
 		t.Errorf("local token: %+v", local)
 	}
-	if public.Login != "https://y.test/__cradle/login?token="+public.Secret || !slices.Equal(public.Hosts, []string{"https://api.a.y.test", "https://web.a.y.test"}) {
+	if public.Login != "https://y.test/__cradle/login/token/?next=%2F&token="+public.Secret || !slices.Equal(public.Hosts, []string{"https://api.a.y.test", "https://web.a.y.test"}) {
 		t.Errorf("public token: %+v", public)
 	}
 
@@ -359,11 +448,11 @@ func sameRules(a, b []core.Rule) bool {
 }
 
 // A daemon without endpoints exposes nothing, and one that lost an endpoint
-// keeps its rules and tokens, but doesn't serve them.
+// keeps its rules and grants, but doesn't serve them.
 func TestLostEndpoint(t *testing.T) {
 	none := newDaemon(t)
-	if none.call("PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}}, nil) == 200 || none.call("POST", "/v1/tokens", api.NewToken{Box: "a"}, nil) == 200 {
-		t.Error("exposed a port, or made a token, for nothing")
+	if none.call("PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}}, nil) == 200 || !none.refused(api.Allow{Box: "a"}) {
+		t.Error("exposed a port, or made a grant, for nothing")
 	}
 	if none.URL("/x") != "" || len(none.Sources(nil)) != 0 {
 		t.Error("it has pages")
@@ -371,13 +460,13 @@ func TestLostEndpoint(t *testing.T) {
 
 	d := newDaemon(t, "local=https://x.test", "public=https://y.test")
 	d.expose(api.Expose{Ports: map[string]int{"web": 80}, Endpoints: []string{"public"}})
-	tok := d.token(api.NewToken{Box: "a", Endpoints: []string{"public"}})
+	tok := d.token(api.Allow{Box: "a", Endpoints: []string{"public"}})
 	d.endpoints = d.endpoints[:1]
 	var toks []api.Token
 	if d.must("GET", "/v1/tokens", nil, &toks); len(toks) != 1 || toks[0].ID != tok.ID || toks[0].Login != "" || len(toks[0].Hosts) != 0 {
 		t.Errorf("tokens %+v", toks)
 	}
-	if st, err := d.source("local").State(t.Context()); err != nil || len(st.Ports)+len(st.Tokens) != 0 {
+	if st, err := d.source("local").State(t.Context()); err != nil || len(st.Ports)+len(st.Tokens)+len(st.Grants) != 0 {
 		t.Errorf("local serves %+v, %v", st, err)
 	}
 	if len(d.rules("a")) != 1 {
@@ -422,19 +511,24 @@ func TestSources(t *testing.T) {
 	d := newDaemon(t, "local=https://x.test", "public=https://y.test")
 	d.expose(api.Expose{Ports: map[string]int{"private": 1}})
 	d.expose(api.Expose{Ports: map[string]int{"web": 80}, Endpoints: []string{"public"}})
-	local, public := d.token(api.NewToken{Box: "a"}), d.token(api.NewToken{Box: "a", Endpoints: []string{"public"}})
-	approver := d.token(api.NewToken{Tenant: "default", Approve: true})
-	old := d.token(api.NewToken{Box: "a", Endpoints: []string{"public"}})
+	local, public := d.token(api.Allow{Box: "a"}), d.token(api.Allow{Box: "a", Endpoints: []string{"public"}})
+	approver := d.token(api.Allow{Tenant: "default", Action: api.Approve})
+	old := d.token(api.Allow{Box: "a", Endpoints: []string{"public"}})
 	d.must("POST", "/v1/tokens/"+itoa(old.ID)+"/expire", api.Expire{}, nil)
+	d.grant("oidc:alice", api.Allow{Box: "a"})
 
-	hash := func(t api.Token) link.Token {
-		return link.Token{Hash: auth.Hash(t.Secret), Scope: auth.Scope{Tenant: t.Tenant, Box: t.Box, Approve: t.Approve}}
+	tok := func(t api.Token) link.Token { return link.Token{ID: token.Identity(t.Secret)} }
+	opens := func(endpoint, to string) auth.Grant {
+		return auth.Grant{To: to, Action: auth.Open, Endpoint: endpoint, Tenant: "default", Box: "a"}
 	}
 	web := link.Port{Tenant: "default", Box: "a", Name: "web", Number: 80}
 	private := link.Port{Tenant: "default", Box: "a", Name: "private", Number: 1}
 	for name, want := range map[string]link.State{
-		"local":  {Ports: []link.Port{private}, Tokens: []link.Token{hash(local), hash(approver)}, Pages: true},
-		"public": {Ports: []link.Port{web}, Tokens: []link.Token{hash(public)}},
+		"local": {
+			Ports: []link.Port{private}, Tokens: []link.Token{tok(local), tok(approver)}, Pages: true,
+			Grants: []auth.Grant{opens("local", tok(local).ID), opens("local", "oidc:alice")},
+		},
+		"public": {Ports: []link.Port{web}, Tokens: []link.Token{tok(public)}, Grants: []auth.Grant{opens("public", tok(public).ID)}},
 	} {
 		if got, err := d.source(name).State(t.Context()); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v, %v; want %+v", name, got, err, want)
@@ -454,28 +548,27 @@ func TestSources(t *testing.T) {
 		t.Error("public has pages")
 	}
 	d.pages = nil // without --pages
-	if _, err := d.source("local").Pages(t.Context(), nil); err == nil || d.URL("/x") != "" || d.call("POST", "/v1/tokens", api.NewToken{Tenant: "default", Approve: true}, nil) == 200 {
+	if _, err := d.source("local").Pages(t.Context(), nil); err == nil || d.URL("/x") != "" || !d.refused(api.Allow{Tenant: "default", Action: api.Approve}) {
 		t.Error("there are pages without --pages")
 	}
 }
 
-// Only a live approver token, and only for its own tenant, makes an approver.
+// Only a live grant to approve, and only for its own tenant, makes an approver.
 func TestApprover(t *testing.T) {
 	d := newDaemon(t, "local=https://x.test")
 	d.change(core.Change{AddTenants: []string{"acme"}})
-	mine, hosts, old := d.token(api.NewToken{Tenant: "default", Approve: true}), d.token(api.NewToken{Tenant: "default"}), d.token(api.NewToken{Tenant: "default", Approve: true})
+	approve := api.Allow{Tenant: "default", Action: api.Approve}
+	mine, hosts, old := d.token(approve), d.token(api.Allow{Tenant: "default"}), d.token(approve)
 	d.must("POST", "/v1/tokens/"+itoa(old.ID)+"/expire", api.Expire{}, nil)
+	d.grant("oidc-group:dev", api.Allow{Tenant: "acme", Action: api.Approve})
 
 	src := d.Sources(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		by, err := d.Approver(r)
 		fmt.Fprint(w, by, err)
 	}))["local"]
-	ask := func(secrets ...string) string {
+	of := func(t api.Token) auth.Identity { return auth.Identity{ID: token.Identity(t.Secret)} }
+	ask := func(who ...auth.Identity) string {
 		t.Helper()
-		var who []auth.Identity
-		for _, s := range secrets {
-			who = append(who, auth.OfToken(auth.Hash(s)))
-		}
 		conn, err := src.Pages(t.Context(), who)
 		if err != nil {
 			t.Fatal(err)
@@ -489,10 +582,11 @@ func TestApprover(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		return string(body)
 	}
-	if got, want := ask(hosts.Secret, mine.Secret), "map[default:token #"+itoa(mine.ID)+"] <nil>"; got != want {
+	alice := auth.Identity{ID: "oidc:alice", Groups: []string{"oidc-group:dev"}}
+	if got, want := ask(of(hosts), of(mine), alice), "map[acme:oidc:alice default:token:"+itoa(mine.ID)+"] <nil>"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
-	if got := ask(hosts.Secret, old.Secret, "nope"); got != "map[] <nil>" {
-		t.Errorf("without an approver token: %q", got)
+	if got := ask(of(hosts), of(old), auth.Identity{ID: "nope"}); got != "map[] <nil>" {
+		t.Errorf("without a grant to approve: %q", got)
 	}
 }

@@ -28,7 +28,7 @@ func exportCmds() []*cobra.Command {
 		Long: `Writes box <box> to a file that cradle import makes a box of again, on
 this host or another: its file, its disks as they are now (a running box's
 as if its power was cut), and its exposed ports. Its own credentials go in
-only with --credentials, unencrypted. Its tokens and its address don't.`,
+only with --credentials, unencrypted. Its grants and its address don't.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(cmd *cobra.Command, args []string) error {

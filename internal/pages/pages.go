@@ -12,7 +12,7 @@ import (
 // The pages are built from web by nix/pages.nix. In a checkout, `nix run
 // .#pages` puts them into html.
 //
-//go:embed html/token.html html/unavailable.html html/requests.html
+//go:embed html/login.html html/unavailable.html html/requests.html
 var files embed.FS
 
 // Splash is what the bare root domain shows.
@@ -21,23 +21,25 @@ var files embed.FS
 var Splash []byte
 
 var (
-	Token       = template.Must(template.ParseFS(files, "html/token.html"))
+	Login       = template.Must(template.ParseFS(files, "html/login.html"))
 	Unavailable = template.Must(template.ParseFS(files, "html/unavailable.html"))
 	Requests    = template.Must(template.ParseFS(files, "html/requests.html"))
 )
 
 // Page is what the pages show.
 type Page struct {
-	Code     int // the status code and its text, which the decoration shows
-	Status   string
-	Host     string // the host the page is about
-	Action   string // token, requests: where the forms post
-	Next     string // token: where to go once in, on Host
-	Rejected bool   // token: a token was given, and it was wrong
-	Retry    bool   // unavailable: reload on a timer (only after a GET)
-	Error    string // requests: why the last change failed
-	Access   any    // requests: an api.AccessPage
+	Code    int // the status code and its text, which the decoration shows
+	Status  string
+	Host    string        // the host the page is about
+	Error   string        // login, requests: why the last try failed
+	Methods []LoginMethod // login: the ways to sign in
+	Retry   bool          // unavailable: reload on a timer (only after a GET)
+	Action  string        // requests: where the forms post
+	Access  any           // requests: an api.AccessPage
 }
+
+// LoginMethod is a form with one field, or without Field, a link.
+type LoginMethod struct{ URL, Label, Field string }
 
 // csp lets a page use its inline styles and fonts and post its form to
 // its own host, and nothing else; no one may frame it.

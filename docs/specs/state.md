@@ -113,13 +113,13 @@ cradle rm web --purge                             # and destroys them
 | `cradle new <box>` | Creates a box. Without `--network`, uses the tenant's only network. `--start` also starts it. |
 | `cradle set <box>` | Changes the settings whose flags are given. An empty value removes the setting. A repeatable flag replaces the whole list. |
 | `cradle show <box>` | Prints the settings. |
-| `cradle rm <box>` | Stops the box, and removes its settings and exposed ports. `--purge` also removes its disks, credentials and tokens. The settings go last, so a removal that fails can be repeated. |
+| `cradle rm <box>` | Stops the box, and removes its settings and exposed ports. `--purge` also removes its disks, credentials and grants. The settings go last, so a removal that fails can be repeated. |
 | `cradle restart <box>` | Stops and starts a box. |
 | `cradle network ls\|new\|set\|show\|rm` | The same for networks. `set --egress audit\|enforce`. |
 | `cradle service ls\|new\|set\|show\|rm` | The same for services. |
 | `cradle attach <client> <service> [<name>...]` | Routes names to a service. `<client>` is a network, or `service:<name>`. Without names, an exit becomes the `default` route, and any other service gets `<service>.cyac.internal`. |
 | `cradle detach <client> <service> [<name>...]` | Removes these routes, or all routes from the client to the service. |
-| `cradle tenant ls\|new\|rm` | Tenants. A tenant that still has objects, tokens or credentials can't be removed. |
+| `cradle tenant ls\|new\|rm` | Tenants. A tenant that still has objects, grants or credentials can't be removed. |
 
 `attach` replaces a route of the same name, because a client has one route per name. It must not replace the `default` route unless `--replace` is given: this would move all other traffic to another exit.
 

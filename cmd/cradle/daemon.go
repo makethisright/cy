@@ -24,12 +24,12 @@ import (
 	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/dns"
 	"github.com/makethisright/cradle/internal/metrics"
+	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/server"
 	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
 	"github.com/makethisright/cradle/internal/units"
 )
 
@@ -67,7 +67,7 @@ func daemonPlugins() []fx.Option {
 		plugin(credential.New),
 		plugin(metrics.New),
 		fx.Options(
-			fx.Provide(openTokens, newProxy, func(p *proxyplugin.Plugin) server.Approvers { return p }),
+			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) server.Approvers { return p }),
 			plugin(func(p *proxyplugin.Plugin) *proxyplugin.Plugin { return p }),
 			fx.Invoke(serveLinks),
 		),
@@ -140,7 +140,7 @@ func daemon(o daemonOptions) error {
 
 func openState() (*state.Store, error) { return state.Open(filepath.Join(stateDir, "state.db")) }
 
-func openTokens() (*token.Store, error) { return token.Open(filepath.Join(stateDir, "tokens.db")) }
+func openGrants() (*grants.Store, error) { return grants.Open(filepath.Join(stateDir, "tokens.db")) }
 
 func newRunner(o daemonOptions) (*run.Runner, error) {
 	rt, err := newRuntime(stateDir)
@@ -201,13 +201,13 @@ type proxyIn struct {
 	Objects  core.Objects
 	Firewall core.Firewall
 	Boxes    core.Boxes
-	Tokens   *token.Store
+	Grants   *grants.Store
 }
 
 func newProxy(in proxyIn) (*proxyplugin.Plugin, error) {
 	return proxyplugin.New(proxyplugin.Options{
 		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages, Home: server.RequestsPath,
-	}, in.Objects, in.Firewall, in.Boxes, in.Tokens)
+	}, in.Objects, in.Firewall, in.Boxes, in.Grants)
 }
 
 func serveAPI(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, s *server.Server) {

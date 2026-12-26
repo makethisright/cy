@@ -26,7 +26,7 @@ cradle ls                               # the context's tenant (-A: every tenant
 cradle exec web                         # PTY shell (over vsock)
 cradle console web                      # serial console (Ctrl-] or Enter ~ . detaches)
 cradle expose web app=8000              # https://app.web.<domain> + image defaults
-cradle expose --public web site=8788    # public port without token auth
+cradle expose --public web site=8788    # public port, open to anyone
 cradle token create web --note laptop   # prints secret and browser login URL
 cradle unexpose web site
 cradle request ls                       # names that agents in boxes ask for
@@ -41,7 +41,7 @@ Run `cradle help <command>` for full CLI options, or `cradle completion bash|zsh
 - [Configuration and Lifecycle](docs/configuration.md) — object kinds, tenants, key reference, systemd units, leases, states, resizing, and removal.
 - [Boxes, Disks, and VMs](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, `cradle-init`, shell/console, `box.json`, and credentials.
 - [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, access requests, egress audit, services, WireGuard, `cradle-inject`, and DNS.
-- [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, tokens, browser login, ACME, and local CA.
+- [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, grants and tokens, browser login, ACME, and local CA.
 - [A Proxy on Another Host](docs/remote-proxy.md) — endpoints, relays, keys, and the cryptographic policy of the tunnel.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 
@@ -60,8 +60,8 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and choosing address leases. |
 | `internal/dns`, `internal/mapping`, `internal/egress` | Per-tenant `cradle dns` resolver (`cradle-dns@`) and its helpers (`cradle-map@`, `cradle-egress@`). |
 | `internal/proxy`, `internal/localca` | HTTPS reverse proxy and local CA, in `cradle-proxy`. |
-| `internal/proxy/link`, `internal/proxy/tunnel`, `internal/proxy/auth` | What a proxy asks the daemon for, the connection between two hosts, and what tokens open. |
-| `internal/proxy/plugin`, `internal/token` | Plugin: endpoints, exposed ports, and the SQLite token store. |
+| `internal/proxy/link`, `internal/proxy/tunnel`, `internal/proxy/auth` | What a proxy asks the daemon for, the connection between two hosts, and who sent a request and what they may open. |
+| `internal/proxy/plugin`, `internal/proxy/grants` | Plugin: endpoints, exposed ports, and the SQLite store of grants and tokens. |
 | `internal/pages` | HTML pages of the proxy and the daemon. |
 | `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
 | `internal/credential`, `internal/metrics` | Plugins: credentials for boxes, and box metrics. |

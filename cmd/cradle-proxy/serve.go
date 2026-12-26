@@ -20,6 +20,8 @@ import (
 	"github.com/makethisright/cradle/internal/applog"
 	"github.com/makethisright/cradle/internal/localca"
 	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/auth/token"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	"github.com/makethisright/cradle/internal/proxy/tunnel"
 )
@@ -35,7 +37,7 @@ type serveOptions struct {
 	LocalCA   bool
 	CACert    string // a local CA of one's own
 	CAKey     string
-	State     string // certificates
+	State     string // certificates and the session key
 }
 
 func serveCmd() *cobra.Command {
@@ -64,7 +66,7 @@ Encrypt only connects to those.`,
 	f.BoolVar(&o.LocalCA, "local-ca", false, "issue certificates from a local CA in <state>/ca instead of Let's Encrypt")
 	f.StringVar(&o.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key")
 	f.StringVar(&o.CAKey, "ca-key", "", "local CA private key (PEM)")
-	f.StringVar(&o.State, "state", cmp.Or(os.Getenv("STATE_DIRECTORY"), "/var/lib/cradle-proxy"), "where certificates are kept")
+	f.StringVar(&o.State, "state", cmp.Or(os.Getenv("STATE_DIRECTORY"), "/var/lib/cradle-proxy"), "where certificates and the key of the session cookies are kept")
 	cmd.MarkFlagRequired("site")
 	cmd.MarkFlagsRequiredTogether("tunnel", "key", "peer")
 	cmd.MarkFlagsRequiredTogether("ca-cert", "ca-key")
@@ -84,7 +86,7 @@ func serve(o serveOptions) error {
 		}
 		tun = tunnel.NewServer(id, peers)
 	}
-	sites, domains, err := parseSites(o.Sites, o.HTTPSPort, func(peer string) (link.Source, error) {
+	parsed, err := parseSites(o.Sites, o.HTTPSPort, func(peer string) (link.Source, error) {
 		if _, ok := peers[peer]; !ok {
 			return nil, fmt.Errorf("no --peer %s", peer)
 		}
@@ -94,6 +96,16 @@ func serve(o serveOptions) error {
 		return err
 	}
 	applog.Setup()
+	sessions, err := auth.LoadSessions(filepath.Join(o.State, "session.key"))
+	if err != nil {
+		return err
+	}
+	var sites proxy.Sites
+	var domains []string
+	for _, c := range parsed {
+		sites = append(sites, proxy.New(c, sessions, token.New(c.Token)))
+		domains = append(domains, c.Domain)
+	}
 	tlsConfig, onHTTP, err := certificates(o, sites, domains)
 	if err != nil {
 		return err
@@ -154,16 +166,15 @@ func parsePeers(args []string) (map[string][32]byte, error) {
 	return peers, nil
 }
 
-// parseSites returns a proxy for each site, and their domains.
-func parseSites(args []string, httpsPort int, fromPeer func(string) (link.Source, error)) (proxy.Sites, []string, error) {
-	var parsed []link.Site
-	var sites proxy.Sites
-	var domains []string
+// parseSites returns each site with its source.
+func parseSites(args []string, httpsPort int, fromPeer func(string) (link.Source, error)) ([]*proxy.Cache, error) {
+	var sites []link.Site
+	var out []*proxy.Cache
 	for _, s := range args {
 		d, from, _ := strings.Cut(s, "=")
 		domain, err := link.Domain(d)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		var src link.Source
 		if peer, ok := strings.CutPrefix(from, "peer:"); ok {
@@ -174,14 +185,13 @@ func parseSites(args []string, httpsPort int, fromPeer func(string) (link.Source
 			src = unixSource(socket)
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("site %s: %w", domain, err)
+			return nil, fmt.Errorf("site %s: %w", domain, err)
 		}
 		site := link.Site{Domain: domain, HTTPSPort: httpsPort}
-		parsed = append(parsed, site)
-		sites = append(sites, proxy.New(site, src))
-		domains = append(domains, domain)
+		sites = append(sites, site)
+		out = append(out, proxy.NewCache(site, src))
 	}
-	return sites, domains, link.Separate(parsed)
+	return out, link.Separate(sites)
 }
 
 // certificates is how HTTPS gets them, and what answers over HTTP.
@@ -252,7 +262,7 @@ func withPort(host string, httpPort int) string {
 }
 
 // newServer has timeouts for slow or idle clients. The proxy lifts the
-// read and write timeouts once a request has a valid token, so uploads,
+// read and write timeouts once a grant lets a request through, so uploads,
 // long polls, streams and websockets take as long as they take.
 func newServer(port int, h http.Handler) *http.Server {
 	return &http.Server{

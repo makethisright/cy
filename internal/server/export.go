@@ -29,7 +29,7 @@ import (
 //	box/             its dataset's own files, as zfs send (see run.Export)
 //	disk/<disk>/     each of its disks (root, data, prev), as zfs send
 //
-// Its tokens and its address stay on the host: an import gets a new
+// Its grants and its address stay on the host: an import gets a new
 // address, and tokens are made anew.
 
 // export streams box {name} as an export file.

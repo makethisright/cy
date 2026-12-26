@@ -106,9 +106,13 @@ box's volumes, unless given --force --destructive, which discards it.`
 		Short:   "Serve a box's ports at https://<pname>.<box>.<root domain>",
 		Long: `Serves each <pname>=<port> at https://<pname>.<box>.<root domain>, along
 with the image's cyac.nullvoid.space/expose.<pname>=<port> labels; ports
-exposed before stay. A host takes any token that covers it; with --public,
-the ports given take none, without it they take one. --endpoint <name>
-serves the ports given there instead of at the daemon's first endpoint.`,
+exposed before stay. A host is open to whoever has a grant for it (cradle
+token, cradle grant). With --public, the ports given are open to anyone, and
+without it they need a grant again.
+
+--endpoint <name> serves the ports given there instead of at the daemon's
+first endpoint. A port that is no longer at another endpoint loses its
+grants there.`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -132,7 +136,7 @@ serves the ports given there instead of at the daemon's first endpoint.`,
 			return nil
 		},
 	}
-	expose.Flags().BoolVar(&public, "public", false, "the ports given take no token: anyone may use them")
+	expose.Flags().BoolVar(&public, "public", false, "the ports given need no grant: anyone may use them")
 	expose.Flags().StringSliceVar(&exposeAt, "endpoint", nil, "serve the ports given at this endpoint (repeatable; default: the daemon's first)")
 
 	var unexposeAt []string
@@ -223,7 +227,7 @@ func listRoutes(q, box string) error {
 			continue
 		}
 		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
-			access := "token"
+			access := "grant"
 			if slices.Contains(b.Route.Public, h) {
 				access = "public"
 			}

@@ -52,6 +52,12 @@ func (s stream) Read(p []byte) (int, error) {
 // CloseWrite is what yamux does on Close: the other side can still send.
 func (s stream) CloseWrite() error { return s.Stream.Close() }
 
+// Close also ends a Read that waits.
+func (s stream) Close() error {
+	s.SetReadDeadline(time.Now())
+	return s.Stream.Close()
+}
+
 // Server has the sessions of the peers that connected to it.
 type Server struct {
 	id    *Identity

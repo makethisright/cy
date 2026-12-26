@@ -78,9 +78,9 @@ A model can be persuaded. A box controls the reason and the names, and a name ca
 
 `/__cradle/requests` shows the same for all pending requests.
 
-Approving needs an approver token, which `cradle token create --approve` makes for a tenant. It opens no hosts. The tokens that open hosts don't approve: they are shared to let someone use a box, and may be stored in one.
+Approving needs a grant to approve for the tenant. `cradle token create --allow approve` makes a token with one, which opens no hosts. The grants that open hosts don't approve: their tokens are shared to let someone use a box, and may be stored in one.
 
-- The proxy checks the browser's tokens, and tells the daemon with each request which ones are valid. The daemon looks up whether one of them is an approver's, and believes the proxy that the browser has it.
+- The proxy finds out who the browser is signed in as, and tells the daemon with each request. The daemon looks up whether one of these identities has the grant, and believes the proxy about who it is.
 - A GET changes nothing. A POST must come from a page of the root domain itself (`Sec-Fetch-Site: same-origin`, or `Origin`). A box's page is on another origin.
 - One [endpoint](../remote-proxy.md#endpoints) has the page, that of the daemon's `--pages`. The daemon refuses pages to the proxies of all others.
 

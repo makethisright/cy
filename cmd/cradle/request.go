@@ -25,7 +25,7 @@ func requestCmd() *cobra.Command {
 adds the routes as cradle attach does, for every box of the network.
 
 People can also approve in a browser, with a token from
-cradle token create --approve.`,
+cradle token create --allow approve.`,
 	}
 	cmd.AddCommand(requestLsCmd(),
 		decideCmd("approve", "Give a network the names that one of its boxes requested"),

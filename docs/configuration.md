@@ -125,4 +125,4 @@ To resize a box:
 1. Run `cradle set <name>` with `--disk`, `--data-disk`, `--memory` or `--cpu`.
 2. Run `cradle restart <name>`.
 
-To remove a box, run `cradle rm <name>`. This stops the box, stops serving its ports, and removes its settings. Its disks, credentials and tokens stay, and a new box of the same name gets them. `cradle rm --purge <name>` destroys them.
+To remove a box, run `cradle rm <name>`. This stops the box, stops serving its ports, and removes its settings. Its disks, credentials and the grants for all of it stay, and a new box of the same name gets them. `cradle rm --purge <name>` destroys them.
