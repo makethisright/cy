@@ -209,6 +209,9 @@ func supervise(cfg agent.Config, vm bool) {
 				if cmd == nil {
 					powerOff(vm, "stopped")
 				}
+				if deadline != nil {
+					continue // the host repeats its request
+				}
 				logf("stopping: %v", sig)
 				cmd.Signal(syscall.SIGTERM)
 				deadline = time.After(10 * time.Second)

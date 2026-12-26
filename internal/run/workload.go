@@ -55,6 +55,9 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	if err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		return nil // stopped meanwhile
+	}
 	// The data disk follows DiskSize= unless DataSize= sets its own.
 	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20)
 	if changed {
@@ -118,6 +121,9 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 
 // run brings up plan, starts m under rt, and waits until it exits or ctx ends.
 func (r *Runner) run(ctx context.Context, kind string, rt driver.Runtime, m *driver.Machine, plan render.Plan, sup *supervisor) error {
+	if ctx.Err() != nil {
+		return nil // stopped meanwhile
+	}
 	sup.op(api.OpBooting)
 	if err := r.up(kind, m.Name, plan); err != nil {
 		return err
