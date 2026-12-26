@@ -116,7 +116,7 @@ func (s Store) seed(ctx context.Context, b *Record, vol string, sizeBytes int64)
 		return err
 	}
 	b.ImageID = id.String()
-	unlock, err := s.Images.lock(id)
+	unlock, err := s.Images.lock(ctx, id)
 	if err != nil {
 		return err
 	}
