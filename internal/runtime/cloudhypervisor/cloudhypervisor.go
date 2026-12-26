@@ -167,7 +167,7 @@ func (r Runtime) Start(m *driver.Machine) error {
 	return errors.New("cloud-hypervisor didn't come up")
 }
 
-func (Runtime) Stop(m *driver.Machine) error {
+func (r Runtime) Stop(m *driver.Machine) error {
 	// The agent asks PID 1 to power off (systemd or cradle-init alike). The
 	// ACPI power button covers a guest whose agent is gone, if systemd-logind
 	// runs there. Either way the VMM exits once the guest powers off. The
@@ -184,6 +184,10 @@ func (Runtime) Stop(m *driver.Machine) error {
 			asked = agent.PowerOff(vsock(m)) == nil
 		}
 	}
+	return r.Kill(m)
+}
+
+func (Runtime) Kill(m *driver.Machine) error {
 	if p := pid(m); p > 0 {
 		return syscall.Kill(p, syscall.SIGKILL)
 	}

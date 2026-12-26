@@ -10,7 +10,7 @@
   - `--pages <endpoint>`: the endpoint with the [page for approving access requests](networking-and-services.md#access-requests). Without it, there is no page.
   - `--group`: the API socket's group.
 - **CLI commands** talk to `$CRADLE_SOCKET` (default `/run/cradle/cradle.sock`).
-- `cradle start` and `cradle stop` call `systemctl start|stop cradle-box@<name>`.
+- `cradle start` and `cradle stop` call `systemctl start|stop cradle-box@<name>`. `cradle kill` ends the VM first, and then calls `systemctl stop`.
 - `cradle exec` and `cradle console` upgrade the HTTP connection to a raw terminal stream.
 - Unit logs appear in `journalctl -u cradle-box@<name>`; daemon API logs appear in `journalctl -u cradle`.
 - `cradle completion bash|zsh|fish|powershell` queries the daemon socket for live completions.

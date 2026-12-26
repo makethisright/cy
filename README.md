@@ -31,6 +31,7 @@ cradle token create web --note laptop   # prints secret and browser login URL
 cradle unexpose web site
 cradle request ls                       # names that agents in boxes ask for
 cradle stop web
+cradle kill web                         # cuts its power: unsaved data is lost
 cradle rm web                           # keeps the disks; --purge destroys them
 ```
 
