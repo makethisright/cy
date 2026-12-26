@@ -1,0 +1,61 @@
+// What the page works out from a graph of internal/panel/graph.go.
+import { Graph, layout } from "@dagrejs/dagre";
+
+export const NODE = { width: 220, height: 84 };
+
+export const edgeID = (edge) => `${edge.from} > ${edge.to}`;
+
+// place is the position of each node by its id. The same graph always gets the
+// same one.
+export function place({ nodes, edges }) {
+  const g = new Graph();
+  g.setGraph({ rankdir: "LR", nodesep: 28, ranksep: 150 });
+  g.setDefaultEdgeLabel(() => ({}));
+  for (const node of nodes) g.setNode(node.id, { ...NODE });
+  for (const edge of edges) g.setEdge(edge.from, edge.to);
+  layout(g);
+  return new Map(nodes.map(({ id }) => {
+    const { x, y } = g.node(id);
+    return [id, { x: x - NODE.width / 2, y: y - NODE.height / 2 }];
+  }));
+}
+
+// connected has the ids of a node or edge, of all that it reaches, and of all
+// that reaches it.
+export function connected({ edges }, id) {
+  const found = new Set([id]);
+  const follow = (start, near, far) => {
+    const seen = new Set([start]);
+    for (const at of seen) {
+      found.add(at);
+      for (const edge of edges) {
+        if (edge[near] !== at) continue;
+        found.add(edgeID(edge));
+        seen.add(edge[far]);
+      }
+    }
+  };
+  const edge = edges.find((e) => edgeID(e) === id);
+  follow(edge ? edge.to : id, "from", "to");
+  follow(edge ? edge.from : id, "to", "from");
+  return found;
+}
+
+// matches has the ids of the nodes that a search finds: by their own text, or by
+// a name on one of their edges.
+export function matches({ nodes, edges }, search) {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = (node) => [
+    node.kind, node.name, node.detail, node.status, ...(node.problems ?? []),
+    ...(node.settings ?? []).map((s) => `${s.key}=${s.value}`),
+    ...edges.filter((e) => e.from === node.id || e.to === node.id).flatMap((e) => (e.names ?? []).map((n) => n.name)),
+  ].join(" ").toLowerCase();
+  return new Set(nodes.filter((node) => words.every((word) => text(node).includes(word))).map((node) => node.id));
+}
+
+// problems lists every problem with the id of the node or edge that has it.
+export const problems = ({ nodes, edges, problems: general = [] }) => [
+  ...general.map((text) => ({ text })),
+  ...nodes.flatMap((node) => (node.problems ?? []).map((text) => ({ id: node.id, label: `${node.kind} ${node.name}`, text }))),
+  ...edges.flatMap((edge) => (edge.problems ?? []).map((text) => ({ id: edgeID(edge), label: "port", text }))),
+];

@@ -114,6 +114,9 @@ var ErrNotRunning = errors.New("the box is not running")
 // Boxes starts and stops the boxes, and reaches the running ones.
 type Boxes interface {
 	State(box string) api.State
+	// List has the boxes of tenant that can be used, or of every tenant if it is
+	// empty, with what Describe adds.
+	List(tenant string) ([]api.Box, error)
 	// Start, Stop and Restart return when it is done or failed, which can take
 	// longer than a page's request may. Without wait, they return when systemd
 	// has accepted it.

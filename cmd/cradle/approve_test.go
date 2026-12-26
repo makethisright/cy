@@ -23,6 +23,7 @@ import (
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/mcp"
+	"github.com/makethisright/cradle/internal/panel"
 	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/proxy/auth"
 	"github.com/makethisright/cradle/internal/proxy/auth/token"
@@ -59,7 +60,7 @@ func must[T any](v T, err error) T {
 
 // An agent requests a name from its box. A person follows an approver token's
 // login link, opens the link that the agent got, and approves, all through the
-// proxy.
+// proxy. Only another token opens the admin panel.
 func TestApproveInBrowser(t *testing.T) {
 	dir := must(os.MkdirTemp("", "cradle")) // t.TempDir can be too long for a socket
 	t.Cleanup(func() { os.RemoveAll(dir) })
@@ -69,10 +70,11 @@ func TestApproveInBrowser(t *testing.T) {
 	objs := &objects.Objects{
 		State: must(state.Open(filepath.Join(dir, "state.db"))), Run: rn, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"),
 		Cradle: "/bin/cradle", Systemctl: func(...string) error { return nil },
+		States: func(...string) ([]string, error) { return nil, nil },
 	}
 	bx, fw := &boxes.Boxes{Objects: objs, Run: rn}, &firewall.Firewall{Objects: objs}
 	px := must(proxyplugin.New(proxyplugin.Options{
-		Endpoints: []proxyplugin.Endpoint{{Name: "local", Site: site}}, Pages: "local", Home: mcp.RequestsPath,
+		Endpoints: []proxyplugin.Endpoint{{Name: "local", Site: site}}, Pages: "local", Homes: map[string]string{api.Approve: mcp.RequestsPath, api.Admin: panel.Path},
 	}, objs, fw, bx, must(grants.Open(filepath.Join(dir, "tokens.db")))))
 	requests := mcp.New(must(mcp.OpenStore(filepath.Join(dir, "requests.db"))), objs, fw, bx, px)
 	must(objs.Apply(core.Change{Put: []conf.Object{
@@ -86,7 +88,7 @@ func TestApproveInBrowser(t *testing.T) {
 		}
 		return out
 	}
-	daemonAPI, pages := (&server.Server{Objects: objs, Boxes: bx, Run: rn, Plugins: []core.Plugin{px, requests}}).Handlers()
+	daemonAPI, pages := (&server.Server{Objects: objs, Boxes: bx, Run: rn, Plugins: []core.Plugin{px, requests, panel.New(objs, objs, bx, px)}}).Handlers()
 	go requests.Run(t.Context())
 	ln := must(net.Listen("unix", filepath.Join(dir, "link")))
 	t.Cleanup(func() { ln.Close() })
@@ -120,13 +122,18 @@ func TestApproveInBrowser(t *testing.T) {
 	}
 
 	// The person.
-	var tok api.Token
-	w := httptest.NewRecorder()
-	body := must(json.Marshal(api.NewToken{Allow: api.Allow{Tenant: conf.DefaultTenant, Action: api.Approve}}))
-	daemonAPI.ServeHTTP(w, httptest.NewRequest("POST", "/v1/tokens", strings.NewReader(string(body))))
-	if err := json.Unmarshal(w.Body.Bytes(), &tok); err != nil || w.Code != 200 {
-		t.Fatalf("%d %s", w.Code, w.Body)
+	login := func(action string) string {
+		t.Helper()
+		var tok api.Token
+		w := httptest.NewRecorder()
+		body := must(json.Marshal(api.NewToken{Allow: api.Allow{Tenant: conf.DefaultTenant, Action: action}}))
+		daemonAPI.ServeHTTP(w, httptest.NewRequest("POST", "/v1/tokens", strings.NewReader(string(body))))
+		if err := json.Unmarshal(w.Body.Bytes(), &tok); err != nil || w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return tok.Login
 	}
+	approver, admin := login(api.Approve), login(api.Admin)
 	cache := proxy.NewCache(site, link.NewClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", ln.Addr().String())
 	}))
@@ -144,7 +151,7 @@ func TestApproveInBrowser(t *testing.T) {
 		srv.ServeHTTP(w, req)
 		return w
 	}
-	w = open("GET", tok.Login, "")
+	w := open("GET", approver, "")
 	cookies = w.Result().Cookies()
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != mcp.RequestsPath {
 		t.Fatalf("login: %d to %q", w.Code, w.Header().Get("Location"))
@@ -161,5 +168,19 @@ func TestApproveInBrowser(t *testing.T) {
 	}
 	if w := open("POST", request.URL, "do=revoke&network=dev&service=direct&name=new.com"); w.Code != http.StatusSeeOther || len(routes()) != 1 {
 		t.Errorf("revoke: %d %s", w.Code, w.Body)
+	}
+
+	const page = "https://x.test" + panel.Path
+	if w := open("GET", page+"/graph", ""); w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+		t.Errorf("the approver sees the panel: %d %s", w.Code, w.Body)
+	}
+	cookies = nil
+	w = open("GET", admin, "")
+	cookies = w.Result().Cookies()
+	if to := w.Header().Get("Location"); to != panel.Path || open("GET", page, "").Code != 200 || open("GET", page+"/graph", "").Code != 200 {
+		t.Errorf("the admin gets to %q", to)
+	}
+	if w := open("GET", "https://x.test"+mcp.RequestsPath, ""); w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+		t.Errorf("the admin sees the requests: %d %s", w.Code, w.Body)
 	}
 }

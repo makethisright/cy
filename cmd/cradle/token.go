@@ -53,8 +53,8 @@ gives it more grants.
 
 With --allow approve, the token opens no hosts. Whoever has it can approve and
 revoke the access that boxes of the tenant (default: the context's)
-request. With --allow admin, they can use the tenant's admin panel instead,
-which is still to come. Don't store either in a box.`,
+request. With --allow admin, they can use the tenant's admin panel instead.
+Don't store either in a box.`,
 		Args:              cobra.MaximumNArgs(2),
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {

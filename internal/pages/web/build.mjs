@@ -1,15 +1,17 @@
 // Renders the proxy's pages as Go templates, once per theme, into <out>/<theme>:
-//   node build.mjs <cy-design-system checkout> <themes.json> <fonts> <out>
+//   node build.mjs <cy-design-system checkout> <themes.json> <fonts> <panel> <out>
 // <themes.json> is the design system flake's themes output. <fonts>/<theme> holds
 // the font files to embed, under the names the theme's stylesheet has for them.
-// Every page is one file with no scripts: styles and fonts are inlined.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// Every page is one file with no scripts: styles and fonts are inlined. <panel>
+// has the files of the admin panel (internal/panel/web), which does have a script.
+// They go into <out>/<theme>/panel, with the theme in the stylesheet.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { createElement as h, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const [designSystem, themesFile, fonts, out] = process.argv.slice(2);
+const [designSystem, themesFile, fonts, panel, out] = process.argv.slice(2);
 const cy = join(designSystem, "packages/cy");
 const read = (...path) => readFileSync(join(...path), "utf8");
 const local = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -152,7 +154,8 @@ ${access}
 for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   const { login: words, unavailable } = wording[theme.id] ?? plain;
   const tokens = theme.tokens.map((file) => read(file)).join("\n");
-  const css = [tokens, ...faces(theme), read(cy, "components/bundle.css"), local("pages.css")];
+  const base = [tokens, ...faces(theme), read(cy, "components/bundle.css")];
+  const css = [...base, local("pages.css")];
   // The splash is one line of mono, so it only takes that face.
   const mono = [...tokens.matchAll(/--font-mono: ([^,;]+)/g)].pop()[1];
   const pages = {
@@ -170,6 +173,8 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
       body: html(h("p", null, `[ ${theme.claim ?? theme.wordmark} ]`)),
     }),
   };
-  mkdirSync(join(out, theme.id), { recursive: true });
+  mkdirSync(join(out, theme.id, "panel"), { recursive: true });
   for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, theme.id, `${file}.html`), content);
+  for (const file of ["panel.html", "panel.js"]) copyFileSync(join(panel, file), join(out, theme.id, "panel", file));
+  writeFileSync(join(out, theme.id, "panel", "panel.css"), [...base, read(panel, "panel.css")].join("\n"));
 }

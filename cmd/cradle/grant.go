@@ -21,7 +21,7 @@ type allow struct {
 
 func (a *allow) flags(cmd *cobra.Command, expires string) {
 	f := cmd.Flags()
-	f.StringVar(&a.action, "allow", api.Open, "open: open exposed hosts; approve: approve access requests of the tenant's boxes; admin: use the tenant's admin panel, which is still to come")
+	f.StringVar(&a.action, "allow", api.Open, "open: open exposed hosts; approve: approve access requests of the tenant's boxes; admin: use the tenant's admin panel")
 	f.StringVar(&a.tenant, "tenant", "", "for every box of this tenant")
 	f.StringSliceVar(&a.endpoints, "endpoint", nil, "at this endpoint (repeatable; default: the daemon's first, or for approve and admin that of its --pages)")
 	f.StringVar(&a.expires, "expires", expires, "how long it works: <n>d, <n>h (any Go duration), or never")
@@ -77,8 +77,7 @@ func grantCmd() *cobra.Command {
 		Short:   "Manage who may open exposed hosts, approve requests, or use the admin panel",
 		Long: `A grant lets an identity open the exposed hosts of a tenant, a box or one
 named port of it, approve the access that boxes of a tenant request, or use
-its admin panel, which is still to come. cradle token create makes a token
-together with its grants.`,
+its admin panel. cradle token create makes a token together with its grants.`,
 	}
 
 	ls := &cobra.Command{
@@ -111,7 +110,7 @@ expiry. Grants to a token end with the token at the latest.
 
 With --allow approve, <identity> can approve and revoke the access that
 boxes of the tenant (default: the context's) request. With --allow admin, they
-can use the tenant's admin panel, which is still to come.`,
+can use the tenant's admin panel.`,
 		Args:              cobra.RangeArgs(1, 3),
 		ValidArgsFunction: completeGrantee,
 		RunE: func(_ *cobra.Command, args []string) error {

@@ -40,7 +40,9 @@
       };
       # Puts the built HTML pages into a checkout, where go:embed wants them.
       installPages = pkgs: ''
-        install -Dm644 -t internal/pages/html ${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cyberacme/*.html
+        pages=${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cyberacme
+        install -Dm644 -t internal/pages/html "$pages"/*.html
+        install -Dm644 -t internal/panel/html "$pages"/panel/*
       '';
     in
     {

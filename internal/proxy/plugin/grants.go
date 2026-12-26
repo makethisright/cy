@@ -202,14 +202,8 @@ func (p *Plugin) apiToken(t grants.Token, its []grants.Grant, rules []core.Rule)
 	if len(v.Hosts) > 1 {
 		to = ""
 	}
-	for _, g := range its {
-		if len(v.Hosts) > 0 || !p.forPages(g) {
-			continue
-		}
-		login = p.pages
-		if g.Action == auth.Approve {
-			next = p.home
-		}
+	if i := slices.IndexFunc(its, p.forPages); i >= 0 && len(v.Hosts) == 0 {
+		login, next = p.pages, cmp.Or(p.homes[its[i].Action], next)
 	}
 	for i, e := range p.endpoints {
 		if login == nil && slices.ContainsFunc(its, func(g grants.Grant) bool { return g.Action == auth.Open && g.Endpoint == e.Name }) {

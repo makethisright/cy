@@ -1,3 +1,5 @@
 result
 result-*
 /internal/pages/html/
+/internal/panel/html/
+/internal/panel/web/node_modules/

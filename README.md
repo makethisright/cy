@@ -43,6 +43,7 @@ Run `cradle help <command>` for full CLI options, or `cradle completion bash|zsh
 - [Boxes, Disks, and VMs](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, `cradle-init`, shell/console, `box.json`, and credentials.
 - [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, access requests, egress audit, services, the `inject` prefab, WireGuard, and DNS.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, grants and tokens, browser login, ACME, and local CA.
+- [Admin Panel](docs/admin-panel.md) — a tenant as a graph, and what is wrong with it.
 - [A Proxy on Another Host](docs/remote-proxy.md) — endpoints, relays, keys, and the cryptographic policy of the tunnel.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 
@@ -67,6 +68,7 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
 | `internal/credential`, `internal/metrics`, `internal/export` | Plugins: credentials for boxes, box metrics, and exporting and importing boxes. |
 | `internal/mcp` | Plugin: the boxes' MCP servers, access requests with their SQLite store, and the page to approve them. |
+| `internal/panel` | Plugin: the admin panel. |
 | `internal/servicetype/inject` | Service type: what `cradle service new --type inject` runs. |
 | `internal/sqlite` | Opens the SQLite databases of the core and the plugins. |
 | `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, and client. |

@@ -63,6 +63,7 @@ buildGoModule {
   ];
   preBuild = ''
     install -Dm644 -t internal/pages/html ${pages}/${theme}/*.html
+    install -Dm644 -t internal/panel/html ${pages}/${theme}/panel/*
   '';
   # Completion scripts ask `cradle __complete` for box, port, tenant, token
   # and credential names when they run, so they need no rebuild.

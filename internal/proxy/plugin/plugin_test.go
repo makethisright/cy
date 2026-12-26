@@ -72,7 +72,7 @@ func newDaemon(t *testing.T, endpoints ...string) *daemon {
 
 func options(t *testing.T, endpoints ...string) Options {
 	t.Helper()
-	o := Options{Home: "/__cradle/requests"}
+	o := Options{Homes: map[string]string{api.Approve: "/__cradle/requests", api.Admin: "/__cradle/panel"}}
 	for _, s := range endpoints {
 		e, err := ParseEndpoint(s)
 		if err != nil {
@@ -234,7 +234,7 @@ func TestTokens(t *testing.T) {
 		t.Errorf("approver token %+v", approver)
 	}
 	admin := d.token(api.Allow{Tenant: "default", Action: api.Admin})
-	if len(admin.Hosts) != 0 || admin.Login != "https://x.test/__cradle/login/token/?next=%2F&token="+admin.Secret {
+	if len(admin.Hosts) != 0 || admin.Login != "https://x.test/__cradle/login/token/?next=%2F__cradle%2Fpanel&token="+admin.Secret {
 		t.Errorf("admin token %+v", admin)
 	}
 	d.must("DELETE", "/v1/tokens/"+itoa(admin.ID), nil, nil)

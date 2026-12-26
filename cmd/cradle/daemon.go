@@ -26,6 +26,8 @@ import (
 	"github.com/makethisright/cradle/internal/export"
 	"github.com/makethisright/cradle/internal/mcp"
 	"github.com/makethisright/cradle/internal/metrics"
+	"github.com/makethisright/cradle/internal/panel"
+	"github.com/makethisright/cradle/internal/proxy/auth"
 	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
@@ -75,11 +77,12 @@ func daemonPlugins() []fx.Option {
 		),
 		plugin(metrics.New),
 		fx.Options(
-			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) mcp.Approvers { return p }),
+			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) (mcp.Approvers, panel.Admins) { return p, p }),
 			plugin(func(p *proxyplugin.Plugin) *proxyplugin.Plugin { return p }),
 			fx.Invoke(serveLinks),
 		),
 		fx.Options(fx.Provide(openRequests), plugin(newMCP)),
+		plugin(newPanel),
 		plugin(newExport),
 	}
 }
@@ -210,7 +213,8 @@ type proxyIn struct {
 
 func newProxy(in proxyIn) (*proxyplugin.Plugin, error) {
 	return proxyplugin.New(proxyplugin.Options{
-		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages, Home: mcp.RequestsPath,
+		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages,
+		Homes: map[string]string{auth.Approve: mcp.RequestsPath, auth.Admin: panel.Path},
 	}, in.Objects, in.Firewall, in.Boxes, in.Grants)
 }
 
@@ -226,6 +230,19 @@ type mcpIn struct {
 
 func newMCP(in mcpIn) *mcp.Plugin {
 	return mcp.New(in.Store, in.Objects, in.Firewall, in.Boxes, in.Approvers)
+}
+
+type panelIn struct {
+	fx.In
+
+	Objects  core.Objects
+	Services core.Services
+	Boxes    core.Boxes
+	Admins   panel.Admins `optional:"true"`
+}
+
+func newPanel(in panelIn) *panel.Plugin {
+	return panel.New(in.Objects, in.Services, in.Boxes, in.Admins)
 }
 
 type exportIn struct {

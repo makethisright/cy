@@ -21,7 +21,7 @@ cradle routes                                                    # every URL
 - Without `--endpoint`, `expose`, `token create` and `grant add` use the first endpoint of the daemon, and `unexpose` uses all of them.
 - A token is valid only at the endpoints that it has grants for. The daemon gives each proxy only the ports, grants and token hashes of its endpoint.
 - In `/run/cyac/box.json`, the `host` and `url` of a port are of the first endpoint that isn't under `.internal`.
-- The [page for approving access requests](networking-and-services.md#access-requests) is at the endpoint of the daemon's `--pages`, or of `services.cradle.pages`, which is `local` by default. A host that has only relays has no page unless you set it. The daemon believes the proxy of that endpoint about who approves a request, so use one that you trust with that.
+- The [page for approving access requests](networking-and-services.md#access-requests) and the [admin panel](admin-panel.md) are at the endpoint of the daemon's `--pages`, or of `services.cradle.pages`, which is `local` by default. A host that has only relays has neither unless you set it. The daemon believes the proxy of that endpoint about who the visitor is, so use one that you trust with that.
 - URLs are shown also while the relay isn't connected. `journalctl -u cradle-relay-<name>` on the home host and `journalctl -u cradle-proxy` on the VPS show the connections.
 
 ## Keys

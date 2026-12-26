@@ -103,6 +103,9 @@ type Rule struct {
 
 type Boxes interface {
 	State(box string) api.State
+	// List has the boxes of tenant that can be used, or of every tenant if it is
+	// empty, with what Describe adds.
+	List(tenant string) ([]api.Box, error)
 	// Start, Stop and Restart return when it is done or failed. Without wait,
 	// they return when systemd has accepted it.
 	Start(box string, wait bool) error
@@ -199,18 +202,19 @@ fx.New(
 	fx.Provide(objects.New, firewall.New, boxes.New, server.New),
 
 	fx.Provide(proxyplugin.New),
-	fx.Provide(func(p *proxyplugin.Plugin) mcp.Approvers { return p }),
+	fx.Provide(func(p *proxyplugin.Plugin) (mcp.Approvers, panel.Admins) { return p, p }),
 	fx.Provide(mcp.New),
 	fx.Provide(credential.New),
 	fx.Provide(secret.New),
 	fx.Provide(metrics.New),
+	fx.Provide(panel.New),
 	fx.Provide(export.New),
 
 	fx.Invoke(func(*server.Server) {}),
 )
 ```
 
-If one plugin needs something of another, it defines an interface for it, and the chain connects the two. `mcp.Approvers` and `export.Part` are the only ones so far.
+If one plugin needs something of another, it defines an interface for it, and the chain connects the two. `mcp.Approvers`, `panel.Admins` and `export.Part` are the only ones so far.
 
 To remove a plugin, delete its package, its command file, and its lines in the chain and in `rootCmd`.
 
@@ -301,6 +305,7 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
 | `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
 | `secret` | `Services.RestartService` for the services that use a secret that is set again. It observes changes to refuse a service with a secret that doesn't exist, and the removal of a tenant that has some. `conf` knows where the files are. |
+| `panel` | `Objects.Load` for the objects and rules, `Boxes.List`, and `Services.ServiceUnits`. `panel.Admins` says who the visitor is. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
 | `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 
