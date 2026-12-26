@@ -1064,7 +1064,7 @@ function List() {
 }
 
 const Rows = ({ title, rows }) => (rows?.length ? (
-  <section className="details__section">
+  <section className={`details__section details__section--${title.toLowerCase()}`}>
     <h3 className="cy-mark">{title}</h3>
     <Table
       label={title} columns={[{ key: "key", label: "Name", code: true }, { key: "value", label: "Value", code: true }]}
