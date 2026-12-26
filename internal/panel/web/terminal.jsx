@@ -50,6 +50,45 @@ function themeFromTokens() {
   };
 }
 
+// styleDocument is the document for xterm to make its elements with. The page's
+// security policy blocks the text of <style> elements and style attributes, so
+// these set the same styles through sheets and element.style, which it allows.
+// It also returns a function that adds a sheet, and one that removes them all.
+function styleDocument() {
+  const sheets = new Set();
+  const adopt = (change) => { document.adoptedStyleSheets = change([...document.adoptedStyleSheets]); };
+  const addSheet = (css = "") => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    sheets.add(sheet);
+    adopt((all) => [...all, sheet]);
+    return sheet;
+  };
+  const createElement = (tag, ...rest) => {
+    // A blocked <style> would be reported, so a <template> stands in for it.
+    const el = document.createElement(tag === "style" ? "template" : tag, ...rest);
+    if (tag === "style") {
+      const sheet = addSheet();
+      Object.defineProperty(el, "textContent", { set: (css) => sheet.replaceSync(css) });
+    } else {
+      const setAttribute = el.setAttribute.bind(el);
+      el.setAttribute = (name, value) => {
+        if (name === "style") el.style.cssText = value;
+        else setAttribute(name, value);
+      };
+    }
+    return el;
+  };
+  const doc = new Proxy(document, {
+    get(target, key) {
+      if (key === "createElement") return createElement;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return [doc, addSheet, () => adopt((all) => all.filter((sheet) => !sheets.has(sheet)))];
+}
+
 // Keys a phone keyboard lacks, shown on touch screens only (ASCII labels).
 const KEYS = [
   { label: "Esc", seq: "\u001b", title: "Escape" },
@@ -67,13 +106,16 @@ export function TerminalPanel({ box, label, onClose }) {
   const hostRef = useRef(null);
   const termRef = useRef(null);
   const sendRef = useRef(() => {});
+  const startRef = useRef(() => {});
   const [status, setStatus] = useState({ kind: "connecting" });
   const [height, setHeight] = useState(readHeight);
 
   useEffect(() => {
     const host = hostRef.current;
     const css = getComputedStyle(document.documentElement);
+    const [doc, addSheet, removeStyles] = styleDocument();
     const term = new Terminal({
+      documentOverride: doc,
       fontFamily: css.getPropertyValue("--font-mono").trim() || "monospace",
       fontSize: 13,
       lineHeight: 1.15,
@@ -86,6 +128,11 @@ export function TerminalPanel({ box, label, onClose }) {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    // xterm 6.0.0 makes the cells and the scrollbar's style with the global
+    // document despite documentOverride.
+    const cells = term._core?._renderService?._renderer?.value?._rowFactory;
+    if (cells) cells._document = doc;
+    for (const el of host.querySelectorAll("style")) addSheet(el.textContent);
     termRef.current = term;
     // Ctrl+` belongs to the page (it hides the panel), not the shell.
     term.attachCustomKeyEventHandler((e) => !(e.ctrlKey && e.key === "`"));
@@ -112,16 +159,17 @@ export function TerminalPanel({ box, label, onClose }) {
       }
     };
 
+    const open = () => {
+      refit();
+      size = { cols: term.cols, rows: term.rows };
+      send({ type: "open", ...size });
+    };
+
     const connect = () => {
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const sock = new WebSocket(`${proto}//${window.location.host}${PATH}/boxes/${encodeURIComponent(box)}/shell`);
       ws = sock;
-      setStatus({ kind: "connecting" });
-      sock.onopen = () => {
-        refit();
-        size = { cols: term.cols, rows: term.rows };
-        send({ type: "open", ...size });
-      };
+      sock.onopen = open;
       sock.onmessage = (ev) => {
         let msg;
         try {
@@ -153,11 +201,19 @@ export function TerminalPanel({ box, label, onClose }) {
       };
     };
 
+    // start opens a shell, with a new connection if the last one is gone.
+    const start = () => {
+      setStatus({ kind: "connecting" });
+      if (ws?.readyState === WebSocket.OPEN) open();
+      else connect();
+    };
+    startRef.current = start;
+
     const onData = term.onData((data) => send({ type: "input", data }));
     const ro = new ResizeObserver(() => refit());
     ro.observe(host);
     void document.fonts?.ready.then(() => !disposed && refit());
-    connect();
+    start();
     term.focus();
 
     return () => {
@@ -166,22 +222,22 @@ export function TerminalPanel({ box, label, onClose }) {
       onData.dispose();
       ws?.close();
       term.dispose();
+      removeStyles();
       termRef.current = null;
       sendRef.current = () => {};
+      startRef.current = () => {};
     };
   }, [box]);
 
   const restart = useCallback(() => {
-    const term = termRef.current;
-    if (!term) return;
-    sendRef.current({ type: "open", cols: term.cols, rows: term.rows });
-    term.focus();
+    startRef.current();
+    termRef.current?.focus();
   }, []);
 
   const onDragStart = (e) => {
     e.preventDefault();
     const startY = e.clientY;
-    const startH = height;
+    const startH = e.currentTarget.parentElement.offsetHeight; // can be less than height in a small window
     const max = Math.max(MIN_HEIGHT, window.innerHeight - 160);
     let next = startH;
     const move = (ev) => {
@@ -218,7 +274,7 @@ export function TerminalPanel({ box, label, onClose }) {
           {status.kind === "live" ? ` / pid ${status.pid}` : ""}
         </span>
         <span className="tty__actions">
-          {status.kind === "exited" ? (
+          {status.kind === "exited" || status.kind === "error" ? (
             <Button size="xs" variant="ghost" onClick={restart}>New shell</Button>
           ) : (
             <Button size="xs" variant="ghost" onClick={() => sendRef.current({ type: "kill" })} disabled={status.kind !== "live"} title="End the shell">Kill</Button>

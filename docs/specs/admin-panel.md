@@ -12,7 +12,7 @@ A page on the root domain shows a tenant's endpoints, boxes, networks, services,
 - An admin makes a prefab service in one form, and types its secret into it. They need no shell on the host, and can't reach any other file there.
 - The panel is a plugin. The core doesn't import it, and it works without other plugins except the proxy plugin for authentication.
 
-Not in v1: making, changing or removing networks, and services with `Unit=` or `Exit=`, exposing ports, logs, a terminal, live traffic, and a layout that you arrange and save.
+Not in v1: making, changing or removing networks, and services with `Unit=` or `Exit=`, logs, live traffic, and a layout that you arrange and save.
 
 ## The graph
 
@@ -124,9 +124,16 @@ The details of a box have what `cradle credential ls <box>` prints: each credent
 - The page never gets a value. Setting a credential that exists already needs **Replace**, so that a new one can't overwrite another by mistake.
 - A value can have several lines, such as an SSH key.
 
-### Routes as a list
+### Ports
 
-**Routes** has the exposed ports with their URLs, as `cradle routes` prints them, and all routes between networks and services. The details of a box also have the routes of its network.
+**Ports** has the exposed ports with their URLs, as `cradle routes` prints them, and the ports that images declare but that aren't exposed. The details of a box have its ports, and the routes of its network.
+
+- One click exposes a port of the image at the daemon's first endpoint. It isn't public.
+- `cradle expose` and box exports have one number for each port name, and one setting for whether it is public. The panel keeps it that way: a change of a port is for all of its endpoints, and the daemon refuses it unless the request has `replace`.
+
+### Shell
+
+`GET /boxes/{name}/shell` is a WebSocket with a terminal in the box, which `core.Boxes.Command` starts as `cradle exec` does. The daemon checks the `admin` grant when it opens. Like other open connections, it stays open if the grant is removed.
 
 ## Secrets
 
@@ -171,9 +178,9 @@ It requires a tenant-wide `admin` grant (there is no read-only grant):
 cradle token create --tenant default --allow admin
 ```
 
-- `admin` shows the tenant's graph and allows the actions above, including the use of all of its secrets. It opens no ports and approves no access requests, and `open` and `approve` don't open the panel.
+- `admin` shows the tenant's graph and allows the actions above, including the use of all of its secrets. That includes a shell in each box, and making its ports public. It approves no access requests, and `open` and `approve` don't open the panel.
 - A user only sees tenants they have the `admin` grant for. The daemon checks the grant on every request and action.
-- `GET` requests are read-only. The proxy rejects cross-origin `POST` requests, as it does for the approval page.
+- `GET` requests are read-only, except for the shell's WebSocket. The proxy rejects cross-origin `POST` requests, as it does for the approval page, and cross-origin WebSockets.
 
 ### What the panel must not do
 
@@ -184,7 +191,7 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 - For services, the panel accepts only `Type=` and that type's settings, and only `secret:<name>` for file settings. The daemon enforces this on the server side.
 - Services with `Unit=`, `Exit=`, or a host file path are read-only.
 - For boxes, the panel accepts only settings that stay inside the box, and no path of the host for `Image=`. A box that has one keeps it until its image is changed.
-- The panel rejects changes to endpoint rules, which expose ports.
+- The panel exposes only ports of the tenant's boxes, and only at endpoints that the daemon has.
 - It shows the names of `Env=` variables without their values, and `ValueFile=` as `secret:<name>` or a path, never the content.
 
 ### New risks
@@ -192,8 +199,8 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 - An admin can run any image in a box of the tenant. Such an image can read the [credentials](../boxes-and-runtimes.md#credentials) of the tenant, and use as many CPUs and as much memory and disk as the admin gives it. There are no limits for a tenant.
 - All tenants share the unpacked images, by image ID. `cradle` compares each layer with the digests in the image's config, so that an image can't have the ID of another one with different files.
 - The host downloads the image, so an admin can make it send `GET` requests to any address that it reaches, also in its local network and on the host itself, with an image reference or with redirects from a registry of their own. The error has the status of the answer and the code of a registry's error, but no other content. That is only in the box's log on the host. If root on the host is logged in to a registry, the admin can use the private images there.
-- Unlike the other pages on the same origin (login and approvals), the panel runs JavaScript. An injected script could use the user's session across all of them. Only the panel sets `script-src 'self'`, `connect-src 'self'`, and `style-src 'self'`. Inline scripts, inline styles, and framing are disallowed, and box-controlled strings such as errors are rendered as plain text.
-- The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, set credentials such as `ssh-authorized-keys`, and read new secrets and credentials as they are submitted.
+- Unlike the other pages on the same origin (login and approvals), the panel runs JavaScript. An injected script could use the user's session across all of them. Only the panel sets `script-src 'self'`, `connect-src 'self'`, and `style-src 'self'`. Inline scripts, inline styles, and framing are disallowed (the terminal's styles are set through `adoptedStyleSheets` and `element.style`), and box-controlled strings such as errors are rendered as plain text.
+- The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also run commands in boxes, expose ports, change routes, stop boxes, use the tenant's secrets, set credentials such as `ssh-authorized-keys`, and read new secrets and credentials as they are submitted.
 
 ## Parts
 
@@ -201,7 +208,7 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 | :--- | :--- |
 | `internal/panel` | The plugin: makes the graph from `core.State`, and has the handlers. |
 | `internal/secret` | Another plugin: the store, `cradle secret`, and the checks for services and tenants. |
-| `internal/panel/web` | The page: React, which the design system already uses, with `@xyflow/react` for the graph and `@dagrejs/dagre` for the layout. |
+| `internal/panel/web` | The page: React, which the design system already uses, with `@xyflow/react` for the graph and `@dagrejs/dagre` for the layout, and `@xterm/xterm` for the terminal. |
 | `nix/pages.nix` | Builds the page into one script and one stylesheet, which the daemon embeds. Nothing is loaded from other hosts. |
 
 `core.Boxes` gets `List`, which includes plugin-added box details such as port URLs and whether the box is unresponsive.
@@ -288,3 +295,5 @@ Each step was one PR, and works on its own:
 17. The panel API rejects a path for a box's `Image=`, and removing a box that isn't stopped.
 18. Changing a box keeps the values of the `Env=` variables that weren't edited, and no response contains them.
 19. A credential set in the panel is in a running box whose image declares it, without a restart. A user without the `admin` grant for its tenant gets `404`, and no response or log line contains its value.
+20. A port has one number, and is public or not, at all of its endpoints, also after a change in the panel.
+21. A user without the `admin` grant for a box's tenant can't open a shell in it, and neither can a page on another origin.

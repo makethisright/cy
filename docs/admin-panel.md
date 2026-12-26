@@ -1,6 +1,6 @@
 # Admin Panel
 
-The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, routes, prefab services, secrets and credentials, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
+The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, their ports, routes, prefab services, secrets and credentials, start, stop, or restart boxes and services, and open a shell in a box. For other tasks, use `cradle`.
 
 The panel is served at `https://<root domain>/__cradle/panel` on the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli) endpoint. The NixOS module sets `--pages` to the endpoint of `proxy.domain`.
 
@@ -8,13 +8,13 @@ The panel is served at `https://<root domain>/__cradle/panel` on the daemon's [`
 cradle token create --tenant default --allow admin --note laptop
 ```
 
-Open the printed login link once in each browser that uses the panel. The token opens no hosts and approves no [access requests](networking-and-services.md#access-requests). Don't store it in a box.
+Open the printed login link once in each browser that uses the panel. The token approves no [access requests](networking-and-services.md#access-requests), but whoever has it gets a shell in every box of the tenant and can make their ports public. Don't store it in a box.
 
 - Traffic flows from left to right. A dashed red line marks a missing route or an unserved port. A thick line is a `default` route, and an orange line is a public port.
 - Select a node or line to see its settings and highlight everything upstream and downstream of it.
 - A running box shows its load, memory and disk use, on the graph and in its details. The box measures them itself, every **10 seconds**. They turn orange at **70%** and red at **90%**. For the load, 100% is one process for each CPU.
 - **List** shows the same information as text. Phones open in **List** view by default.
-- **Routes** lists the exposed ports with their URLs, and all routes of networks and services. The details of a box also show the routes of its network.
+- **Ports** lists the exposed ports with their URLs, and the ports that images declare but that aren't exposed. The details of a box show its ports and the routes of its network.
 - The page refreshes the graph every **5 seconds** while visible. Dragged nodes reset their position on reload.
 
 ## Actions
@@ -22,10 +22,12 @@ Open the printed login link once in each browser that uses the panel. The token 
 | To | Do this |
 | :--- | :--- |
 | Add a route, or move one to another service | Drag from the square on a network or service to a service, or select the node and click **Add route**. |
-| Remove a route | Open **Routes**, or select the line, network, or service. Then click **Remove** (the bin) next to the name. |
+| Remove a route | Select the line, network, or service. Then click **Remove** (the bin) next to the name. |
 | Make a box | Click **New**, then **Box**. |
 | Change or remove a box | Select the box. |
 | Start, stop or restart a box | Select the box. |
+| Open a shell in a box | Select the box, then click **Shell**. |
+| Expose or remove a port | Select the box, or open **Ports**. |
 | Restart a service with `Type=` or `Unit=` | Select the service. |
 | Make a service with `Type=` | Click **New**, then **Service**. |
 | Change or remove a service with `Type=` | Select the service. |
@@ -40,6 +42,8 @@ Right-click a node, a line or the background of the graph for a menu with its ac
 | `/` | Moves to the search. |
 | `f` | Fits the graph into the window. |
 | `e`, `r`, `Delete` | Edits the selected node, adds a route from it, or removes it. |
+| `t` | Opens a shell in the selected box. |
+| ``Ctrl+` `` | Closes the shell. |
 | `Shift+F10` | Opens the menu of the focused node. |
 | `Esc` | Closes the menu, or clears the selection. |
 
@@ -48,7 +52,6 @@ Right-click a node, a line or the background of the graph for a menu with its ac
 - The dialog also shows whether a change breaks open connections or requires boxes to restart, following the [same rules](networking-and-services.md#routes) as `cradle attach`.
 - If a route has changed since you opened the dialog, nothing is saved, and you see the new graph.
 - Start, stop, and restart actions run in the background after the request returns. The graph shows the resulting state.
-- The page can't expose ports.
 
 ### Boxes
 
@@ -61,6 +64,22 @@ Right-click a node, a line or the background of the graph for a menu with its ac
 - `Image=` has to be from a registry. Only `cradle` can use an image file on the host.
 - Only a stopped box can be removed. Its disks, credentials and the grants for the whole box stay, unless you choose to destroy them, as with `cradle rm --purge`.
 - Whoever has the `admin` grant can run any image, with as many CPUs and as much memory and disk as they enter. The box can use the tenant's [credentials](boxes-and-runtimes.md#credentials). The host downloads the image with root's registry logins, so they can make the host send requests to any address.
+
+### Ports
+
+The panel changes the same [ports](proxy-and-auth.md) as `cradle expose` and `cradle unexpose`.
+
+- **Expose** next to a port that the image declares serves it at the daemon's first endpoint, for those with a grant.
+- **+** in the details of a box exposes any other port. **Public** opens it to anyone, without a login.
+- A port has the same number, and is public or not, at all of its endpoints. The dialog shows what changes if the box already has a port with that name.
+- Removing a port deletes the grants for it at that endpoint. Exposing it again doesn't bring them back.
+
+### Shell
+
+**Shell** runs `bash -l` in a running box as the image's login user, like `cradle exec`. Closing it, switching the tenant or leaving the page ends it.
+
+- The daemon logs who opened a shell in which box, but not what they type.
+- An open shell stays open if its grant is removed or expires.
 
 ### Services
 

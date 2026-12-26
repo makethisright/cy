@@ -974,6 +974,11 @@ function Secrets() {
   );
 }
 
+// portsOf lists the exposed ports of a box, at each endpoint.
+const portsOf = (graph, id) => graph.edges.filter((e) => e.kind === "port" && e.to === id)
+  .flatMap((edge) => (edge.names ?? []).map((n) => ({ endpoint: edge.from.split(":")[1], ...n })));
+
+// PortDialog exposes a port of a box, or changes one that it has.
 function PortDialog({ graph, node, ...dialog }) {
   const endpoints = graph.endpoints ?? [];
   const [name, setName] = useState("");
@@ -982,29 +987,64 @@ function PortDialog({ graph, node, ...dialog }) {
   const [pub, setPub] = useState(false);
   const num = Number(port);
   const valid = name.trim() && Number.isInteger(num) && num >= 1 && num <= 65535 && endpoint;
+  const same = portsOf(graph, node.id).filter((p) => p.name === name.trim());
+  const changes = valid && same.some((p) => p.port !== num || !!p.public !== pub);
   const send = async () => {
     const full = node.id.split(":")[1];
-    await post(`/boxes/${full}/ports`, { name: name.trim(), port: num, endpoint, public: pub });
+    await post(`/boxes/${full}/ports`, { name: name.trim(), port: num, endpoint, public: pub, replace: changes });
     return `Exposed ${name.trim()} (:${num}) on ${node.name}.`;
   };
   return (
-    <Dialog {...dialog} send={send} title="Expose port" code={`Box ${node.name}`} button="Expose" disabled={!valid}>
+    <Dialog {...dialog} send={send} title="Expose port" code={`Box ${node.name}`} button={changes ? "Change" : "Expose"} disabled={!valid}>
       <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" placeholder="http" />
       <Field label="Port" value={port} onChange={(e) => setPort(e.target.value)} {...plain} code="Required" placeholder="8080" />
       {endpoints.length > 1 ? (
         <Select label="Endpoint" value={endpoint} onChange={setEndpoint} options={endpoints.map((ep) => ({ value: ep, label: ep }))} />
       ) : null}
       <Checkbox label="Public (no login required)" checked={pub} onChange={setPub} />
+      {changes ? (
+        <Notice tone="caution">
+          <code>{name.trim()}</code> is now {same.map((p) => `:${p.port}, ${p.public ? "public" : "private"} at ${p.endpoint}`).join("; ")}. This makes it :{num}, {pub ? "public" : "private"} at {[...new Set([...same.map((p) => p.endpoint), endpoint])].join(", ")}.
+        </Notice>
+      ) : null}
     </Dialog>
+  );
+}
+
+// RemovePort stops serving a port of box id at one endpoint.
+function RemovePort({ graph, id, port, remove, ...dialog }) {
+  const [, full] = id.split(":");
+  const box = ownName(full);
+  const send = async () => {
+    await post(`/boxes/${full}/ports/remove`, { name: port.name, endpoint: port.endpoint });
+    return `Unexposed ${port.name} on ${box}.`;
+  };
+  return (
+    <Dialog {...dialog} send={send} title="Unexpose port" code={`Box ${box}`} button="Remove" danger>
+      <p>This stops serving <code>{port.url ?? `${port.name} :${port.port}`}</code> at {port.endpoint}, and deletes the grants for it there. Exposing it again doesn't bring them back.</p>
+    </Dialog>
+  );
+}
+
+// UnexposeButton opens RemovePort.
+function UnexposeButton({ id, port }) {
+  const { name, open } = useContext(View);
+  return (
+    <Button
+      size="xs" variant="ghost" className="icon-btn remove"
+      title={`Unexpose ${port.name}`} aria-label={`Unexpose ${port.name} on ${name(id)}, ${port.endpoint}`}
+      onClick={() => open(RemovePort, { id, port, remove: true })}
+    >
+      <ActionIcon name="remove" />
+    </Button>
   );
 }
 
 // BoxPorts lists exposed and latent (image-defined) ports of a box.
 function BoxPorts({ node }) {
-  const { graph, name, run, open } = useContext(View);
+  const { graph, run, open } = useContext(View);
   const full = node.id.split(":")[1];
-  const exposed = graph.edges.filter((e) => e.kind === "port" && e.to === node.id)
-    .flatMap((edge) => (edge.names ?? []).map((n) => ({ endpoint: name(edge.from), ...n })));
+  const exposed = portsOf(graph, node.id);
   const exposedNames = new Set(exposed.map((p) => p.name));
   const latent = Object.entries(node.imagePorts ?? {})
     .filter(([portName]) => !exposedNames.has(portName))
@@ -1032,13 +1072,7 @@ function BoxPorts({ node }) {
                 </span>
                 <span className="slot-item__meta">{p.name} :{p.port} / {p.endpoint}</span>
               </div>
-              <Button
-                size="xs" variant="ghost" className="icon-btn remove"
-                title={`Unexpose ${p.name}`} aria-label={`Unexpose ${p.name}`}
-                onClick={() => run(`/boxes/${full}/ports/remove`, `Unexposed ${p.name} on ${node.name}.`, { name: p.name, endpoint: p.endpoint })}
-              >
-                <ActionIcon name="remove" />
-              </Button>
+              <UnexposeButton id={node.id} port={p} />
             </li>
           ))}
           {latent.map(([portName, portNum]) => (
@@ -1093,20 +1127,11 @@ function Ports() {
           <Table
             label="Exposed ports" columns={[{ key: "url", label: "URL", width: "45%" }, { key: "box", label: "Box" }, { key: "port", label: "Port" }, { key: "endpoint", label: "Endpoint" }, { key: "actions", label: "Actions" }]}
             rows={ports.map(({ edge, n }) => {
-              const full = edge.to.split(":")[1];
               const ep = name(edge.from);
               return {
                 url: <>{n.url ? <code><a href={n.url} target="_blank" rel="noreferrer">{n.url}</a></code> : "not served"} {n.public ? <Badge tone="caution">Public</Badge> : null}{n.url ? null : <Problem texts={edge.problems?.filter((text) => text.startsWith(`Port ${n.name} `))} />}</>,
                 box: <Link id={edge.to}>{name(edge.to)}</Link>, port: <code>{n.name} :{n.port}</code>, endpoint: <Link id={edge.from}>{ep}</Link>,
-                actions: (
-                  <Button
-                    size="xs" variant="ghost" className="icon-btn remove"
-                    title={`Unexpose ${n.name}`} aria-label={`Unexpose ${n.name} on ${name(edge.to)}`}
-                    onClick={() => run(`/boxes/${full}/ports/remove`, `Unexposed ${n.name} on ${name(edge.to)}.`, { name: n.name, endpoint: ep })}
-                  >
-                    <ActionIcon name="remove" />
-                  </Button>
-                ),
+                actions: <UnexposeButton id={edge.to} port={{ endpoint: ep, ...n }} />,
               };
             })}
           />

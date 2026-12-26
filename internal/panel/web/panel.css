@@ -147,11 +147,12 @@ a { color: var(--info-text); }
 
 /* Docked box shell (adapted from pi-web-cyac) */
 .tty {
-  position: relative; flex: none;
-  display: flex; flex-direction: column; min-height: 120px;
+  position: relative; flex: 0 1 auto;
+  display: flex; flex-direction: column; min-height: 120px; max-height: calc(100vh - 160px);
   border-top: var(--stroke-rule) solid var(--line-strong);
   background: var(--bg);
 }
+.split:has(+ .tty) { min-height: 120px; }
 .tty:focus-within { border-top-color: var(--accent); }
 .tty__grip {
   position: absolute; top: -6px; left: 0; right: 0; height: 10px; z-index: 2;

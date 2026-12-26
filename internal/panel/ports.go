@@ -17,6 +17,8 @@ type portRequest struct {
 	Port     int    `json:"port"`
 	Endpoint string `json:"endpoint"`
 	Public   bool   `json:"public"`
+	// Replace allows changing a port that the box already has.
+	Replace bool `json:"replace"`
 }
 
 func (p *Plugin) endpoints() []string {
@@ -26,7 +28,9 @@ func (p *Plugin) endpoints() []string {
 	return nil
 }
 
-// exposePort exposes a named port of a box on an endpoint.
+// exposePort serves a named port of a box at an endpoint. A name has one number,
+// and is public or not, at all of its endpoints, as with cradle expose. So with
+// Replace, the change is for all of them.
 func (p *Plugin) exposePort(r *http.Request, by map[string]string) error {
 	box := r.PathValue("name")
 	who := by[conf.TenantOf(box)]
@@ -46,22 +50,30 @@ func (p *Plugin) exposePort(r *http.Request, by map[string]string) error {
 		return errors.New("port must be between 1 and 65535")
 	}
 	eps := p.endpoints()
+	if len(eps) == 0 {
+		return errors.New("no endpoints are configured on this host")
+	}
 	if req.Endpoint == "" {
-		if len(eps) == 0 {
-			return errors.New("no endpoints are configured on this host")
-		}
 		req.Endpoint = eps[0]
-	} else if len(eps) > 0 && !slices.Contains(eps, req.Endpoint) {
+	} else if !slices.Contains(eps, req.Endpoint) {
 		return fmt.Errorf("unknown endpoint %q", req.Endpoint)
 	}
-	rule := core.Expose(req.Endpoint, box, req.Name, req.Port, req.Public)
 	err = core.UpdateRules(p.firewall, conf.TenantOf(box), func(all []core.Rule) (add, remove []core.Rule, err error) {
-		for _, old := range all {
-			if old.From == rule.From && old.To.Kind == conf.KindBox && old.To.Name == box && old.Name == req.Name {
-				remove = append(remove, old)
+		add = []core.Rule{core.Expose(req.Endpoint, box, req.Name, req.Port, req.Public)}
+		for _, old := range core.Exposed(all, box) {
+			rule := core.Expose(old.From.Name, box, req.Name, req.Port, req.Public)
+			if old.Name != req.Name || old == rule {
+				continue
+			}
+			if !req.Replace {
+				return nil, nil, fmt.Errorf("%s already has port %s with other settings, at endpoint %s", box, req.Name, old.From.Name)
+			}
+			remove = append(remove, old)
+			if !slices.Contains(add, rule) {
+				add = append(add, rule)
 			}
 		}
-		return []core.Rule{rule}, remove, nil
+		return add, remove, nil
 	})
 	done(err, "port exposed", "by", who, "box", box, "name", req.Name, "port", req.Port, "endpoint", req.Endpoint, "public", req.Public)
 	return err
