@@ -1,6 +1,6 @@
 # Core and Plugins
 
-Status: **proposed**.
+Status: **implemented**.
 
 The daemon is a core and plugins. The core manages state and running boxes, and has no policy: it doesn't know requests, approvals, tokens or MCP. A plugin uses the core. The core never imports a plugin, and plugins never import each other.
 
@@ -21,7 +21,7 @@ interfaces     core (the ones below)
 engine         units   run   render   dns   driver   conf
 ```
 
-`cmd/cradle-proxy` imports only the proxy module, and nothing of the core. A test checks with `go list -deps` that no core package imports a plugin. It covers `internal/core/...` from step 2 on, and `internal/server` from step 7 on.
+`cmd/cradle-proxy` imports only the proxy module, and nothing of the core. A test checks with `go list -deps` that no core package imports a plugin. It covers `internal/core/...` and `internal/server`.
 
 ## Core
 
@@ -68,16 +68,22 @@ type Change struct {
 // follow all of it. The next change tries again.
 var ErrChanged, ErrNotApplied error
 
+// Event is a Change with the states before and after it.
+type Event struct {
+	Change
+	Before, After *State
+}
+
 // Observer has a function for each step of a change. Each can be nil.
 type Observer struct {
 	// Check can refuse a change, such as removing a tenant that has tokens.
-	Check func(Event) error
+	Check func(*Event) error
 	// Remove deletes what a plugin has for what the change removes. It runs
 	// after every Check, and before the change is saved. If it fails, nothing
 	// is saved, and the change can be repeated.
-	Remove func(Event) error
+	Remove func(*Event) error
 	// Changed runs after the change is saved, and before Apply returns.
-	Changed func(Event) error
+	Changed func(*Event) error
 }
 
 type Firewall interface {
@@ -112,13 +118,12 @@ type Boxes interface {
 	Metrics(box string) (api.Metrics, error)
 	BalloonInfo(box string) (driver.BalloonInfo, error)
 	ResizeBalloon(box string, bytes uint64) error
-	// Export and Import read and write the disks of a stopped box.
-	Export(box string) (*Export, error)
-	Import(box string) (*Import, error)
+	// Export and Import read and write the disks of a box. An import is for a
+	// box that is saved after it.
+	Export(box string) (*run.Export, error)
+	Import(box string) (*run.Import, error)
 }
 ```
-
-Each step adds the methods that it uses.
 
 ### Changes
 
@@ -188,7 +193,7 @@ If one plugin needs something of another, it defines an interface for it, and th
 
 To remove a plugin, delete its package, its command file, and its lines in the chain and in `rootCmd`.
 
-Each plugin has its own database, which it creates itself. The core never reads them.
+A plugin that stores something has a database or files of its own, which it creates itself. The core never reads them.
 
 ### `mcp`
 
@@ -226,7 +231,7 @@ type Approvers interface {
 
 Without `Approvers`, there is no page and no link to one, and `cradle request approve` still works.
 
-Boxes connect to it over vsock as today, through `Boxes.Listen`, so `init mcp` and agents' settings stay the same.
+Boxes connect to it over vsock, through `Boxes.Listen`.
 
 A model that decides on requests isn't part of this version. [The access requests spec](access-requests.md#a-decision-model-later) says where it fits.
 
@@ -239,7 +244,7 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
 | `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
-| `export` | `Objects`, `Firewall`, `Boxes`, and a list of `export.Part` for what other plugins have. The chain fills the list. |
+| `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 
 The egress audit isn't a plugin. It runs in the router's processes, not in the daemon.
 
@@ -303,7 +308,7 @@ type LoginMethod interface {
 
 - The first method that returns a result decides, also if the result is an error.
 - The proxy calls `Strip` of every method for every request that it forwards, also for public ports. A box therefore never gets a credential of the proxy, also if another method decided. It still gets all others, because a box can have a login of its own.
-- The order is that of the arguments of `proxy.New(cache, sessions, methods...)`. Sessions come last, so a token in a header counts before a cookie, as today.
+- The order is that of the arguments of `proxy.New(cache, sessions, methods...)`. Sessions come last, so a token in a header counts before a cookie.
 - A request is allowed if a grant matches any of the identities.
 
 What a client gets that isn't allowed:
@@ -317,15 +322,15 @@ What a client gets that isn't allowed:
 
 The login page looks at the session on the root domain. If a grant matches one of its identities, the page signs the browser in to the box and goes on by itself. If none matches, it says so and offers the methods.
 
-The check for other origins is today's: an ambient credential is refused if another origin started the request, except to open a page. A box's page is another origin than the root domain, and than any other box's page. On the root domain, a `POST` that has neither `Sec-Fetch-Site` nor `Origin` is refused as well.
+An ambient credential is refused if another origin started the request, except to open a page. A box's page is another origin than the root domain, and than any other box's page. On the root domain, a `POST` that has neither `Sec-Fetch-Site` nor `Origin` is refused as well.
 
 Below `/__cradle/login/`, the proxy does this check for every request, also for those without a credential, and before it calls `ServeLogin`. The login page can't be shown in a frame.
 
 ### Sessions
 
-Sessions are a method, and every `LoginMethod` uses them. After `done`, the proxy sets a session cookie on the root domain. It then sends the browser to the box's hostname with a one-time ticket, which becomes a cookie for that hostname only. This is today's flow, except for what the cookie contains:
+Sessions are a method, and every `LoginMethod` uses them. After `done`, the proxy sets a session cookie on the root domain. It then sends the browser to the box's hostname with a one-time ticket, which becomes a cookie for that hostname only. For both cookies:
 
-- It contains identities, each with its end, instead of tokens. It has several if the browser signed in more than once.
+- A cookie contains identities, each with its end, instead of tokens. It has several if the browser signed in more than once.
 - The proxy encrypts it with a key that it keeps in its state directory. The hostname is authenticated with it, so a cookie is only valid for the hostname that it was made for.
 - A cookie that has ended or can't be decrypted counts as none. The browser is sent to the login page.
 
@@ -371,7 +376,7 @@ OIDC isn't part of this work, but the interface must support it. It would be one
 | To map people and groups to boxes | `Identity.ID` and `Groups`, and grants for them. It uses an email address only if the provider says it is verified. |
 | A client secret, and access to the provider | It runs in `cradle-proxy`, which has internet access and no privileges. |
 
-It should use `github.com/coreos/go-oidc` to check ID tokens. Removing someone from a group takes effect when their session ends. Removing a grant takes effect with the next refresh of the state (see below). Connections that are already open stay open, as today.
+It should use `github.com/coreos/go-oidc` to check ID tokens. Removing someone from a group takes effect when their session ends. Removing a grant takes effect with the next refresh of the state (see below). Connections that are already open stay open.
 
 ## Links
 
@@ -450,8 +455,8 @@ This removes `MultiBackend`, `TunnelBackend`, `Connector`, `/v1/endpoints`, the 
 - Two hosts can't share one root domain on a VPS. Each needs its own, such as `home.example.com`.
 - The domain is set on both hosts, instead of being learned from the VPS.
 - `cradle edge status` is removed. The proxy logs its sessions.
-- The daemon believes the proxy about who approves a request. Today, it checks the approver's token itself. A proxy that was taken over can approve only after an approver visited it, because it sees their token. After this change, it can approve at any time. With OIDC, only the proxy sees the login. This applies only to the proxy of the `--pages` endpoint.
-- A valid token in `Authorization` that has no grant for the box is refused, also if the browser has a session. Today, the session is used.
+- The daemon believes the proxy about who approves a request. Before, it checked the approver's token itself. A proxy that was taken over could approve only after an approver visited it, because it saw their token. Now it can approve at any time. With OIDC, only the proxy sees the login. This applies only to the proxy of the `--pages` endpoint.
+- A valid token in `Authorization` that has no grant for the box is refused, also if the browser has a session. Before, the session was used.
 - The URLs of an endpoint are shown also while its relay isn't connected. If a port has several URLs, those outside `.internal` come first, and then the order of `--endpoint` decides.
 - Existing tokens and browser sessions stop working once.
 

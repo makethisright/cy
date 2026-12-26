@@ -3,9 +3,12 @@ package credential
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
@@ -63,20 +66,52 @@ func (p *Plugin) remove(e *core.Event) error {
 		if k.Kind != conf.KindBox {
 			continue
 		}
-		creds, err := p.store.List(conf.TenantOf(k.Name))
+		creds, err := p.own(k.Name)
 		if err != nil {
 			return err
 		}
 		for _, c := range creds {
-			if c.Box != k.Name {
-				continue
-			}
 			if err := p.store.Remove(c.Scope, c.Name); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// own are the credentials of box itself, without its tenant's.
+func (p *Plugin) own(box string) ([]Info, error) {
+	all, err := p.store.List(conf.TenantOf(box))
+	return slices.DeleteFunc(all, func(i Info) bool { return i.Box != box }), err
+}
+
+// The plugin is an export.Part: an export can have the box's own credentials.
+
+func (p *Plugin) ExportName() string { return "credentials" }
+
+func (p *Plugin) ExportFiles(box string) (map[string][]byte, error) {
+	creds, err := p.own(box)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{}
+	for _, c := range creds {
+		if out[c.Name], err = p.store.Get(c.Scope, c.Name); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (p *Plugin) ImportFiles(box string, files map[string][]byte) error {
+	return p.change("", box, func(sc Scope) (failed error) {
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			if err := p.store.Set(sc, name, files[name]); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
+			}
+		}
+		return failed
+	})
 }
 
 func (p *Plugin) files(box string) ([]core.File, error) {

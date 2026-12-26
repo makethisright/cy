@@ -1,4 +1,4 @@
-package server
+package export
 
 import (
 	"bytes"
@@ -8,15 +8,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/archive"
-	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
-	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/run"
 )
@@ -25,7 +26,7 @@ import (
 //
 //	box.ini          the box's settings (conf.Object.String)
 //	route.json       its exposed ports, if it has any (route)
-//	credentials/<n>  its own credentials, if asked for
+//	<part>/<n>       what each Part has for it, if asked for
 //	box/             its dataset's own files, as zfs send (see run.Export)
 //	disk/<disk>/     each of its disks (root, data, prev), as zfs send
 //
@@ -33,18 +34,14 @@ import (
 // address, and tokens are made anew.
 
 // export streams box {name} as an export file.
-func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+func (p *Plugin) export(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if err := s.hasBox(name); err != nil {
-		httpapi.Reply(w, nil, err)
-		return
-	}
-	files, err := s.exportFiles(name, r.URL.Query().Get("credentials") == "yes")
+	files, err := p.exportFiles(name, r.URL.Query())
 	if err != nil {
 		httpapi.Reply(w, nil, err)
 		return
 	}
-	exp, err := s.Run.ExportBox(name)
+	exp, err := p.boxes.Export(name)
 	if err != nil {
 		httpapi.Reply(w, nil, err)
 		return
@@ -117,10 +114,14 @@ func (rt route) rules(name, defaultEndpoint string) ([]core.Rule, error) {
 	return out, nil
 }
 
-// exportFiles are the files of box name's export, all but its dataset.
-func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
-	st, err := s.Objects.Load()
+// exportFiles are the files of box name's export, all but its dataset. asked
+// says which parts it has.
+func (p *Plugin) exportFiles(name string, asked url.Values) ([]file, error) {
+	st, err := p.objects.Load()
 	if err != nil {
+		return nil, err
+	}
+	if _, err := st.Box(name); err != nil {
 		return nil, err
 	}
 	o, err := st.Object(conf.KindBox, name)
@@ -135,23 +136,17 @@ func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
 		}
 		files = append(files, file{"route.json", data})
 	}
-	if !credentials {
-		return files, nil
-	}
-	tenant := conf.TenantOf(name)
-	infos, err := s.Credentials.List(tenant)
-	if err != nil {
-		return nil, err
-	}
-	for _, i := range infos {
-		if i.Box != name {
+	for _, part := range p.parts {
+		if asked.Get(part.ExportName()) != "yes" {
 			continue
 		}
-		data, err := s.Credentials.Get(credential.Scope{Tenant: tenant, Box: name}, i.Name)
+		its, err := part.ExportFiles(name)
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, file{"credentials/" + i.Name, data})
+		for _, n := range slices.Sorted(maps.Keys(its)) {
+			files = append(files, file{part.ExportName() + "/" + n, its[n]})
+		}
 	}
 	return files, nil
 }
@@ -160,7 +155,7 @@ func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
 // as ?name= says (in any tenant there is), or as it was exported.
 // ?machine_id=new gives it a machine ID of its own, and ?host_keys=new
 // new SSH host keys.
-func (s *Server) importBox(r *http.Request) (any, error) {
+func (p *Plugin) importBox(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	for _, k := range []string{"machine_id", "host_keys"} {
 		if v := q.Get(k); v != "" && v != "keep" && v != "new" {
@@ -168,26 +163,26 @@ func (s *Server) importBox(r *http.Request) (any, error) {
 		}
 	}
 	id := run.Identity{NewMachineID: q.Get("machine_id") == "new", NewHostKeys: q.Get("host_keys") == "new"}
-	s.importMu.Lock()
-	defer s.importMu.Unlock()
-	name, err := s.importFile(r.Body, q.Get("name"), id)
+	p.importMu.Lock()
+	defer p.importMu.Unlock()
+	name, err := p.importFile(r.Body, q.Get("name"), id)
 	return api.Imported{Name: name}, err
 }
 
-func (s *Server) importFile(body io.Reader, name string, id run.Identity) (string, error) {
+func (p *Plugin) importFile(body io.Reader, name string, id run.Identity) (string, error) {
 	a, err := archive.NewReader(body)
 	if err != nil {
 		return "", err
 	}
 	id.From = a.Manifest.Name
 	name = cmp.Or(name, id.From)
-	if err := s.importable(name); err != nil {
+	if err := p.importable(name); err != nil {
 		return "", err
 	}
 	var (
 		decl  *conf.Object
 		rules []core.Rule
-		creds = map[string][]byte{}
+		files = map[string]map[string][]byte{} // of the parts, by part
 		imp   *run.Import
 
 		notApplied error
@@ -201,20 +196,22 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 			if err != nil {
 				return err
 			}
-			switch cred, isCred := strings.CutPrefix(entry, "credentials/"); {
+			folder, n, _ := strings.Cut(entry, "/") // of a part, if n is set
+			switch {
 			case imp != nil:
 				err = imp.Receive(entry, r)
 			case entry == "box.ini":
-				decl, err = s.readBox(name, r)
+				decl, err = p.readBox(name, r)
 			case entry == "route.json" && decl != nil:
-				rules, err = s.readRoute(*decl, r)
-			case isCred && box.ValidCredential(cred):
-				if creds[cred], err = archive.ReadFile(r); err == nil && len(creds[cred]) > credential.MaxSize {
-					err = fmt.Errorf("%d bytes, more than %d", len(creds[cred]), credential.MaxSize)
+				rules, err = p.readRoute(*decl, r)
+			case n != "" && slices.ContainsFunc(p.parts, func(part Part) bool { return part.ExportName() == folder }):
+				if files[folder] == nil {
+					files[folder] = map[string][]byte{}
 				}
+				files[folder][n], err = archive.ReadFile(r)
 			case entry == "box" && decl != nil:
 				// The rest is checked: the disks come last.
-				if imp, err = s.Run.ImportBox(name); err == nil {
+				if imp, err = p.boxes.Import(name); err == nil {
 					err = imp.Receive(entry, r)
 				}
 			default:
@@ -230,7 +227,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 		if err := imp.Finish(a.Manifest.Snapshot, id); err != nil {
 			return err
 		}
-		notApplied, err = s.adopt(*decl, rules, creds)
+		notApplied, err = p.save(*decl, rules, files)
 		return err
 	}()
 	if err != nil {
@@ -245,7 +242,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 
 // readBox reads an export's box.ini as box name, and checks that it can
 // be added.
-func (s *Server) readBox(name string, r io.Reader) (*conf.Object, error) {
+func (p *Plugin) readBox(name string, r io.Reader) (*conf.Object, error) {
 	data, err := archive.ReadFile(r)
 	if err != nil {
 		return nil, err
@@ -255,12 +252,12 @@ func (s *Server) readBox(name string, r io.Reader) (*conf.Object, error) {
 		return nil, err
 	}
 	o := conf.Object{Kind: conf.KindBox, Name: name, Settings: settings}
-	return &o, s.Objects.Check(core.Change{Put: []conf.Object{o}})
+	return &o, p.objects.Check(core.Change{Put: []conf.Object{o}})
 }
 
 // readRoute reads an export's route.json as the rules to box decl, and checks
 // that they can be added with it.
-func (s *Server) readRoute(decl conf.Object, r io.Reader) ([]core.Rule, error) {
+func (p *Plugin) readRoute(decl conf.Object, r io.Reader) ([]core.Rule, error) {
 	data, err := archive.ReadFile(r)
 	if err != nil {
 		return nil, err
@@ -277,20 +274,20 @@ func (s *Server) readRoute(decl conf.Object, r io.Reader) ([]core.Rule, error) {
 			return nil, fmt.Errorf("public port %q isn't exposed", n)
 		}
 	}
-	rules, err := rt.rules(decl.Name, s.DefaultEndpoint)
+	rules, err := rt.rules(decl.Name, p.defaultEndpoint)
 	if err != nil {
 		return nil, err
 	}
-	return rules, s.Objects.Check(core.Change{Put: []conf.Object{decl}, AddRules: rules})
+	return rules, p.objects.Check(core.Change{Put: []conf.Object{decl}, AddRules: rules})
 }
 
 // importable fails unless a box can be imported as name: nothing on the
 // host has that name yet.
-func (s *Server) importable(name string) error {
+func (p *Plugin) importable(name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
-	st, err := s.Objects.Load()
+	st, err := p.objects.Load()
 	if err != nil {
 		return err
 	}
@@ -298,45 +295,41 @@ func (s *Server) importable(name string) error {
 		return err
 	}
 	if _, err := st.Object(conf.KindBox, name); err == nil {
-		return fmt.Errorf("box %s already exists", name)
+		return errExists(name)
 	}
-	infos, err := s.Credentials.List(conf.TenantOf(name))
-	if err != nil {
-		return err
-	}
-	for _, i := range infos {
-		if i.Box == name {
-			return fmt.Errorf("%s still has credential %s: cradle credential rm", name, i.Name)
+	for _, part := range p.parts {
+		files, err := part.ExportFiles(name)
+		if err != nil {
+			return err
+		}
+		if len(files) > 0 {
+			return fmt.Errorf("a removed box %s still has %s: import it under another name", name, part.ExportName())
 		}
 	}
 	return nil
 }
 
-// adopt saves what an imported box keeps outside its dataset: its
-// credentials, and its settings and rules, which make it a box.
-// notApplied is why the host doesn't follow what was saved.
-func (s *Server) adopt(decl conf.Object, rules []core.Rule, creds map[string][]byte) (notApplied, err error) {
-	name := decl.Name
-	sc := credential.Scope{Tenant: conf.TenantOf(name), Box: name}
-	defer func() {
-		if err != nil {
-			for c := range creds {
-				s.Credentials.Remove(sc, c)
-			}
+// save makes a box of what was imported. files are those of its parts, by the
+// part's name. notApplied is what doesn't follow, or isn't saved, although the
+// box is.
+func (p *Plugin) save(decl conf.Object, rules []core.Rule, files map[string]map[string][]byte) (notApplied, err error) {
+	_, after, err := core.Update(p.objects, func(st *core.State) (core.Change, error) {
+		if _, err := st.Object(decl.Kind, decl.Name); err == nil {
+			return core.Change{}, errExists(decl.Name)
 		}
-	}()
-	for c, data := range creds {
-		if err := s.Credentials.Set(sc, c, data); err != nil {
-			return nil, err
-		}
-	}
-	_, after, err := core.Update(s.Objects, func(st *core.State) (core.Change, error) {
-		c, err := addNew(decl)(st)
-		c.AddRules = rules
-		return c, err
+		return core.Change{Put: []conf.Object{decl}, AddRules: rules}, nil
 	})
 	if after == nil {
 		return nil, err
 	}
+	for _, part := range p.parts {
+		if its := files[part.ExportName()]; its != nil {
+			if failed := part.ImportFiles(decl.Name, its); failed != nil {
+				err = errors.Join(err, fmt.Errorf("box %s is imported, but not all of its %s: %w", decl.Name, part.ExportName(), failed))
+			}
+		}
+	}
 	return err, nil
 }
+
+func errExists(box string) error { return fmt.Errorf("box %s already exists", box) }

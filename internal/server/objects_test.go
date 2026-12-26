@@ -277,7 +277,7 @@ func TestRemoveBox(t *testing.T) {
 	setUp := func(name string) {
 		t.Helper()
 		mustCall(t, h, "PUT", "/v1/boxes/"+name+"/route", api.Expose{Ports: map[string]int{"web": 80}}, nil)
-		if err := s.Credentials.Set(credential.Scope{Tenant: "default", Box: name}, "ssh", []byte("x")); err != nil {
+		if err := credentials(s).Set(credential.Scope{Tenant: "default", Box: name}, "ssh", []byte("x")); err != nil {
 			t.Fatal(err)
 		}
 		mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Allow: api.Allow{Box: name}}, nil)
@@ -286,7 +286,7 @@ func TestRemoveBox(t *testing.T) {
 		t.Helper()
 		var ts []api.Token
 		mustCall(t, h, "GET", "/v1/tokens", nil, &ts)
-		cs, err := s.Credentials.List("default")
+		cs, err := credentials(s).List("default")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +307,7 @@ func TestRemoveBox(t *testing.T) {
 	if toks, creds := left(); toks != 1 || creds != 1 {
 		t.Errorf("after purge: %d tokens, %d credentials", toks, creds)
 	}
-	if _, ok, _ := s.Credentials.For("default", "a", "ssh"); ok {
+	if _, ok, _ := credentials(s).For("default", "a", "ssh"); ok {
 		t.Error("a's credential is left")
 	}
 	calls, _ := os.ReadFile(log)
@@ -324,13 +324,13 @@ func TestTenants(t *testing.T) {
 	if mustCall(t, h, "GET", "/v1/tenants", nil, &all); !slices.Equal(all, []string{"default", "lab"}) {
 		t.Errorf("tenants %v", all)
 	}
-	if err := s.Credentials.Set(credential.Scope{Tenant: "lab"}, "key", []byte("x")); err != nil {
+	if err := credentials(s).Set(credential.Scope{Tenant: "lab"}, "key", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	if got := refused(t, s, "DELETE", "/v1/tenants/lab", nil); got != "tenant lab still has credential key" {
 		t.Errorf("got %q", got)
 	}
-	if err := s.Credentials.Remove(credential.Scope{Tenant: "lab"}, "key"); err != nil {
+	if err := credentials(s).Remove(credential.Scope{Tenant: "lab"}, "key"); err != nil {
 		t.Fatal(err)
 	}
 	var tok api.Token

@@ -14,6 +14,7 @@ import (
 	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/run"
 )
 
 // Objects are the tenants, networks, services and boxes.
@@ -115,6 +116,10 @@ type Boxes interface {
 	Metrics(box string) (api.Metrics, error)
 	BalloonInfo(box string) (driver.BalloonInfo, error)
 	ResizeBalloon(box string, bytes uint64) error
+	// Export and Import read and write the disks of a box. An import is for a
+	// box that is saved after it.
+	Export(box string) (*run.Export, error)
+	Import(box string) (*run.Import, error)
 }
 
 // File is a file that the daemon writes into a box.
