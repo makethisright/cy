@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,12 +67,13 @@ func Load(certFile, keyFile string) (*CA, error) {
 }
 
 // LoadOrCreate loads dir/ca.crt and dir/ca.key, first generating them if
-// ca.crt doesn't exist (a key without it is a CA nobody trusts yet). A generated CA is name-constrained to domain and its
+// ca.crt doesn't exist (a key without it is a CA nobody trusts yet). A
+// generated CA is name-constrained to domains (in lower case) and their
 // subdomains, so trusting it can't vouch for any other site.
-func LoadOrCreate(dir, domain string) (*CA, error) {
+func LoadOrCreate(dir string, domains ...string) (*CA, error) {
 	certFile, keyFile := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")
 	if _, err := os.Stat(certFile); errors.Is(err, os.ErrNotExist) {
-		if err := create(dir, certFile, keyFile, domain); err != nil {
+		if err := create(dir, certFile, keyFile, domains); err != nil {
 			return nil, fmt.Errorf("local CA: %w", err)
 		}
 	}
@@ -79,13 +81,16 @@ func LoadOrCreate(dir, domain string) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c := ca.cert.PermittedDNSDomains; len(c) > 0 && !strings.EqualFold(c[0], domain) {
-		return nil, fmt.Errorf("local CA: %s only covers %s, not %s; delete %s to make a new one", certFile, c[0], domain, dir)
+	covers := ca.cert.PermittedDNSDomains
+	for _, d := range domains {
+		if len(covers) > 0 && !slices.Contains(covers, d) {
+			return nil, fmt.Errorf("local CA: %s only covers %s, not %s; delete %s to make a new one", certFile, strings.Join(covers, ", "), d, dir)
+		}
 	}
 	return ca, nil
 }
 
-func create(dir, certFile, keyFile, domain string) error {
+func create(dir, certFile, keyFile string, domains []string) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
@@ -93,7 +98,7 @@ func create(dir, certFile, keyFile, domain string) error {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:                serial(),
-		Subject:                     pkix.Name{CommonName: "cradle local CA for " + domain},
+		Subject:                     pkix.Name{CommonName: "cradle local CA for " + domains[0]},
 		NotBefore:                   now.Add(-time.Hour),
 		NotAfter:                    now.AddDate(10, 0, 0),
 		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -101,7 +106,7 @@ func create(dir, certFile, keyFile, domain string) error {
 		IsCA:                        true,
 		MaxPathLenZero:              true,
 		PermittedDNSDomainsCritical: true,
-		PermittedDNSDomains:         []string{domain},
+		PermittedDNSDomains:         domains,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {

@@ -11,32 +11,9 @@ import (
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
-	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/driver"
-	"github.com/makethisright/cradle/internal/proxy"
 )
-
-func TestBoxInfo(t *testing.T) {
-	boxInfo := func(name, domain string, rules ...core.Rule) api.BoxInfo {
-		return boxInfoForEndpoints(name, domain, []endpoint{{EndpointStatus: api.EndpointStatus{Name: proxy.LocalEdge, Domain: strings.ToLower(domain), Active: true}}}, rules)
-	}
-	got := boxInfo("dev", "example.com", core.Expose(proxy.LocalEdge, "dev", "pi", 8787, false))
-	want := api.BoxInfo{
-		Name: "dev", Tenant: "default", Domain: "example.com", Internal: "dev.cyac.internal",
-		Ports: map[string]api.BoxPort{"pi": {Port: 8787, Host: "pi.dev.example.com", URL: "https://pi.dev.example.com/"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %+v, want %+v", got, want)
-	}
-	got = boxInfo("dev.acme", "example.com", core.Expose(proxy.LocalEdge, "dev.acme", "pi", 8787, false))
-	if got.Name != "dev" || got.Tenant != "acme" || got.Internal != "dev.cyac.internal" || got.Ports["pi"].Host != "pi.dev.acme.example.com" {
-		t.Errorf("tenant box: got %+v", got)
-	}
-	if got := boxInfo("dev", "example.com"); got.Ports == nil || len(got.Ports) != 0 {
-		t.Errorf("unexposed: got ports %v, want {}", got.Ports)
-	}
-}
 
 type fakeFileRuntime struct {
 	driver.Runtime

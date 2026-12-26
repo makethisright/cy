@@ -153,7 +153,7 @@ type requestResult struct {
 	Reason  string   `json:"reason"`
 	By      string   `json:"decided_by,omitempty"`
 	Note    string   `json:"note,omitempty" jsonschema:"why it was decided this way, or is still pending"`
-	URL     string   `json:"url" jsonschema:"where a person approves it"`
+	URL     string   `json:"url,omitempty" jsonschema:"where a person approves it"`
 	Next    string   `json:"next,omitempty" jsonschema:"what to do now"`
 }
 
@@ -165,6 +165,9 @@ func toResult(r api.Request) requestResult {
 	switch r.Status {
 	case api.Pending:
 		v.Next = "Give the url to your user, who has to open it and approve. Then call check_request with this id."
+		if r.URL == "" {
+			v.Next = fmt.Sprintf("Ask your user to run `cradle request approve %d` on the host. Then call check_request with this id.", r.ID)
+		}
 	case api.Approved:
 		v.Next = "The names resolve now, unless a route was removed since. Try again."
 	case api.Denied:

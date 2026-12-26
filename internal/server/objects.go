@@ -53,56 +53,6 @@ func (s *Server) hasTenant(name string) error {
 	return st.HasTenant(name)
 }
 
-// checkChange refuses to remove a tenant with tokens, which would otherwise be
-// those of a later tenant of that name.
-func (s *Server) checkChange(e *core.Event) error {
-	if len(e.RemoveTenants) == 0 {
-		return nil
-	}
-	toks, err := s.Tokens.List()
-	if err != nil {
-		return err
-	}
-	for _, t := range toks {
-		if slices.Contains(e.RemoveTenants, t.Tenant) {
-			return fmt.Errorf("tenant %s still has token %d", t.Tenant, t.ID)
-		}
-	}
-	return nil
-}
-
-// removed deletes the tokens of the ports that no endpoint serves after e, and
-// of the boxes that it purges.
-func (s *Server) removed(e *core.Event) error {
-	kept := map[string][]string{} // the ports of each box
-	for _, r := range e.After.Exposed("") {
-		kept[r.To.Name] = append(kept[r.To.Name], r.Name)
-	}
-	for _, r := range e.Before.Exposed("") {
-		box := r.To.Name
-		if slices.Contains(kept[box], r.Name) {
-			continue
-		}
-		if n, err := s.Tokens.DropPorts(box, kept[box]); err != nil {
-			return err
-		} else if n > 0 {
-			slog.Info("deleted port tokens", "box", box, "count", n, "kept_ports", kept[box])
-		}
-	}
-	if !e.Purge {
-		return nil
-	}
-	for _, k := range e.Remove {
-		if k.Kind != conf.KindBox {
-			continue
-		}
-		if err := s.Tokens.DropBox(k.Name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // object is the kind and name that r is about.
 func object(r *http.Request) (kind, name string, err error) {
 	kind, name = r.PathValue("kind"), r.PathValue("name")

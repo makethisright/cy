@@ -12,7 +12,7 @@ import (
 
 func TestLocalCA(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ca")
-	ca, err := LoadOrCreate(dir, "boxes.example.com")
+	ca, err := LoadOrCreate(dir, "boxes.example.com", "boxes.internal")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestLocalCA(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(ca.PEM())
 
-	for _, host := range []string{"app.web.boxes.example.com", "boxes.example.com"} {
+	for _, host := range []string{"app.web.boxes.example.com", "boxes.example.com", "app.web.boxes.internal"} {
 		c, err := ca.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
 		if err != nil {
 			t.Fatal(err)
@@ -60,7 +60,7 @@ func TestLocalCA(t *testing.T) {
 	if same.Fingerprint() != ca.Fingerprint() {
 		t.Error("CA was made again")
 	}
-	if _, err := LoadOrCreate(dir, "other.example.com"); err == nil {
+	if _, err := LoadOrCreate(dir, "boxes.example.com", "other.example.com"); err == nil {
 		t.Error("loaded a CA constrained to another domain")
 	}
 	if _, err := Load(filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")); err != nil {

@@ -98,7 +98,7 @@ type Boxes interface {
 	// Image has the defaults of the image that the box's disk was made from,
 	// such as its ports and the credentials it asks for.
 	Image(box string) *box.Record
-	Dial(ctx context.Context, box string, port uint16) (net.Conn, error)
+	Dial(box string, port uint16) (net.Conn, error)
 	// Listen takes the connections that the box makes to a vsock port.
 	Listen(box string, port uint32) (net.Listener, error)
 	// AddFiles has fn say which files each running box should have. SyncFiles
@@ -215,8 +215,8 @@ The plugin doesn't know how its page is served, or how visitors sign in:
 package mcp
 
 type Approvers interface {
-	// Approver returns who sent r, if they can approve for tenant.
-	Approver(r *http.Request, tenant string) (who string, ok bool)
+	// Approver returns who sent r, by each tenant that they can approve for.
+	Approver(r *http.Request) (map[string]string, error)
 	// URL is where visitors find a path of the plugins' pages.
 	URL(path string) string
 }
@@ -430,7 +430,7 @@ cradle daemon --endpoint local=https://boxes.internal --endpoint public=https://
 No code compares an endpoint's name:
 
 - The first `--endpoint` is the default of `cradle expose` and `cradle token create`. With `--allow approve`, the default is the endpoint of `--pages`.
-- `--pages <endpoint>` is where plugins serve their pages, by default the first one. The links of the others refuse `Pages`. The approval page is therefore not on the internet unless you say so.
+- `--pages <endpoint>` is where plugins serve their pages. The links of the others refuse `Pages`. Without `--pages`, there are none. The approval page is therefore not on the internet unless you say so. The NixOS module uses the endpoint of `proxy.domain`, if that is set.
 
 This removes `MultiBackend`, `TunnelBackend`, `Connector`, `/v1/endpoints`, the attach and detach calls, and every `Edge` and `Peer` field.
 

@@ -51,6 +51,7 @@ buildGoModule {
     "cmd/cradle"
     "cmd/cradle-init"
     "cmd/cradle-inject"
+    "cmd/cradle-proxy"
     "cmd/cradle-wg"
   ];
   # cradle-init runs before, and beside, any image, so it must be static.
@@ -61,7 +62,7 @@ buildGoModule {
     installShellFiles
   ];
   preBuild = ''
-    install -Dm644 -t internal/proxy/pages ${pages}/${theme}/*.html
+    install -Dm644 -t internal/pages/html ${pages}/${theme}/*.html
   '';
   # Completion scripts ask `cradle __complete` for box, port, tenant, token
   # and credential names when they run, so they need no rebuild.

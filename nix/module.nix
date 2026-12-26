@@ -12,91 +12,106 @@ self:
 
 let
   cfg = config.services.cradle;
-  edgeServe = cfg.edge.serve;
-  edgeConnects = lib.filterAttrs (_: ec: ec.enable) cfg.edge.connect;
-  hasEdgeConnect = edgeConnects != { };
   localCA = cfg.proxy.localCA;
   ownCA = localCA.enable && localCA.certFile != null;
-  edgeDomain = if edgeServe.domain != null then edgeServe.domain else cfg.proxy.domain;
-  edgePeerArgs = lib.concatLists (
-    lib.mapAttrsToList (name: pin: [
-      "--peer"
-      "${name}=${pin}"
-    ]) edgeServe.peers
-  );
-  portArgs = [
-    "--http-port"
-    (toString cfg.proxy.httpPort)
-    "--https-port"
-    (toString cfg.proxy.httpsPort)
-  ];
+  tunnel = cfg.proxy.tunnel;
+  hasLocal = cfg.enable && cfg.proxy.domain != null;
+  hasTunnel = tunnel.peers != { };
+  hasProxy = hasLocal || cfg.proxy.sites != { };
+  # The daemon's, with the default one first.
+  endpoints =
+    lib.optional hasLocal {
+      name = "local";
+      inherit (cfg.proxy) domain httpsPort;
+    }
+    ++ lib.mapAttrsToList (name: relay: {
+      inherit name;
+      inherit (relay) domain httpsPort;
+    }) cfg.relays;
+  # Only the group of an endpoint, that of its proxy or relay, can use its
+  # socket.
+  linkGroup = name: "cradle-link-${name}";
+  linkSocket = name: "/run/cradle/links/${name}.sock";
   cyac = config.services.cyac or { enable = false; };
-  proxyExecStart =
-    if edgeServe.enable then
-      lib.escapeShellArgs (
-        [
-          (lib.getExe cfg.package)
-          "edge"
-          "serve"
-          "--domain"
-          edgeDomain
-          "--key"
-          "%d/edge.key"
-        ]
-        ++ portArgs
-        ++ lib.optionals cfg.enable [
-          "--broker"
-          "/run/cradle/proxy.sock"
-        ]
-        ++ lib.optionals (edgeServe.tunnelName != null) [
-          "--tunnel-name"
-          edgeServe.tunnelName
-        ]
-        ++ lib.optionals (edgeServe.tunnelListen != null) [
-          "--tunnel-listen"
-          edgeServe.tunnelListen
-        ]
-        ++ edgePeerArgs
-        ++ lib.optionals (!localCA.enable && config.security.acme.defaults.email != null) [
-          "--acme-email"
-          config.security.acme.defaults.email
-        ]
-        ++ lib.optional (localCA.enable && localCA.certFile == null) "--local-ca"
-        ++ lib.optionals ownCA [
-          "--ca-cert"
-          "%d/ca.crt"
-          "--ca-key"
-          "%d/ca.key"
-        ]
-      )
-    else
-      lib.escapeShellArgs (
-        [
-          (lib.getExe cfg.package)
-          "proxy"
-          "--domain"
-          cfg.proxy.domain
-        ]
-        ++ portArgs
-        ++ lib.optionals (!localCA.enable && config.security.acme.defaults.email != null) [
-          "--acme-email"
-          config.security.acme.defaults.email
-        ]
-        ++ lib.optional (localCA.enable && localCA.certFile == null) "--local-ca"
-        # %d is the unit's credentials directory.
-        ++ lib.optionals ownCA [
-          "--ca-cert"
-          "%d/ca.crt"
-          "--ca-key"
-          "%d/ca.key"
-        ]
-      );
+  proxyExe = lib.getExe' cfg.package "cradle-proxy";
+  # %d is the unit's credentials directory.
+  proxyExecStart = lib.escapeShellArgs (
+    [
+      proxyExe
+      "serve"
+      "--http-port"
+      (toString cfg.proxy.httpPort)
+      "--https-port"
+      (toString cfg.proxy.httpsPort)
+    ]
+    ++ lib.optionals hasLocal [
+      "--site"
+      "${cfg.proxy.domain}=unix:${linkSocket "local"}"
+    ]
+    ++ lib.concatLists (
+      lib.mapAttrsToList (domain: peer: [
+        "--site"
+        "${domain}=peer:${peer}"
+      ]) cfg.proxy.sites
+    )
+    ++ lib.optionals hasTunnel [
+      "--tunnel"
+      "${tunnel.address}:${toString tunnel.port}"
+      "--key"
+      "%d/tunnel.key"
+    ]
+    ++ lib.concatLists (
+      lib.mapAttrsToList (name: pin: [
+        "--peer"
+        "${name}=${pin}"
+      ]) tunnel.peers
+    )
+    ++ lib.optionals (!localCA.enable && config.security.acme.defaults.email != null) [
+      "--acme-email"
+      config.security.acme.defaults.email
+    ]
+    ++ lib.optional (localCA.enable && localCA.certFile == null) "--local-ca"
+    ++ lib.optionals ownCA [
+      "--ca-cert"
+      "%d/ca.crt"
+      "--ca-key"
+      "%d/ca.key"
+    ]
+  );
   proxyCredentials =
     lib.optionals ownCA [
       "ca.crt:${localCA.certFile}"
       "ca.key:${localCA.keyFile}"
     ]
-    ++ lib.optional edgeServe.enable "edge.key:${edgeServe.keyFile}";
+    ++ lib.optional hasTunnel "tunnel.key:${tunnel.keyFile}";
+  # Of the units that face other hosts.
+  hardening = {
+    NoNewPrivileges = true;
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectKernelLogs = true;
+    ProtectControlGroups = true;
+    ProtectClock = true;
+    ProtectHostname = true;
+    ProtectProc = "invisible";
+    RestrictAddressFamilies = [
+      "AF_UNIX"
+      "AF_INET"
+      "AF_INET6"
+    ];
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    LockPersonality = true;
+    MemoryDenyWriteExecute = true;
+    SystemCallArchitectures = "native";
+    SystemCallFilter = [ "@system-service" ];
+    Restart = "on-failure";
+  };
   # For the generated cradle-box@ units: added to them, not replacing them.
   boxDropin = {
     overrideStrategy = "asDropin";
@@ -166,11 +181,13 @@ in
 
     proxy = {
       domain = lib.mkOption {
-        type = lib.types.str;
+        type = lib.types.nullOr lib.types.str;
+        default = null;
         example = "boxes.example.com";
         description = ''
-          Root domain for exposed boxes: `cradle expose web app=8000`
-          serves https://app.web.<domain>. Point a wildcard DNS record
+          Root domain for the exposed ports of this host's boxes: `cradle
+          expose web app=8000` serves https://app.web.<domain>. It is the
+          endpoint `local`, the default one. Point a wildcard DNS record
           (*.<domain>) at this host. The proxy gets Let's Encrypt
           certificates on demand, using security.acme.defaults.email when
           set; it requires security.acme.acceptTerms, unless localCA is on.
@@ -180,7 +197,7 @@ in
       httpPort = lib.mkOption {
         type = lib.types.port;
         default = 80;
-        description = "Port the proxy, or the edge, redirects HTTP on.";
+        description = "Port the proxy redirects HTTP on.";
       };
 
       httpsPort = lib.mkOption {
@@ -188,9 +205,9 @@ in
         default = 443;
         example = 8443;
         description = ''
-          Port the proxy, or the edge, serves HTTPS on; the links cradle
-          prints include it. Let's Encrypt only connects to 80 and 443, so
-          other ports need localCA.
+          Port the proxy serves HTTPS on; the links cradle prints include it.
+          Let's Encrypt only connects to 80 and 443, so other ports need
+          localCA.
         '';
       };
 
@@ -210,7 +227,7 @@ in
         enable = lib.mkEnableOption ''
           certificates from a local CA instead of Let's Encrypt, for hosts
           without internet access. Without certFile and keyFile, the proxy
-          makes a CA on first start, limited to the root domain, in
+          makes a CA on first start, limited to its root domains, in
           /var/lib/cradle-proxy/ca. Clients trust it by fetching
           http://<domain>/ca.crt and checking it against the SHA-256 the
           proxy logs'';
@@ -237,43 +254,44 @@ in
       openFirewall = lib.mkOption {
         type = lib.types.bool;
         default = false;
-        description = "Open httpPort and httpsPort.";
+        description = "Open httpPort, httpsPort and, with peers, tunnel.port.";
       };
-    };
 
-    edge = {
-      serve = {
-        enable = lib.mkEnableOption ''
-          serving as a remote cradle edge proxy. Can run standalone (with
-          services.cradle.enable = false, no ZFS or daemon needed) or combined
-          with a local cradle node so one :80/:443 proxy serves both local boxes
-          and tunneled peers'';
+      sites = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = {
+          "home.example.com" = "home";
+        };
+        description = ''
+          Root domains to serve for the boxes of other hosts, each with the
+          peer of tunnel.peers that has them. This works without
+          services.cradle.enable, on a host without boxes or ZFS. No domain
+          may be below another one.
+        '';
+      };
 
-        domain = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          example = "edge.example.com";
-          description = "Root domain served by the edge. Defaults to services.cradle.proxy.domain when services.cradle.enable is true.";
+      tunnel = {
+        address = lib.mkOption {
+          type = lib.types.str;
+          default = "";
+          example = "10.77.0.1";
+          description = "Address that the relays of other hosts connect to (all if empty). An IPv6 address needs brackets.";
         };
 
-        tunnelName = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          example = "tunnel.edge.example.com";
-          description = "SNI hostname used to demux edge tunnels on TCP 443 via ALPN cyac-edge/1.";
-        };
-
-        tunnelListen = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          example = "10.77.0.1:7443";
-          description = "Optional dedicated TCP address for edge tunnels (for example over WireGuard).";
+        port = lib.mkOption {
+          type = lib.types.port;
+          default = 7443;
+          description = "Port that the relays of other hosts connect to.";
         };
 
         keyFile = lib.mkOption {
           type = lib.types.str;
-          example = "/run/secrets/cradle-edge.key";
-          description = "Path to the edge private key PEM (loaded via systemd LoadCredential).";
+          example = "/run/secrets/cradle-tunnel.key";
+          description = ''
+            Private key of this side (`cradle-proxy keygen`). A path as a
+            string, read at runtime through systemd's LoadCredential.
+          '';
         };
 
         peers = lib.mkOption {
@@ -282,87 +300,104 @@ in
           example = {
             home = "sha256/...";
           };
-          description = "Allowed internal peers, mapping peer name to sha256/<base64> SPKI pin.";
-        };
-
-        openFirewall = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = "Open proxy.httpPort and proxy.httpsPort for the edge proxy.";
+          description = "Relays that may connect, each with the pin of its key.";
         };
       };
+    };
 
-      connect = lib.mkOption {
-        type = lib.types.attrsOf (
-          lib.types.submodule {
-            options = {
-              enable = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether to run the connector for this named edge.";
-              };
-
-              server = lib.mkOption {
-                type = lib.types.str;
-                example = "tls://perimeter.example.com:443";
-                description = "Remote edge server URL (tls://<host>:443 or tcp://<host>:<port>).";
-              };
-
-              serverName = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
-                default = null;
-                example = "tunnel.perimeter.example.com";
-                description = "TLS SNI hostname for the edge tunnel (defaults to the host in server).";
-              };
-
-              serverPin = lib.mkOption {
-                type = lib.types.str;
-                example = "sha256/...";
-                description = "Pinned SPKI digest (sha256/<base64>) of the remote edge server.";
-              };
-
-              keyFile = lib.mkOption {
-                type = lib.types.str;
-                example = "/run/secrets/cradle-edge.key";
-                description = "Path to this host's edge private key PEM (loaded via systemd LoadCredential).";
-              };
-
-              sessions = lib.mkOption {
-                type = lib.types.ints.positive;
-                default = 2;
-                description = "Number of concurrent mTLS + yamux sessions to maintain.";
-              };
+    relays = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            domain = lib.mkOption {
+              type = lib.types.str;
+              example = "home.example.com";
+              description = "Root domain that the other host serves this endpoint at (its proxy.sites).";
             };
-          }
-        );
-        default = { };
-        description = ''
-          Named remote cradle edge servers to connect this host's edge broker
-          (/run/cradle/edge.sock) to. Each attribute name becomes the endpoint
-          name passed to `cradle expose --edge <name>` and spawns a
-          `cradle-edge-<name>.service` unit.
-        '';
-      };
+
+            httpsPort = lib.mkOption {
+              type = lib.types.port;
+              default = 443;
+              description = "The other host's proxy.httpsPort.";
+            };
+
+            server = lib.mkOption {
+              type = lib.types.str;
+              example = "vps.example.com:7443";
+              description = "The other host's tunnel, <host>:<port>.";
+            };
+
+            pin = lib.mkOption {
+              type = lib.types.str;
+              example = "sha256/...";
+              description = "Pin of the other host's key.";
+            };
+
+            keyFile = lib.mkOption {
+              type = lib.types.str;
+              example = "/run/secrets/cradle-tunnel.key";
+              description = ''
+                Private key of this side (`cradle-proxy keygen`). A path as a
+                string, read at runtime through systemd's LoadCredential.
+              '';
+            };
+
+            sessions = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 2;
+              description = "How many connections to keep.";
+            };
+          };
+        }
+      );
+      default = { };
+      description = ''
+        Endpoints whose proxy is on another host. `cradle expose --endpoint
+        <name>` serves a port there. Each has a unit of its own,
+        cradle-relay-<name>.service, which connects to that host.
+      '';
+    };
+
+    pages = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = if hasLocal then "local" else null;
+      defaultText = lib.literalExpression ''if proxy.domain != null then "local" else null'';
+      example = "public";
+      description = ''
+        Endpoint that has the page for approving access requests on its root
+        domain: "local", which is that of proxy.domain, or the name of one of
+        relays. The proxy of that endpoint can approve requests. Without one,
+        only `cradle request` and decision models approve.
+      '';
     };
   };
 
   config = lib.mkMerge [
     {
-      assertions =
-        [
-          {
-            assertion = !hasEdgeConnect || cfg.enable;
-            message = "services.cradle.edge.connect requires services.cradle.enable = true.";
-          }
-        ]
-        ++ lib.mapAttrsToList (name: _: {
-          assertion = name != "local" && builtins.match "^[a-z][a-z0-9-]{0,30}$" name != null;
-          message = "services.cradle.edge.connect.${name}: edge name must match ^[a-z][a-z0-9-]{0,30}$ and must not be \"local\".";
-        }) edgeConnects;
+      assertions = [
+        {
+          assertion = cfg.enable || (cfg.proxy.domain == null && cfg.relays == { });
+          message = "services.cradle: proxy.domain and relays are for this host's boxes, so they need enable = true.";
+        }
+        {
+          assertion = !(cfg.enable && cyac.enable) || cfg.dataset != cyac.dataset;
+          message = "services.cradle: dataset is also services.cyac.dataset; boxes of the same name would share disks.";
+        }
+        {
+          assertion = cfg.pages == null || lib.any (e: e.name == cfg.pages) endpoints;
+          message = "services.cradle.pages: \"${toString cfg.pages}\" is neither \"local\" (with proxy.domain) nor one of relays.";
+        }
+      ]
+      # The name is also part of a group's, which has at most 31 characters.
+      ++ lib.mapAttrsToList (name: _: {
+        assertion = name != "local" && builtins.match "[a-z][a-z0-9-]{0,18}" name != null;
+        message = "services.cradle.relays.${name}: the name must match [a-z][a-z0-9-]{0,18}, and \"local\" is the endpoint of proxy.domain.";
+      }) cfg.relays;
+
+      environment.systemPackages = lib.mkIf (cfg.enable || hasProxy) [ cfg.package ];
     }
 
-    (lib.mkIf (cfg.enable || edgeServe.enable) {
-      environment.systemPackages = [ cfg.package ];
+    (lib.mkIf hasProxy {
 
       assertions = [
         {
@@ -378,16 +413,8 @@ in
           message = "services.cradle: proxy.localCA.certFile is set, but proxy.localCA.enable is not.";
         }
         {
-          assertion = !edgeServe.enable || edgeServe.tunnelName != null || edgeServe.tunnelListen != null;
-          message = "services.cradle.edge.serve: set tunnelName (to share :443) or tunnelListen.";
-        }
-        {
-          assertion = !edgeServe.enable || cfg.enable || edgeServe.domain != null;
-          message = "services.cradle.edge.serve: domain is required when services.cradle.enable is false.";
-        }
-        {
-          assertion = !(cfg.enable && edgeServe.enable) || edgeServe.domain == null || edgeServe.domain == cfg.proxy.domain;
-          message = "services.cradle.edge.serve: in combined mode (services.cradle.enable = true), edge.serve.domain must be null or match services.cradle.proxy.domain.";
+          assertion = lib.all (peer: tunnel.peers ? ${peer}) (lib.attrValues cfg.proxy.sites);
+          message = "services.cradle.proxy.sites: each site needs its peer in proxy.tunnel.peers.";
         }
         {
           assertion =
@@ -395,66 +422,40 @@ in
             || lib.intersectLists [ cfg.proxy.httpPort cfg.proxy.httpsPort ] [ 80 443 ] == [ ];
           message = "services.cradle: cyac's proxy serves :80 and :443 on this host, so set proxy.httpPort and proxy.httpsPort to others.";
         }
-        {
-          assertion = !(cfg.enable && cyac.enable) || cfg.dataset != cyac.dataset;
-          message = "services.cradle: dataset is also services.cyac.dataset; boxes of the same name would share disks.";
-        }
       ];
 
       # The proxy faces the internet, so it gets nothing but its ports, the
-      # broker socket (when local cradle is enabled) and its own state dir
-      # (certificates).
+      # socket of the local endpoint and its own state dir (certificates).
       users.users.cradle-proxy = {
         isSystemUser = true;
         group = "cradle-proxy";
       };
       users.groups.cradle-proxy = { };
       systemd.services.cradle-proxy = {
-        description = if edgeServe.enable then "cradle edge proxy" else "cradle proxy";
+        description = "cradle proxy";
         wantedBy = [ "multi-user.target" ];
-        wants = [ "network-online.target" ] ++ lib.optional cfg.enable "cradle.service";
-        after = [ "network-online.target" ] ++ lib.optional cfg.enable "cradle.service";
-        serviceConfig = {
+        wants = [ "network-online.target" ] ++ lib.optional hasLocal "cradle.service";
+        after = [ "network-online.target" ] ++ lib.optional hasLocal "cradle.service";
+        serviceConfig = hardening // {
           ExecStart = proxyExecStart;
           LoadCredential = lib.mkIf (proxyCredentials != [ ]) proxyCredentials;
           User = "cradle-proxy";
           Group = "cradle-proxy";
+          SupplementaryGroups = lib.optional hasLocal (linkGroup "local");
           StateDirectory = "cradle-proxy";
           StateDirectoryMode = "0700";
           AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
           CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
-          NoNewPrivileges = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectKernelLogs = true;
-          ProtectControlGroups = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectProc = "invisible";
-          RestrictAddressFamilies = [
-            "AF_UNIX"
-            "AF_INET"
-            "AF_INET6"
-          ];
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          SystemCallFilter = [ "@system-service" ];
-          Restart = "on-failure";
         };
       };
 
-      networking.firewall.allowedTCPPorts = lib.mkIf (cfg.proxy.openFirewall || edgeServe.openFirewall) [
-        cfg.proxy.httpPort
-        cfg.proxy.httpsPort
-      ];
+      networking.firewall.allowedTCPPorts = lib.mkIf cfg.proxy.openFirewall (
+        [
+          cfg.proxy.httpPort
+          cfg.proxy.httpsPort
+        ]
+        ++ lib.optional hasTunnel tunnel.port
+      );
     })
 
     (lib.mkIf cfg.enable {
@@ -476,12 +477,15 @@ in
       ]
       ++ lib.optional (cfg.guestKernel != null) "L+ /var/lib/cradle/vmlinux - - - - ${cfg.guestKernel}";
       # The daemon owns /var/lib/cradle and serves the CLI's API on /run/cradle/cradle.sock
-      # (root and the cradle group, no other auth for now), and the proxy its
-      # routes and connections to boxes on /run/cradle/proxy.sock (root and
-      # the cradle-proxy group).
+      # (root and the cradle group, no other auth for now), and the ports and
+      # connections to boxes of each endpoint on /run/cradle/links/<name>.sock
+      # (root and the endpoint's own group).
       # Like the docker group: members can drive the daemon, which is as good as
       # root. Add users with users.users.<name>.extraGroups = [ "cradle" ].
-      users.groups.cradle = { };
+      users.groups = {
+        cradle = { };
+      }
+      // lib.listToAttrs (map (e: lib.nameValuePair (linkGroup e.name) { }) endpoints);
       systemd.services.cradle = {
         description = "cradle daemon";
         wantedBy = [ "multi-user.target" ];
@@ -497,18 +501,18 @@ in
             [
               (lib.getExe cfg.package)
               "daemon"
-              "--domain"
-              cfg.proxy.domain
-              "--https-port"
-              (toString cfg.proxy.httpsPort)
               "--group"
               "cradle"
-              "--proxy-group"
-              "cradle-proxy"
             ]
-            ++ lib.optionals hasEdgeConnect [
-              "--edge-group"
-              "cradle-edge"
+            ++ lib.concatMap (e: [
+              "--endpoint"
+              "${e.name}=https://${e.domain}:${toString e.httpsPort}"
+              "--link-group"
+              "${e.name}=${linkGroup e.name}"
+            ]) endpoints
+            ++ lib.optionals (cfg.pages != null) [
+              "--pages"
+              cfg.pages
             ]
             ++ lib.optionals (cfg.decisionModel.apiKeyFile != null) [
               "--model-key-file"
@@ -519,7 +523,7 @@ in
             cfg.decisionModel.apiKeyFile != null
           ) "model.key:${cfg.decisionModel.apiKeyFile}";
           RuntimeDirectory = "cradle";
-          # The sockets inside are 0660 root:cradle, root:cradle-proxy, and root:cradle-edge.
+          # The sockets inside are 0660, root's and the groups' above.
           RuntimeDirectoryMode = "0755";
           Restart = "on-failure";
         };
@@ -537,16 +541,11 @@ in
           '';
     })
 
-    (lib.mkIf hasEdgeConnect {
-      users.users.cradle-edge = {
-        isSystemUser = true;
-        group = "cradle-edge";
-      };
-      users.groups.cradle-edge = { };
+    (lib.mkIf cfg.enable {
       systemd.services = lib.mapAttrs' (
-        name: ec:
-        lib.nameValuePair "cradle-edge-${name}" {
-          description = "cradle edge connector (${name})";
+        name: relay:
+        lib.nameValuePair "cradle-relay-${name}" {
+          description = "cradle relay of endpoint ${name}";
           wantedBy = [ "multi-user.target" ];
           wants = [
             "network-online.target"
@@ -556,60 +555,26 @@ in
             "network-online.target"
             "cradle.service"
           ];
-          serviceConfig = {
-            ExecStart = lib.escapeShellArgs (
-              [
-                (lib.getExe cfg.package)
-                "edge"
-                "connect"
-                "--name"
-                name
-                "--server"
-                ec.server
-                "--server-pin"
-                ec.serverPin
-                "--key"
-                "%d/edge.key"
-                "--sessions"
-                (toString ec.sessions)
-              ]
-              ++ lib.optionals (ec.serverName != null) [
-                "--server-name"
-                ec.serverName
-              ]
-            );
-            LoadCredential = [ "edge.key:${ec.keyFile}" ];
-            User = "cradle-edge";
-            Group = "cradle-edge";
-            SupplementaryGroups = [ "cradle" ];
-            NoNewPrivileges = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            PrivateTmp = true;
-            PrivateDevices = true;
-            ProtectKernelTunables = true;
-            ProtectKernelModules = true;
-            ProtectKernelLogs = true;
-            ProtectControlGroups = true;
-            ProtectClock = true;
-            ProtectHostname = true;
-            ProtectProc = "invisible";
-            RestrictAddressFamilies = [
-              "AF_UNIX"
-              "AF_INET"
-              "AF_INET6"
+          serviceConfig = hardening // {
+            ExecStart = lib.escapeShellArgs [
+              proxyExe
+              "relay"
+              "unix:${linkSocket name}"
+              relay.server
+              "--peer"
+              relay.pin
+              "--key"
+              "%d/tunnel.key"
+              "--sessions"
+              (toString relay.sessions)
             ];
-            RestrictNamespaces = true;
-            RestrictRealtime = true;
-            RestrictSUIDSGID = true;
-            LockPersonality = true;
-            MemoryDenyWriteExecute = true;
-            SystemCallArchitectures = "native";
-            SystemCallFilter = [ "@system-service" ];
-            Restart = "on-failure";
+            LoadCredential = [ "tunnel.key:${relay.keyFile}" ];
+            DynamicUser = true;
+            SupplementaryGroups = [ (linkGroup name) ];
+            CapabilityBoundingSet = [ "" ];
           };
         }
-      ) edgeConnects;
+      ) cfg.relays;
     })
   ];
 }

@@ -247,7 +247,7 @@ func do(uds, method, path string, body io.Reader, timeout time.Duration, maxResp
 // DialTCP connects to addr from inside the VM behind uds by upgrading a
 // POST /dial request to a raw TCP stream. Response headers are read a byte
 // at a time so the returned *net.UnixConn has no buffered unread bytes and
-// can be passed directly over SCM_RIGHTS to cradle proxy.
+// can be passed directly over SCM_RIGHTS to the proxy.
 func DialTCP(uds string, addr netip.AddrPort) (net.Conn, error) {
 	conn, err := dial(uds)
 	if err != nil {

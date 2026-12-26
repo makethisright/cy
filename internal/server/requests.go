@@ -19,9 +19,6 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/httpapi"
-	"github.com/makethisright/cradle/internal/proxy"
-	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
 )
 
 // Decider asks the decision model of a tenant about a request.
@@ -333,134 +330,6 @@ func (s *Server) await(ctx context.Context, id int64, modelOnly bool) (api.Reque
 	}
 }
 
-func (s *Server) withURL(r api.Request) api.Request {
-	if r.ID != 0 {
-		r.URL = proxy.RequestURL(proxy.AddPort(s.Domain, s.HTTPSPort), r.ID)
-	}
-	return r
-}
-
-// approvers are the tenants that tokens approve for, each with the token's
-// name.
-func (s *Server) approvers(tokens []string) (map[string]string, error) {
-	all, err := s.Tokens.List()
-	if err != nil {
-		return nil, err
-	}
-	given := map[string]bool{}
-	for _, t := range tokens {
-		given[token.Hash(t)] = true
-	}
-	by := map[string]string{}
-	for _, t := range all {
-		if t.Approve && t.Live(time.Now()) && given[token.Hash(t.Secret)] {
-			by[t.Tenant] = fmt.Sprintf("token #%d", t.ID)
-		}
-	}
-	return by, nil
-}
-
-// Page, Decide and Revoke make Server a proxy.Access.
-func (s *Server) Page(_ context.Context, tokens []string, id int64) (api.AccessPage, error) {
-	var p api.AccessPage
-	by, err := s.approvers(tokens)
-	if err != nil {
-		return p, err
-	}
-	st, err := s.Objects.Load()
-	if err != nil {
-		return p, err
-	}
-	c := st.Config
-	requests, err := s.State.Requests()
-	if err != nil {
-		return p, err
-	}
-	for _, r := range requests {
-		if by[conf.TenantOf(r.Box)] == "" {
-			continue
-		}
-		if r = s.withURL(r); r.ID == id {
-			p.Request, p.Boxes = &r, boxesOf(c, r.Network)
-		} else if r.Status == api.Pending {
-			p.Pending = append(p.Pending, r)
-		}
-	}
-	if id != 0 && p.Request == nil {
-		return p, proxy.ErrNoRequest
-	}
-
-	approvals, err := s.State.Approvals()
-	if err != nil {
-		return p, err
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
-		if by[conf.TenantOf(name)] == "" {
-			continue
-		}
-		for _, r := range c.Networks[name].Routes {
-			a := api.Access{Network: name, Service: r.Service, Name: cmp.Or(r.Name, conf.DefaultRoute)}
-			if i := slices.IndexFunc(approvals, func(v api.Access) bool { return sameRoute(v, a) }); i >= 0 {
-				a = approvals[i]
-			}
-			p.Access = append(p.Access, a)
-		}
-	}
-	rank := func(a api.Access) int {
-		switch {
-		case a.Approved.IsZero():
-			return 2
-		case p.Request != nil && slices.Contains(p.Request.Names, a.Name):
-			return 0
-		}
-		return 1
-	}
-	slices.SortStableFunc(p.Access, func(a, b api.Access) int { return rank(a) - rank(b) })
-	return p, nil
-}
-
-func sameRoute(a, b api.Access) bool {
-	return a.Network == b.Network && a.Service == b.Service && a.Name == b.Name
-}
-
-func (s *Server) Decide(_ context.Context, tokens []string, id int64, approve bool) error {
-	by, err := s.approvers(tokens)
-	if err != nil {
-		return err
-	}
-	r, err := s.State.Request(id)
-	if errors.Is(err, state.ErrNoRequest) || err == nil && by[conf.TenantOf(r.Box)] == "" {
-		return proxy.ErrNoRequest
-	}
-	if err != nil {
-		return err
-	}
-	_, err = s.decide(id, approve, by[conf.TenantOf(r.Box)], "")
-	return err
-}
-
-func (s *Server) Revoke(_ context.Context, tokens []string, route api.Access) error {
-	by, err := s.approvers(tokens)
-	if err != nil {
-		return err
-	}
-	who := by[conf.TenantOf(route.Network)]
-	err = core.UpdateRules(s.Firewall, conf.TenantOf(route.Network), func([]core.Rule) (add, remove []core.Rule, err error) {
-		approvals, err := s.State.Approvals()
-		if err != nil {
-			return nil, nil, err
-		}
-		if who == "" || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
-			return nil, nil, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
-		}
-		return nil, []core.Rule{routeRule(route.Network, route.Name, route.Service)}, nil
-	})
-	if err == nil || errors.Is(err, core.ErrNotApplied) {
-		slog.Info("access revoked", "network", route.Network, "service", route.Service, "name", route.Name, "by", who)
-	}
-	return err
-}
-
 func (s *Server) listRequests(r *http.Request) (any, error) {
 	tenant := r.URL.Query().Get("tenant") // "": every tenant's
 	all, err := s.State.Requests()
@@ -528,5 +397,3 @@ func (s *Server) setPolicy(r *http.Request) (any, error) {
 	slog.Info("changed decision model", "tenant", tenant, "set", p != nil)
 	return nil, nil
 }
-
-var _ proxy.Access = (*Server)(nil)

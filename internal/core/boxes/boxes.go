@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -109,6 +111,22 @@ func (b *Boxes) State(name string) api.State {
 }
 
 func (b *Boxes) Image(name string) *box.Record { return b.Run.Image(name) }
+
+func (b *Boxes) Dial(name string, port uint16) (c net.Conn, err error) {
+	st, err := b.Objects.Load()
+	if err != nil {
+		return nil, err
+	}
+	box, err := st.Box(name)
+	if err != nil {
+		return nil, err
+	}
+	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {
+		c, err = rt.Dial(vm, netip.AddrPortFrom(box.Address, port))
+		return err
+	})
+	return c, err
+}
 
 func (b *Boxes) Metrics(name string) (m api.Metrics, err error) {
 	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {

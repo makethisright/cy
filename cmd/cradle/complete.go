@@ -130,21 +130,6 @@ func completeRoute(existing bool) cobra.CompletionFunc {
 	}
 }
 
-// completeEdge completes --edge with registered endpoint names.
-func completeEdge(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-	var eps []api.EndpointStatus
-	ask("/v1/endpoints", &eps)
-	var out []string
-	for _, ep := range eps {
-		desc := ep.Domain
-		if !ep.Active {
-			desc = "detached"
-		}
-		out = append(out, cobra.CompletionWithDesc(ep.Name, desc))
-	}
-	return out, cobra.ShellCompDirectiveNoFileComp
-}
-
 // completeTenant completes --tenant, or the first argument, with the
 // tenants.
 func completeTenant(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {

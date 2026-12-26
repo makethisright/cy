@@ -52,7 +52,7 @@ func tokenCmd() *cobra.Command {
 	}
 
 	var expires, note, tenant string
-	var tokenEdges []string
+	var endpoints []string
 	var approve bool
 	create := &cobra.Command{
 		Use:   "create (--tenant <tenant> | <box> [<pname>] | --approve [--tenant <tenant>])",
@@ -76,7 +76,7 @@ request. Don't store it in a box.`,
 		},
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			req := api.NewToken{Tenant: tenant, Note: note, Edges: tokenEdges, Approve: approve}
+			req := api.NewToken{Tenant: tenant, Note: note, Endpoints: endpoints, Approve: approve}
 			if len(args) > 0 {
 				req.Box = boxName(args[0])
 			}
@@ -103,11 +103,10 @@ request. Don't store it in a box.`,
 	create.Flags().StringVar(&expires, "expires", defaultExpiry, "how long it works: <n>d, <n>h (any Go duration), or never")
 	create.Flags().StringVar(&note, "note", "", "what it's for, shown by ls")
 	create.Flags().StringVar(&tenant, "tenant", "", "open every box of this tenant")
-	create.Flags().StringSliceVar(&tokenEdges, "edge", nil, "scope this token to the named edge (repeatable; default local)")
+	create.Flags().StringSliceVar(&endpoints, "endpoint", nil, "open hosts at this endpoint (repeatable; default: the daemon's first)")
 	create.Flags().BoolVar(&approve, "approve", false, "approve access requests of the tenant's boxes, and open no hosts")
-	create.MarkFlagsMutuallyExclusive("approve", "edge")
+	create.MarkFlagsMutuallyExclusive("approve", "endpoint")
 	create.RegisterFlagCompletionFunc("tenant", completeTenant)
-	create.RegisterFlagCompletionFunc("edge", completeEdge)
 	create.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
 
 	expire := &cobra.Command{
@@ -196,8 +195,8 @@ func printToken(t api.Token) {
 		exp = "expires " + t.Expires.Local().Format("2006-01-02 15:04") + " (" + until(t.Expires) + ")"
 	}
 	fmt.Printf("#%d  %s  %s", t.ID, scope, exp)
-	if len(t.Edges) > 0 {
-		fmt.Printf("  [%s]", strings.Join(t.Edges, ","))
+	if len(t.Endpoints) > 0 {
+		fmt.Printf("  [%s]", strings.Join(t.Endpoints, ","))
 	}
 	if t.Note != "" {
 		fmt.Printf("  %q", t.Note)

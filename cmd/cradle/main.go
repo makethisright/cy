@@ -1,39 +1,32 @@
 // Command cradle is the daemon (`cradle daemon`), which owns the state
-// directory, the proxy (`cradle proxy`), which runs unprivileged and gets
-// what it needs from the daemon, and the CLI, which talks to the daemon
-// over a unix socket.
+// directory, and the CLI, which talks to the daemon over a unix socket. The
+// proxy is cradle-proxy.
 package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"log/slog"
 	"maps"
 	"math"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/makethisright/cradle/internal/agent"
 	"github.com/makethisright/cradle/internal/api"
@@ -43,9 +36,8 @@ import (
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/egress"
 	"github.com/makethisright/cradle/internal/helper"
-	"github.com/makethisright/cradle/internal/localca"
 	"github.com/makethisright/cradle/internal/mapping"
-	"github.com/makethisright/cradle/internal/proxy"
+	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/runtime/cloudhypervisor"
 )
@@ -93,7 +85,7 @@ under the ZFS dataset $CRADLE_ZFS (e.g. rpool/cradle).`,
 	root.AddCommand(objectCmds()...)
 	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
-	root.AddCommand(tokenCmd(), credentialCmd(), requestCmd(), edgeCmd())
+	root.AddCommand(tokenCmd(), credentialCmd(), requestCmd())
 	root.AddCommand(hostCmds()...)
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
@@ -107,45 +99,38 @@ under the ZFS dataset $CRADLE_ZFS (e.g. rpool/cradle).`,
 // hostCmds are what the host's units run, and the daemon itself.
 func hostCmds() []*cobra.Command {
 	var d daemonOptions
+	var endpoints []string
 	daemonCmd := &cobra.Command{
 		Use:     "daemon",
 		GroupID: "host",
 		Short:   "Serve the API and write the units",
-		Long: `Serves the API on $CRADLE_SOCKET, and the proxy its routes and connections
-to boxes on the broker socket. Writes the units of every box, network and
-service to /run/systemd/system.`,
+		Long: `Serves the API on $CRADLE_SOCKET. Writes the units of every box, network and
+service to /run/systemd/system.
+
+Exposed ports are served at endpoints. Each has a cradle-proxy, which gets the
+endpoint's ports, tokens and connections to boxes on
+` + linkDir + `/<name>.sock.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			d.Socket, d.Dataset = env("CRADLE_SOCKET", api.DefaultSocket), os.Getenv("CRADLE_ZFS")
+			for _, s := range endpoints {
+				e, err := proxyplugin.ParseEndpoint(s)
+				if err != nil {
+					return err
+				}
+				d.Endpoints = append(d.Endpoints, e)
+			}
 			return daemon(d)
 		},
 	}
 	f := daemonCmd.Flags()
-	f.StringVar(&d.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
 	f.StringVar(&d.Group, "group", "", "let this group use the API socket, like the docker group (root only if empty)")
-	f.StringVar(&d.ProxyGroup, "proxy-group", "", "let this group, the proxy's, use the broker socket (root only if empty)")
-	f.StringVar(&d.Broker, "broker", proxy.DefaultBroker, "the broker socket")
-	f.StringVar(&d.EdgeGroup, "edge-group", "", "let this group, the edge connector's, use the edge broker socket (root only if empty)")
-	f.StringVar(&d.EdgeBroker, "edge-broker", proxy.DefaultEdgeBroker, "the edge broker socket (empty to disable)")
+	f.StringArrayVar(&endpoints, "endpoint", nil, "serve exposed ports at <name>=https://<domain>[:<port>]; box b's port p answers at p.b.<domain> (repeatable; the first is the default)")
+	f.StringToStringVar(&d.LinkGroups, "link-group", nil, "let a group, that of the endpoint's proxy, use its socket, as <endpoint>=<group> (repeatable; root only without it)")
+	f.StringVar(&d.Pages, "pages", "", "the endpoint with the page for approving requests on its root domain (none without it)")
 	f.StringVar(&d.ModelKey, "model-key-file", "", "file with the Anthropic API key for decision models (see cradle request policy)")
-	f.IntVar(&d.HTTPSPort, "https-port", 443, "the proxy's --https-port, for the links to exposed hosts")
 
-	var p proxyOptions
-	proxyCmd := &cobra.Command{
-		Use:     "proxy",
-		GroupID: "host",
-		Short:   "Serve HTTP and HTTPS for the exposed hosts",
-		Long: `Serves :80 and :443 with Let's Encrypt, or with a local CA (offline
-hosts; http://<root>/ca.crt). Runs unprivileged and reaches boxes through
-the daemon.
-
-On other ports, use a local CA: Let's Encrypt only connects to 80 and 443.`,
-		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error { return serveProxy(p) },
-	}
-	p.flags(proxyCmd, proxy.DefaultBroker, env("STATE_DIRECTORY", "/var/lib/cradle-proxy"))
-
-	return []*cobra.Command{daemonCmd, proxyCmd, {
+	return []*cobra.Command{daemonCmd, {
 		Use:       "run (start|stop|reload) <kind> <name>",
 		GroupID:   "host",
 		Short:     "Start or stop one object; run by the units the daemon writes",
@@ -404,196 +389,6 @@ func every(ctx context.Context, d time.Duration, fn func()) {
 	}()
 }
 
-type proxyOptions struct {
-	Domain    string
-	HTTPPort  int
-	HTTPSPort int
-	Email     string // for Let's Encrypt
-	LocalCA   bool
-	CACert    string // a local CA of one's own
-	CAKey     string
-	Broker    string
-	State     string // certificates
-}
-
-func (o *proxyOptions) flags(cmd *cobra.Command, defaultBroker, defaultState string) {
-	f := cmd.Flags()
-	f.StringVar(&o.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
-	f.IntVar(&o.HTTPPort, "http-port", 80, "port for HTTP, which redirects to HTTPS")
-	f.IntVar(&o.HTTPSPort, "https-port", 443, "port for HTTPS")
-	f.StringVar(&o.Email, "acme-email", "", "contact address for Let's Encrypt")
-	f.BoolVar(&o.LocalCA, "local-ca", false, "issue certificates from a local CA in <state>/ca instead of Let's Encrypt")
-	f.StringVar(&o.CACert, "ca-cert", "", "local CA certificate (PEM); with --ca-key")
-	f.StringVar(&o.CAKey, "ca-key", "", "local CA private key (PEM)")
-	f.StringVar(&o.Broker, "broker", defaultBroker, "daemon's broker socket")
-	f.StringVar(&o.State, "state", defaultState, "where certificates are kept")
-}
-
-// serveProxy serves exposed hosts reached through the daemon broker.
-func serveProxy(o proxyOptions) error {
-	if err := checkDomain(&o.Domain); err != nil {
-		return err
-	}
-	setupLog()
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	broker := &proxy.UnixBroker{Socket: o.Broker}
-	px := &proxy.Server{Domain: o.Domain, Backend: broker, Access: broker}
-	slog.Info("proxy listening", "version", version, "domain", o.Domain, "http_port", o.HTTPPort, "https_port", o.HTTPSPort, "broker", o.Broker)
-	return serveHTTPProxy(ctx, o, px, nil, nil)
-}
-
-// serveHTTPProxy refreshes px's routes, builds TLS/HTTP handlers from o,
-// serves o's HTTP and HTTPS ports, and shuts both down when ctx is canceled.
-func serveHTTPProxy(
-	ctx context.Context,
-	o proxyOptions,
-	px *proxy.Server,
-	hostPolicy func(context.Context, string) error,
-	configure func(*http.Server, *tls.Config),
-) error {
-	px.HTTPSPort = o.HTTPSPort
-	if err := px.Refresh(); err != nil {
-		slog.Warn("initial routes refresh", "err", err)
-	}
-	every(ctx, 5*time.Second, func() {
-		if err := px.Refresh(); err != nil {
-			slog.Error("routes", "err", err)
-		}
-	})
-	if hostPolicy == nil {
-		hostPolicy = px.HostPolicy
-	}
-	tlsCfg, httpHandler, err := buildProxyTLS(o, px, hostPolicy)
-	if err != nil {
-		return err
-	}
-	httpSrv, httpsSrv := proxyServer(o.HTTPPort, httpHandler), proxyServer(o.HTTPSPort, px)
-	httpsSrv.TLSConfig = tlsCfg
-	if configure != nil {
-		configure(httpsSrv, tlsCfg)
-	}
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var wg sync.WaitGroup
-		wg.Go(func() { _ = httpSrv.Shutdown(shutCtx) })
-		wg.Go(func() { _ = httpsSrv.Shutdown(shutCtx) })
-		wg.Wait()
-	}()
-	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	}()
-	if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	<-shutdownDone
-	return nil
-}
-
-func buildProxyTLS(o proxyOptions, px *proxy.Server, hostPolicy func(context.Context, string) error) (*tls.Config, http.Handler, error) {
-	var tlsCfg *tls.Config
-	var httpHandler http.Handler
-	if o.LocalCA || o.CACert != "" || o.CAKey != "" {
-		var ca *localca.CA
-		var err error
-		if o.CACert != "" || o.CAKey != "" {
-			if o.CACert == "" || o.CAKey == "" {
-				return nil, nil, errors.New("--ca-cert and --ca-key go together")
-			}
-			ca, err = localca.Load(o.CACert, o.CAKey)
-		} else {
-			ca, err = localca.LoadOrCreate(filepath.Join(o.State, "ca"), o.Domain)
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		ca.HostPolicy = hostPolicy
-		tlsCfg = &tls.Config{GetCertificate: ca.GetCertificate}
-		httpHandler = caHandler(o.Domain, ca.PEM(), o.HTTPSPort)
-		slog.Info("local CA", "sha256", ca.Fingerprint(), "url", caURL(o))
-	} else {
-		m := &autocert.Manager{
-			Prompt:     autocert.AcceptTOS,
-			Email:      o.Email,
-			HostPolicy: hostPolicy,
-			Cache:      autocert.DirCache(filepath.Join(o.State, "acme")),
-		}
-		tlsCfg = m.TLSConfig()
-		var fallback http.Handler // nil: autocert's own redirect, to port 443
-		if o.HTTPSPort != 443 {
-			fallback = toHTTPS(o.HTTPSPort)
-		}
-		httpHandler = m.HTTPHandler(fallback)
-	}
-	tlsCfg.GetCertificate = px.KnownNamesOnly(tlsCfg.GetCertificate)
-	return tlsCfg, httpHandler, nil
-}
-
-func checkDomain(domain *string) error {
-	*domain = strings.TrimSuffix(strings.ToLower(*domain), ".")
-	if !validDomain.MatchString(*domain) {
-		return fmt.Errorf("--domain must be a domain name like boxes.example.com, not %q", *domain)
-	}
-	return nil
-}
-
-// setupLog logs to stderr, without timestamps under systemd, whose
-// journal adds its own.
-func setupLog() {
-	opts := &slog.HandlerOptions{}
-	if os.Getenv("JOURNAL_STREAM") != "" {
-		opts.ReplaceAttr = func(_ []string, a slog.Attr) slog.Attr {
-			if a.Key == slog.TimeKey {
-				return slog.Attr{}
-			}
-			return a
-		}
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, opts)))
-}
-
-// caHandler serves the local CA certificate at http://<domain>/ca.crt and
-// redirects every other request to HTTPS.
-func caHandler(domain string, caPEM []byte, httpsPort int) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.EqualFold(withoutPort(r.Host), domain) && r.URL.Path == "/ca.crt" {
-			w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-			w.Write(caPEM)
-			return
-		}
-		toHTTPS(httpsPort).ServeHTTP(w, r)
-	})
-}
-
-func caURL(o proxyOptions) string {
-	host := o.Domain
-	if o.HTTPPort != 80 {
-		host = net.JoinHostPort(host, strconv.Itoa(o.HTTPPort))
-	}
-	return "http://" + host + "/ca.crt"
-}
-
-// toHTTPS redirects every request to the same host on port.
-func toHTTPS(port int) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://"+proxy.AddPort(withoutPort(r.Host), port)+r.URL.RequestURI(), http.StatusFound)
-	})
-}
-
-func withoutPort(hostport string) string {
-	host, _, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return hostport
-	}
-	return host
-}
-
 // lock takes an exclusive lock on dir and returns the open lock file. The
 // caller must keep the file open for as long as the lock should be held.
 func lock(dir string) (*os.File, error) {
@@ -611,26 +406,9 @@ func lock(dir string) (*os.File, error) {
 	return f, nil
 }
 
-var validDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
-
-// proxyServer has timeouts for slow or idle clients. The proxy lifts the
-// read and write timeouts once a request has a valid token, so uploads,
-// long polls, streams and websockets take as long as they take.
-func proxyServer(port int, h http.Handler) *http.Server {
-	return &http.Server{
-		Addr:              fmt.Sprintf(":%d", port),
-		Handler:           h,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    64 << 10,
-	}
-}
-
-// listenUnix opens the API socket, readable and writable by root only, or
-// also by group if one is given. That is the only access control, so the
-// group is as good as root, as with docker's.
+// listenUnix opens a socket, readable and writable by root only, or also by
+// group if one is given. That is the only access control, so the group of the
+// API's socket is as good as root, as with docker's.
 func listenUnix(path, group string) (*net.UnixListener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -702,8 +480,7 @@ func describe(st api.State) string {
 }
 
 func printExposed(e api.Exposed) {
-	bareLocal := false
-	bareEdges := map[string]bool{}
+	bare := map[string]bool{} // the endpoints with a host that no token opens
 	for _, h := range slices.Sorted(maps.Keys(e.Hosts)) {
 		host := e.Hosts[h]
 		fmt.Printf("%s → :%d", host.URL, host.Port)
@@ -712,25 +489,11 @@ func printExposed(e api.Exposed) {
 			fmt.Print("  (public: takes no token, anyone may use it)")
 		case host.Tokens == 0:
 			fmt.Print("  (no token opens it yet)")
-			if host.Endpoint != "" && host.Endpoint != proxy.LocalEdge {
-				bareEdges[host.Endpoint] = true
-			} else {
-				bareLocal = true
-			}
+			bare[host.Endpoint] = true
 		}
 		fmt.Println()
 	}
-	edges := slices.Sorted(maps.Keys(bareEdges))
-	edgeArg := "<edge>"
-	if len(edges) == 1 {
-		edgeArg = edges[0]
-	}
-	switch {
-	case bareLocal && len(edges) > 0:
-		fmt.Printf("make one with: cradle token create <box> [<pname>] (or with --edge %s)\n", edgeArg)
-	case len(edges) > 0:
-		fmt.Printf("make one with: cradle token create --edge %s <box> [<pname>]\n", edgeArg)
-	case bareLocal:
-		fmt.Println("make one with: cradle token create <box> [<pname>]")
+	if len(bare) > 0 {
+		fmt.Printf("make one with: cradle token create --endpoint %s <box> [<pname>]\n", strings.Join(slices.Sorted(maps.Keys(bare)), ","))
 	}
 }

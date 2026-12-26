@@ -9,121 +9,85 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
-	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/makethisright/cradle/internal/conf"
-	"github.com/makethisright/cradle/internal/core"
-	"github.com/makethisright/cradle/internal/token"
+	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/link"
 )
 
-func dialTestServer(srv *httptest.Server) func(context.Context, string, uint16) (net.Conn, error) {
-	addr := strings.TrimPrefix(srv.URL, "http://")
-	return func(context.Context, string, uint16) (net.Conn, error) { return net.Dial("tcp", addr) }
+type dialFunc func(link.Port) (net.Conn, error)
+
+// fakeSource is a link.Source in memory.
+type fakeSource struct {
+	state link.State
+	err   error // of State
+	asked int   // how often for the state
+	dial  dialFunc
+	pages func(who []auth.Identity) (net.Conn, error)
 }
 
-// source is a Source with boxes at 10.44.0.3 and up.
-type source struct {
-	boxes []string
-	rules []core.Rule
+func (f *fakeSource) State(context.Context) (link.State, error) { f.asked++; return f.state, f.err }
+
+func (f *fakeSource) Dial(_ context.Context, p link.Port) (net.Conn, error) { return f.dial(p) }
+
+func (f *fakeSource) Pages(_ context.Context, who []auth.Identity) (net.Conn, error) {
+	return f.pages(who)
 }
 
-func (s *source) Load() (*core.State, error) {
-	c := &conf.Config{Boxes: map[string]*conf.Box{}}
-	for i, b := range s.boxes {
-		c.Boxes[b] = &conf.Box{Name: b, Address: netip.AddrFrom4([4]byte{10, 44, 0, byte(3 + i)})}
-	}
-	return &core.State{Config: c, Rules: s.rules}, nil
+func dialTo(srv *httptest.Server) dialFunc {
+	return func(link.Port) (net.Conn, error) { return net.Dial("tcp", srv.Listener.Addr().String()) }
 }
 
-func startTestBroker(t *testing.T, table *Table, dial func(Target) (net.Conn, error)) string {
-	t.Helper()
-	sock := filepath.Join(t.TempDir(), "proxy.sock")
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	go ServeBroker(ln, table, dial, nil)
-	return sock
+func isDown(link.Port) (net.Conn, error) { return nil, errors.New("down") }
+
+func testPort(box, name string) link.Port {
+	return link.Port{Tenant: "default", Box: box, Name: name, Number: 80}
 }
 
-// testHosts are two boxes' hosts, all in the default tenant.
-var testHosts = map[string]HostRecord{
-	"pi.b.boxes.example.com":  {Tenant: conf.DefaultTenant, Box: "b", Name: "pi", Port: 80},
-	"web.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "web", Port: 80},
-	"web.c.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "c", Name: "web", Port: 80},
+// publicSite is site.b.
+func publicSite() link.Port {
+	p := testPort("b", "site")
+	p.Public = true
+	return p
 }
 
-// testGrants are "tok" for pi.b, "box" for b, "cee" for c, "all" for the
-// tenant, and "old", which expired, for the tenant.
-func testGrants() map[string][]Grant {
-	m := map[string][]Grant{}
-	for tok, g := range map[string]Grant{
-		"tok": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "b", Port: "pi"}},
-		"box": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "b"}},
-		"cee": {Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "c"}},
-		"all": {Scope: token.Scope{Tenant: conf.DefaultTenant}, Expires: time.Now().Add(time.Hour)},
-		"old": {Scope: token.Scope{Tenant: conf.DefaultTenant}, Expires: time.Now().Add(-time.Hour)},
+// testServer has a source with the ports of two boxes, pi.b, web.b and web.c,
+// and more. Its tokens are "tok" for pi.b, "box" for b, "cee" for c, "all" for
+// the tenant, "old", which expired, for the tenant, and "yes" for approving.
+func testServer(dial dialFunc, more ...link.Port) (*Server, *fakeSource) {
+	src := &fakeSource{dial: dial}
+	src.state.Ports = append(more, testPort("b", "pi"), testPort("b", "web"), testPort("c", "web"))
+	for tok, k := range map[string]link.Token{
+		"tok": {Scope: auth.Scope{Tenant: "default", Box: "b", Port: "pi"}},
+		"box": {Scope: auth.Scope{Tenant: "default", Box: "b"}},
+		"cee": {Scope: auth.Scope{Tenant: "default", Box: "c"}},
+		"all": {Scope: auth.Scope{Tenant: "default"}, Expires: time.Now().Add(time.Hour)},
+		"old": {Scope: auth.Scope{Tenant: "default"}, Expires: time.Now().Add(-time.Hour)},
+		"yes": {Scope: auth.Scope{Tenant: "default", Approve: true}},
 	} {
-		g.Hash = token.Hash(tok)
-		m[g.Hash] = []Grant{g}
+		k.Hash = auth.Hash(tok)
+		src.state.Tokens = append(src.state.Tokens, k)
 	}
-	return m
-}
-
-// The ports of a box that doesn't exist aren't served. Each named port
-// gets its own host, and the bare box host gets nothing.
-func TestTable(t *testing.T) {
-	src := &source{boxes: []string{"a", "b"}, rules: []core.Rule{
-		core.Expose(LocalEdge, "a", "web", 8080, false),
-		core.Expose(LocalEdge, "b", "ui", 80, true),
-		core.Expose(LocalEdge, "b", "api", 3000, false),
-		core.Expose(LocalEdge, "gone", "web", 80, false),
-	}}
-	s := &Table{Source: src, Domain: "Boxes.Example.com", Edge: LocalEdge}
-	if err := s.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	if tg, ok := s.Lookup("Web.A.boxes.example.com:443"); !ok || tg.Box != "a" || tg.Name != "web" || tg.Addr.String() != "10.44.0.3:8080" {
-		t.Errorf("a: %+v, %v", tg, ok)
-	}
-	for host, port := range map[string]int{"ui.b.boxes.example.com": 80, "api.b.boxes.example.com": 3000} {
-		tg, ok := s.Lookup(host)
-		if !ok || int(tg.Addr.Port()) != port || tg.Addr.Addr().String() != "10.44.0.4" || tg.Public != (port == 80) {
-			t.Errorf("%s: %+v, %v", host, tg, ok)
-		}
-	}
-	for _, host := range []string{"b.boxes.example.com", "x.b.boxes.example.com", "web.gone.boxes.example.com"} {
-		if _, ok := s.Lookup(host); ok {
-			t.Errorf("served %s", host)
-		}
-	}
-
-	src.rules = src.rules[1:]
-	s.Reload()
-	if _, ok := s.Lookup("web.a.boxes.example.com"); ok {
-		t.Error("removed route still served")
-	}
+	s := New(link.Site{Domain: "boxes.example.com"}, src)
+	s.setState(src.state, time.Now())
+	return s, src
 }
 
 // The bare root domain gets the splash page, and a certificate; anything
 // else on it, and unknown hosts, stay 404.
 func TestSplash(t *testing.T) {
-	s := &Server{Domain: "Boxes.Example.com"}
+	one, _ := testServer(isDown)
+	s := Sites{one}
 	for _, c := range []struct {
 		host, path string
 		code       int
@@ -154,10 +118,10 @@ func TestSplash(t *testing.T) {
 // Handshakes for unknown names, or without one, end in unrecognized_name
 // before any certificate is asked for.
 func TestKnownNamesOnly(t *testing.T) {
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts}
+	s, _ := testServer(isDown)
 	cert := selfSigned(t)
 	var asked []string
-	get := s.KnownNamesOnly(func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	get := Sites{s}.KnownNamesOnly(func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		asked = append(asked, hello.ServerName)
 		return cert, nil
 	})
@@ -216,14 +180,12 @@ func TestCrossHost(t *testing.T) {
 		w.Header().Add("Set-Cookie", "t=2; domain=.example.com; Domain =x.example.com")
 	}))
 	defer box.Close()
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
-		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-			if host != "pi.b.boxes.example.com" || port != 80 {
-				t.Errorf("dialed %s:%d", host, port)
-			}
-			return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
-		},
-	}
+	s, _ := testServer(func(p link.Port) (net.Conn, error) {
+		if p != testPort("b", "pi") {
+			t.Errorf("dialed %+v", p)
+		}
+		return dialTo(box)(p)
+	})
 
 	for _, c := range []struct {
 		name, method string
@@ -284,7 +246,7 @@ func TestTokenSources(t *testing.T) {
 	var got http.Header
 	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header }))
 	defer box.Close()
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(), dial: dialTestServer(box)}
+	s, _ := testServer(dialTo(box))
 	basic := func(pw string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+pw)) }
 	for _, c := range []struct {
 		name     string
@@ -340,100 +302,82 @@ func TestTokenSources(t *testing.T) {
 	}
 }
 
-// The proxy learns the exposed hosts from the broker and gets its
-// connections to boxes from it; a host that isn't exposed gets nothing.
-func TestBroker(t *testing.T) {
-	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "box at %s", r.Host)
-	}))
-	defer box.Close()
-	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	for _, tk := range []token.Token{
-		{Scope: token.Scope{Tenant: conf.DefaultTenant, Box: "a"}, Secret: "tok"},
-		{Scope: token.Scope{Tenant: conf.DefaultTenant}, Secret: "old", Expires: time.Now().Add(-time.Minute)},
-	} {
-		if _, err := store.Add(tk); err != nil {
-			t.Fatal(err)
+// The proxy asks its source about a host that it doesn't know, but not for
+// every such request.
+func TestMiss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, src := testServer(isDown)
+		const host = "new.b.boxes.example.com"
+		for range 3 {
+			if _, ok := s.lookup(host); ok {
+				t.Error("it isn't exposed yet")
+			}
 		}
-	}
-	table := &Table{Tokens: store, hosts: map[string]Target{
-		"web.a.boxes.example.com": {Box: "a", Name: "web", Addr: netip.MustParseAddrPort("10.44.0.3:8080")},
-	}}
-	sock := startTestBroker(t, table, func(tg Target) (net.Conn, error) {
-		if tg.Box != "a" || tg.Addr.Port() != 8080 {
-			t.Errorf("dial %+v", tg)
+		if src.asked != 1 {
+			t.Errorf("asked %d times", src.asked)
 		}
-		return net.Dial("tcp", strings.TrimPrefix(box.URL, "http://"))
+		src.state.Ports = append(src.state.Ports, testPort("b", "new"))
+		time.Sleep(2 * time.Second)
+		if _, ok := s.lookup(host); !ok || src.asked != 2 {
+			t.Errorf("exposed: %v, asked %d times", ok, src.asked)
+		}
 	})
-
-	ub := &UnixBroker{Socket: sock}
-	s := &Server{Domain: "boxes.example.com", Backend: ub}
-	// Unknown to it yet: the miss makes it ask.
-	r := httptest.NewRequest("GET", "https://web.a.boxes.example.com/", nil)
-	r.Header.Set("Authorization", "Bearer tok")
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	if w.Code != 200 || w.Body.String() != "box at web.a.boxes.example.com" {
-		t.Errorf("%d %q", w.Code, w.Body.String())
-	}
-	// Only hashes reach the proxy, and only of live tokens.
-	if len(s.grants) != 1 || len(s.grants[token.Hash("tok")]) != 1 || s.grants[token.Hash("tok")][0].Box != "a" {
-		t.Errorf("grants %+v", s.grants)
-	}
-	if err := s.HostPolicy(context.Background(), "web.a.boxes.example.com"); err != nil {
-		t.Errorf("no certificate: %v", err)
-	}
-	if _, err := ub.Dial(context.Background(), "nope.a.boxes.example.com", 8080); err == nil || !strings.Contains(err.Error(), "isn't exposed") {
-		t.Errorf("dialed a host that isn't exposed: %v", err)
-	}
-	// The proxy still thinks web.a is on 9090: refused, so that
-	// connection can't be pooled as 9090's.
-	if _, err := ub.Dial(context.Background(), "web.a.boxes.example.com", 9090); err == nil || !strings.Contains(err.Error(), "on port 8080 now") {
-		t.Errorf("dialed a port that changed: %v", err)
-	}
 }
 
-// A broker request is one short line: a longer one is cut off unanswered.
-func TestBrokerLongRequest(t *testing.T) {
-	sock := startTestBroker(t, &Table{}, nil)
-	c, err := net.Dial("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	go c.Write([]byte(strings.Repeat("x", 1<<20)))
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	// Closed, or reset since the rest went unread; either way, no answer,
-	// and not a timeout, which is what a broker without a limit gives.
-	b, err := io.ReadAll(c)
-	if len(b) != 0 || (err != nil && !errors.Is(err, syscall.ECONNRESET)) {
-		t.Errorf("got %q, %v; want the connection closed", b, err)
-	}
+// Hosts and tokens that the source hasn't confirmed for a while don't work,
+// even if it can't be reached to say otherwise.
+func TestStale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, src := testServer(isDown)
+		src.err = errors.New("the relay isn't connected")
+		time.Sleep(staleAfter)
+		if _, ok := s.lookup("web.b.boxes.example.com"); !ok || !s.opens(nil, "tok") {
+			t.Error("not served although it is fresh")
+		}
+		time.Sleep(time.Second)
+		if _, ok := s.lookup("web.b.boxes.example.com"); ok || s.opens(nil, "tok") {
+			t.Error("served although it is stale")
+		}
+	})
 }
 
-// Hosts the daemon hasn't confirmed for a while aren't served, even if
-// it can't be reached to say otherwise.
-func TestStaleHosts(t *testing.T) {
-	s := &Server{Domain: "boxes.example.com", Backend: &UnixBroker{Socket: filepath.Join(t.TempDir(), "gone.sock")},
-		hosts: map[string]HostRecord{"web.a.boxes.example.com": {Port: 80}}, fresh: time.Now()}
-	if _, ok := s.lookup("web.a.boxes.example.com"); !ok {
-		t.Fatal("fresh host not served")
+// Each site has its own boxes and tokens.
+func TestSites(t *testing.T) {
+	box := func(answer string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, answer) }))
+		t.Cleanup(srv.Close)
+		return srv
 	}
-	s.fresh = time.Now().Add(-staleAfter - time.Second)
-	if _, ok := s.lookup("web.a.boxes.example.com"); ok {
-		t.Error("stale host served")
+	site := func(domain, tok string) *Server {
+		src := &fakeSource{dial: dialTo(box(domain)), state: link.State{
+			Ports:  []link.Port{testPort("b", "web")},
+			Tokens: []link.Token{{Hash: auth.Hash(tok), Scope: auth.Scope{Tenant: "default"}}},
+		}}
+		return New(link.Site{Domain: domain}, src)
+	}
+	ss := Sites{site("one.test", "tok1"), site("two.test", "tok2")}
+	for _, c := range []struct {
+		domain, tok string
+		code        int
+	}{
+		{"one.test", "tok1", 200}, {"one.test", "tok2", 401},
+		{"two.test", "tok1", 401}, {"two.test", "tok2", 200},
+		{"three.test", "tok1", 404},
+	} {
+		r := httptest.NewRequest("GET", "https://web.b."+c.domain+"/", nil)
+		r.Header.Set("Authorization", "Bearer "+c.tok)
+		w := httptest.NewRecorder()
+		ss.ServeHTTP(w, r)
+		if w.Code != c.code || c.code == 200 && w.Body.String() != c.domain {
+			t.Errorf("%s with %s: %d %q", c.domain, c.tok, w.Code, w.Body)
+		}
 	}
 }
 
 // A box that doesn't answer gets the unavailable page in a browser, and
 // plain text otherwise.
 func TestUnavailablePage(t *testing.T) {
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
-		dial: func(context.Context, string, uint16) (net.Conn, error) { return nil, errors.New("down") }}
+	s, _ := testServer(isDown)
 	for _, c := range []struct {
 		method, dest string
 		page, retry  bool
@@ -458,7 +402,7 @@ func TestNoTimeoutWithToken(t *testing.T) {
 		io.WriteString(w, "done")
 	}))
 	defer box.Close()
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(), dial: dialTestServer(box)}
+	s, _ := testServer(dialTo(box))
 	front := httptest.NewUnstartedServer(s)
 	front.Config.ReadTimeout = 100 * time.Millisecond
 	front.Config.WriteTimeout = 100 * time.Millisecond
@@ -493,8 +437,7 @@ func TestPublic(t *testing.T) {
 		io.WriteString(w, r.URL.Path+" "+r.Header.Get("Authorization"))
 	}))
 	defer box.Close()
-	hosts := map[string]HostRecord{"site.b.boxes.example.com": {Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}}
-	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(), dial: dialTestServer(box)}
+	s, _ := testServer(dialTo(box), publicSite())
 	for path, hdr := range map[string]map[string]string{
 		"/":             nil,
 		"/api":          {"Authorization": "Bearer box-own", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
@@ -518,7 +461,7 @@ func TestPublic(t *testing.T) {
 
 	// /__cradle/ is the proxy's even on a public host: an old login link's
 	// token never reaches the box.
-	for _, path := range []string{loginPath + "?token=all", "/__cradle/other"} {
+	for _, path := range []string{link.LoginPath + "?token=all", "/__cradle/other"} {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest("GET", "https://site.b.boxes.example.com"+path, nil))
 		if w.Code != http.StatusNotFound {
@@ -543,7 +486,7 @@ func TestPublic(t *testing.T) {
 
 	// The root sends a login to a public host straight on, without a ticket.
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+loginPath+"?token=all&to=site.b.boxes.example.com&next=/x%3Fy", nil))
+	s.ServeHTTP(w, httptest.NewRequest("GET", "https://boxes.example.com"+link.LoginPath+"?token=all&to=site.b.boxes.example.com&next=/x%3Fy", nil))
 	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || loc != "https://site.b.boxes.example.com/x?y" {
 		t.Errorf("root login to a public host: %d %q", w.Code, loc)
 	}
@@ -551,13 +494,13 @@ func TestPublic(t *testing.T) {
 
 // A token opens what its scope covers, while it lives.
 func TestScopes(t *testing.T) {
-	s := &Server{Domain: "boxes.example.com", hosts: testHosts, grants: testGrants(),
-		dial: func(context.Context, string, uint16) (net.Conn, error) { return nil, errors.New("down") }}
+	s, _ := testServer(isDown)
 	for tok, opens := range map[string][]string{
 		"tok": {"pi.b"},
 		"box": {"pi.b", "web.b"},
 		"all": {"pi.b", "web.b", "web.c"},
 		"old": {},
+		"yes": {},
 		"":    {},
 	} {
 		for _, h := range []string{"pi.b", "web.b", "web.c"} {
@@ -582,7 +525,7 @@ func TestScopes(t *testing.T) {
 // host a ticket for its own cookie; nothing else gets the token page.
 func TestLogin(t *testing.T) {
 	const root = "https://boxes.example.com"
-	s := &Server{Domain: "Boxes.example.com", hosts: testHosts, grants: testGrants()}
+	s, src := testServer(isDown)
 	nav := map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
 	sibling := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
 	own := map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
@@ -629,7 +572,7 @@ func TestLogin(t *testing.T) {
 
 	// A page without a token goes to the root's login; a script gets a 401.
 	w := serve("GET", "https://pi.b.boxes.example.com/x?y=1", nav, "", nil)
-	if u := loc(w); u.Host != "boxes.example.com" || u.Path != loginPath || u.Query().Get("to") != "pi.b.boxes.example.com" || u.Query().Get("next") != "/x?y=1" {
+	if u := loc(w); u.Host != "boxes.example.com" || u.Path != link.LoginPath || u.Query().Get("to") != "pi.b.boxes.example.com" || u.Query().Get("next") != "/x?y=1" {
 		t.Errorf("no token: to %s", u)
 	}
 	w = serve("GET", "https://pi.b.boxes.example.com/api", map[string]string{"Sec-Fetch-Dest": "empty"}, "", nil)
@@ -642,14 +585,14 @@ func TestLogin(t *testing.T) {
 	}
 
 	// The root opened by hand: the token page.
-	if w := serve("GET", root+loginPath, nav, "", nil); w.Code != 401 || !strings.Contains(w.Body.String(), "Establish neural link") {
+	if w := serve("GET", root+link.LoginPath, nav, "", nil); w.Code != 401 || !strings.Contains(w.Body.String(), "Establish neural link") {
 		t.Errorf("bare root login: %d", w.Code)
 	}
 	// The root without a token for the host: the token page.
-	w = serve("GET", root+loginPath+"?to=pi.b.boxes.example.com&next=/x", sibling, "", nil)
+	w = serve("GET", root+link.LoginPath+"?to=pi.b.boxes.example.com&next=/x", sibling, "", nil)
 	body := w.Body.String()
 	if w.Code != 401 || !strings.Contains(body, "Establish neural link") || !strings.Contains(body, `name="to" value="pi.b.boxes.example.com"`) ||
-		!strings.Contains(body, `name="next" value="/x"`) || !strings.Contains(body, `action="`+loginPath+`"`) || strings.Contains(body, "token rejected") {
+		!strings.Contains(body, `name="next" value="/x"`) || !strings.Contains(body, `action="`+link.LoginPath+`"`) || strings.Contains(body, "token rejected") {
 		t.Errorf("token page: %d\n%s", w.Code, body)
 	}
 	if !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || !strings.Contains(body, "url(data:font/woff2;base64,") {
@@ -657,12 +600,12 @@ func TestLogin(t *testing.T) {
 	}
 
 	// The form: the root keeps the token, and hops to the host with a ticket.
-	w = serve("POST", root+loginPath, own, "", url.Values{"token": {"box"}, "to": {"pi.b.boxes.example.com"}, "next": {"/x"}})
+	w = serve("POST", root+link.LoginPath, own, "", url.Values{"token": {"box"}, "to": {"pi.b.boxes.example.com"}, "next": {"/x"}})
 	if c := cookie(w); c == nil || c.Value != "box" {
 		t.Errorf("root cookie %+v", c)
 	}
 	hop := loc(w)
-	if hop.Host != "pi.b.boxes.example.com" || hop.Path != loginPath || hop.Query().Get("next") != "/x" || hop.Query().Get("ticket") == "" {
+	if hop.Host != "pi.b.boxes.example.com" || hop.Path != link.LoginPath || hop.Query().Get("next") != "/x" || hop.Query().Get("ticket") == "" {
 		t.Fatalf("hop to %s", hop)
 	}
 	// A ticket works on its own host only (and is gone after a try
@@ -670,7 +613,7 @@ func TestLogin(t *testing.T) {
 	if w := serve("GET", "https://web.b.boxes.example.com"+hop.RequestURI(), sibling, "", nil); cookie(w) != nil {
 		t.Error("ticket worked on another host")
 	}
-	hop = loc(serve("POST", root+loginPath, own, "", url.Values{"token": {"box"}, "to": {"pi.b.boxes.example.com"}, "next": {"/x"}}))
+	hop = loc(serve("POST", root+link.LoginPath, own, "", url.Values{"token": {"box"}, "to": {"pi.b.boxes.example.com"}, "next": {"/x"}}))
 	w = serve("GET", hop.String(), sibling, "", nil)
 	if c := cookie(w); c == nil || c.Value != "box" || c.MaxAge != int(cookieAge.Seconds()) || loc(w).String() != "/x" {
 		t.Errorf("ticket: cookie %+v, to %s", c, w.Header().Get("Location"))
@@ -680,52 +623,53 @@ func TestLogin(t *testing.T) {
 	}
 
 	// Next host: the root's cookie is enough, if it covers it.
-	if u := loc(serve("GET", root+loginPath+"?to=web.b.boxes.example.com", sibling, "box", nil)); u.Host != "web.b.boxes.example.com" {
+	if u := loc(serve("GET", root+link.LoginPath+"?to=web.b.boxes.example.com", sibling, "box", nil)); u.Host != "web.b.boxes.example.com" {
 		t.Errorf("box token to web.b: %s", u)
 	}
-	if w := serve("GET", root+loginPath+"?to=web.c.boxes.example.com", sibling, "box", nil); w.Code != 401 || strings.Contains(w.Body.String(), "token rejected") {
+	if w := serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "box", nil); w.Code != 401 || strings.Contains(w.Body.String(), "token rejected") {
 		t.Errorf("box token to web.c: %d", w.Code)
 	}
 	// A link adds its token to the root's, newest first; without a host
 	// it goes to the splash.
-	w = serve("GET", root+loginPath+"?token=all", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, "box.old", nil)
+	w = serve("GET", root+link.LoginPath+"?token=all", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, "box.old", nil)
 	if c := cookie(w); c == nil || c.Value != "all.box" || loc(w).String() != "/" {
 		t.Errorf("link: cookie %+v, to %s", c, w.Header().Get("Location"))
 	}
 	// A cookie for a token that expires sooner goes with it.
-	hop = loc(serve("GET", root+loginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
+	hop = loc(serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
 	if c := cookie(serve("GET", hop.String(), sibling, "", nil)); c == nil || c.MaxAge > 3600 || c.MaxAge < 3500 {
 		t.Errorf("short-lived token's cookie %+v", c)
 	}
 	// A ticket for a token that went since doesn't work.
-	hop = loc(serve("GET", root+loginPath+"?to=web.c.boxes.example.com", sibling, "cee", nil))
-	delete(s.grants, token.Hash("cee"))
+	hop = loc(serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "cee", nil))
+	src.state.Tokens = slices.DeleteFunc(src.state.Tokens, func(k link.Token) bool { return k.Hash == auth.Hash("cee") })
+	s.setState(src.state, time.Now())
 	if w := serve("GET", hop.String(), sibling, "", nil); cookie(w) != nil || loc(w).Host != "boxes.example.com" {
 		t.Error("ticket outlived its token")
 	}
 
 	// Tokens that don't open the host, or anything, are rejected.
 	for _, tok := range []string{"tok", "old", "nope"} {
-		w := serve("POST", root+loginPath, own, "", url.Values{"token": {tok}, "to": {"web.b.boxes.example.com"}, "next": {"/y"}})
+		w := serve("POST", root+link.LoginPath, own, "", url.Values{"token": {tok}, "to": {"web.b.boxes.example.com"}, "next": {"/y"}})
 		if w.Code != 401 || cookie(w) != nil || !strings.Contains(w.Body.String(), "token rejected") || !strings.Contains(w.Body.String(), `value="/y"`) {
 			t.Errorf("%q for web.b: %d", tok, w.Code)
 		}
 	}
-	if w := serve("GET", root+loginPath+"?to=nope.boxes.example.com", nav, "all", nil); w.Code != 404 {
+	if w := serve("GET", root+link.LoginPath+"?to=nope.boxes.example.com", nav, "all", nil); w.Code != 404 {
 		t.Errorf("unknown host: %d", w.Code)
 	}
 	// Next stays on the host.
 	for _, c := range []struct{ next, want string }{
 		{"/a?b=1", "/a?b=1"}, {"//evil.example", "/"}, {"/\\evil.example", "/"}, {"/\t/evil.example", "/"},
-		{"https://evil.example/", "/"}, {loginPath + "?token=x", "/"}, {"", "/"},
+		{"https://evil.example/", "/"}, {link.LoginPath + "?token=x", "/"}, {"", "/"},
 	} {
-		hop := loc(serve("POST", root+loginPath, own, "", url.Values{"token": {"tok"}, "to": {"pi.b.boxes.example.com"}, "next": {c.next}}))
+		hop := loc(serve("POST", root+link.LoginPath, own, "", url.Values{"token": {"tok"}, "to": {"pi.b.boxes.example.com"}, "next": {c.next}}))
 		if got := loc(serve("GET", hop.String(), sibling, "", nil)).String(); got != c.want {
 			t.Errorf("next %q: to %q, want %q", c.next, got, c.want)
 		}
 	}
 	// A body that doesn't parse sets nothing, even with a valid token in it.
-	r := httptest.NewRequest("POST", root+loginPath, strings.NewReader("token=tok&next=%zz"))
+	r := httptest.NewRequest("POST", root+link.LoginPath, strings.NewReader("token=tok&next=%zz"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, r)
@@ -737,138 +681,28 @@ func TestLogin(t *testing.T) {
 		{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
 		{"Origin": "https://evil.boxes.example.com"},
 	} {
-		if w := serve("POST", root+loginPath, hdr, "", url.Values{"token": {"tok"}}); w.Code != 403 || cookie(w) != nil {
+		if w := serve("POST", root+link.LoginPath, hdr, "", url.Values{"token": {"tok"}}); w.Code != 403 || cookie(w) != nil {
 			t.Errorf("post from elsewhere %q: %d", hdr, w.Code)
 		}
 	}
 	framed := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}
-	if w := serve("GET", root+loginPath+"?token=all", framed, "", nil); w.Code != 403 || cookie(w) != nil {
+	if w := serve("GET", root+link.LoginPath+"?token=all", framed, "", nil); w.Code != 403 || cookie(w) != nil {
 		t.Errorf("framed root login: %d", w.Code)
 	}
-	hop = loc(serve("GET", root+loginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
+	hop = loc(serve("GET", root+link.LoginPath+"?to=web.c.boxes.example.com", sibling, "all", nil))
 	if w := serve("GET", hop.String(), framed, "", nil); w.Code != 403 || cookie(w) != nil {
 		t.Errorf("framed ticket: %d", w.Code)
 	}
 }
 
-func TestTableEdgeFilter(t *testing.T) {
-	src := &source{boxes: []string{"b"}, rules: []core.Rule{
-		core.Expose(LocalEdge, "b", "localonly", 8080, false),
-		core.Expose(LocalEdge, "b", "both", 8081, false),
-		core.Expose(RemoteEdge, "b", "both", 8081, false),
-		core.Expose(RemoteEdge, "b", "edgeonly", 8082, false),
-	}}
-	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	localTok, err := store.Create(token.Scope{Tenant: "default", Box: "b"}, "local", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	edgeTok, err := store.Create(token.Scope{Tenant: "default", Box: "b", Edges: []string{RemoteEdge}}, "edge", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	check := func(name string, tbl *Table, wantHosts []string, wantHash string) {
-		t.Helper()
-		if err := tbl.Reload(); err != nil {
-			t.Fatal(err)
-		}
-		st, err := tbl.state()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := slices.Sorted(maps.Keys(st.Hosts)); !slices.Equal(got, wantHosts) {
-			t.Errorf("%s hosts = %v, want %v", name, got, wantHosts)
-		}
-		if wantHash != "" && (len(st.Grants) != 1 || st.Grants[0].Hash != wantHash) {
-			t.Errorf("%s grants = %+v", name, st.Grants)
-		}
-	}
-
-	check("local", &Table{Source: src, Tokens: store, Domain: "local.test", Edge: LocalEdge},
-		[]string{"both.b.local.test", "localonly.b.local.test"}, token.Hash(localTok.Secret))
-
-	edgeTable := &Table{
-		Source: src, Tokens: store, Edge: RemoteEdge,
-		HostFunc: func(box, port string) (string, bool) {
-			if box == "b" && port == "both" {
-				return "both.b-abcd.edge.test", true
-			}
-			return Host(port, box, "edge.test"), true
-		},
-	}
-	check("edge", edgeTable, []string{"both.b-abcd.edge.test", "edgeonly.b.edge.test"}, token.Hash(edgeTok.Secret))
-
-	edgeTable.HostFunc = func(string, string) (string, bool) { return "", false }
-	check("detached", edgeTable, nil, "")
-}
-
-func TestReassignedHostDoesNotReuseConnection(t *testing.T) {
-	boxA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("box-a"))
-	}))
-	defer boxA.Close()
-	boxB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("box-b"))
-	}))
-	defer boxB.Close()
-
-	target := boxA.Listener.Addr().String()
-	s := &Server{
-		Domain: "edge.test",
-		dial: func(ctx context.Context, host string, port uint16) (net.Conn, error) {
-			if host != "shared.edge.test" || port != 8080 {
-				return nil, errors.New("unexpected dial target: " + host)
-			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", target)
-		},
-	}
-	s.setState(State{
-		Hosts: map[string]HostRecord{
-			"shared.edge.test": {Tenant: "default", Box: "a", Name: "web", Public: true, Port: 8080},
-		},
-	}, time.Now())
-
-	req := func() string {
-		t.Helper()
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest("GET", "https://shared.edge.test/", nil))
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, body = %q", w.Code, w.Body.String())
-		}
-		return w.Body.String()
-	}
-
-	if got := req(); got != "box-a" {
-		t.Fatalf("first request = %q, want box-a", got)
-	}
-
-	// Reassign the same host and port to box B; pooled keep-alive connection to A must not be reused.
-	target = boxB.Listener.Addr().String()
-	s.setState(State{
-		Hosts: map[string]HostRecord{
-			"shared.edge.test": {Tenant: "default", Box: "b", Name: "web", Public: true, Port: 8080},
-		},
-	}, time.Now())
-
-	if got := req(); got != "box-b" {
-		t.Fatalf("after reassignment = %q, want box-b", got)
-	}
-}
-
 // On another port than 443, every redirect of a login keeps the port.
 func TestLoginPort(t *testing.T) {
-	hosts := maps.Clone(testHosts)
-	hosts["site.b.boxes.example.com"] = HostRecord{Box: "b", Name: "site", Port: 80, Public: true}
-	s := &Server{Domain: "boxes.example.com", HTTPSPort: 8443, hosts: hosts, grants: testGrants()}
+	s, _ := testServer(isDown, publicSite())
+	s.HTTPSPort = 8443
 	for u, want := range map[string]string{
-		"https://pi.b.boxes.example.com:8443/x":                                                       "https://boxes.example.com:8443" + loginPath,
-		"https://boxes.example.com:8443" + loginPath + "?token=box&to=pi.b.boxes.example.com&next=/x": "https://pi.b.boxes.example.com:8443" + loginPath,
-		"https://boxes.example.com:8443" + loginPath + "?to=site.b.boxes.example.com&next=/x":         "https://site.b.boxes.example.com:8443/x",
+		"https://pi.b.boxes.example.com:8443/x": "https://boxes.example.com:8443" + link.LoginPath,
+		"https://boxes.example.com:8443" + link.LoginPath + "?token=box&to=pi.b.boxes.example.com&next=/x": "https://pi.b.boxes.example.com:8443" + link.LoginPath,
+		"https://boxes.example.com:8443" + link.LoginPath + "?to=site.b.boxes.example.com&next=/x":         "https://site.b.boxes.example.com:8443/x",
 	} {
 		r := httptest.NewRequest("GET", u, nil)
 		r.Header.Set("Accept", "text/html")
@@ -893,9 +727,7 @@ func TestNonCleanOwnPrefix(t *testing.T) {
 	}))
 	defer box.Close()
 
-	hosts := maps.Clone(testHosts)
-	hosts["site.b.boxes.example.com"] = HostRecord{Tenant: conf.DefaultTenant, Box: "b", Name: "site", Public: true, Port: 80}
-	s := &Server{Domain: "boxes.example.com", hosts: hosts, grants: testGrants(), dial: dialTestServer(box)}
+	s, _ := testServer(dialTo(box), publicSite())
 
 	for _, c := range []struct {
 		path    string

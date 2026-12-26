@@ -1,7 +1,7 @@
 // Package server is the cradle daemon's API, except for what plugins add to
-// it. It also still has the endpoints, the tokens, the access requests, and
-// export and import, which become plugins (see
-// docs/specs/separable-features.md). See package api for the endpoints.
+// it. It also still has the access requests, and export and import, which
+// become plugins (see docs/specs/separable-features.md). See package api for
+// the API's paths.
 package server
 
 import (
@@ -12,19 +12,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
-	"golang.org/x/net/idna"
 	"golang.org/x/sys/unix"
 
 	"github.com/makethisright/cradle/internal/api"
@@ -34,15 +31,12 @@ import (
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/httpapi"
-	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/sh"
 	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
 	"github.com/makethisright/cradle/internal/units"
 )
 
-// Server has to be registered before it is used (see Register).
 type Server struct {
 	Objects   *objects.Objects
 	Firewall  core.Firewall
@@ -51,25 +45,17 @@ type Server struct {
 	State     *state.Store // for the access requests
 	Run       *run.Runner  // for commands, consoles, images and exports
 	Systemctl units.Systemctl
-	// Domain is the root domain: port p of box b answers at <p>.<b>.<Domain>.
-	Domain string
-	// HTTPSPort is the local proxy's, if not 443 (see proxy.AddPort).
-	HTTPSPort int
-	// RoutesChanged is called after every route change (the route table's Reload).
-	RoutesChanged func() error
-	// Tokens is what opens exposed hosts (see token.Store); the proxy
-	// picks up changes by itself.
-	Tokens *token.Store
 	// Credentials are for exports and imports.
 	Credentials credential.Store
+	// DefaultEndpoint is for imports that don't say where a port is exposed.
+	DefaultEndpoint string
 
 	importMu sync.Mutex // serializes imports
 
-	endpointMu sync.RWMutex
-	remotes    map[string]endpoint
-
 	// Decider asks the tenants' decision models; nil: people decide.
 	Decider Decider
+	// Approvers use the page of access requests; nil: there is none.
+	Approvers Approvers
 
 	decideMu sync.Mutex // serializes decisions on requests
 	waitMu   sync.Mutex
@@ -78,17 +64,6 @@ type Server struct {
 
 	mcpMu  sync.Mutex
 	mcpFor map[string]net.Listener // by box (see SyncMCP)
-}
-
-// Register has the core tell s about changes, and ask it for the files and the
-// description of boxes.
-func (s *Server) Register() {
-	s.Objects.Observe(core.Observer{
-		Check: s.checkChange, Remove: s.removed,
-		Changed: func(*core.Event) error { return s.notifyRoutes() },
-	})
-	s.Boxes.AddFiles(s.boxInfo)
-	s.Boxes.Describe(s.describeRoutes)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -111,8 +86,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/{name}/start", httpapi.JSON(s.unit("start")))
 	mux.HandleFunc("POST /v1/boxes/{name}/stop", httpapi.JSON(s.unit("stop")))
 	mux.HandleFunc("POST /v1/boxes/{name}/restart", httpapi.JSON(s.unit("restart")))
-	mux.HandleFunc("PUT /v1/boxes/{name}/route", httpapi.JSON(s.expose))
-	mux.HandleFunc("DELETE /v1/boxes/{name}/route", httpapi.JSON(s.unexpose))
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", httpapi.JSON(s.reseed))
@@ -120,19 +93,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/boxes/import", httpapi.JSON(s.importBox))
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", httpapi.JSON(s.report))
 	mux.HandleFunc("POST /v1/images/prune", httpapi.JSON(s.prune))
-	mux.HandleFunc("GET /v1/tokens", httpapi.JSON(s.listTokens))
-	mux.HandleFunc("POST /v1/tokens", httpapi.JSON(s.createToken))
-	mux.HandleFunc("POST /v1/tokens/{id}/expire", httpapi.JSON(s.expireToken))
-	mux.HandleFunc("DELETE /v1/tokens/{id}", httpapi.JSON(s.deleteToken))
 	mux.HandleFunc("GET /v1/requests", httpapi.JSON(s.listRequests))
 	mux.HandleFunc("POST /v1/requests/{id}/approve", httpapi.JSON(s.decideRequest(true)))
 	mux.HandleFunc("POST /v1/requests/{id}/deny", httpapi.JSON(s.decideRequest(false)))
 	mux.HandleFunc("GET /v1/policies/{tenant}", httpapi.JSON(s.showPolicy))
 	mux.HandleFunc("PUT /v1/policies/{tenant}", httpapi.JSON(s.setPolicy))
 	mux.HandleFunc("DELETE /v1/policies/{tenant}", httpapi.JSON(s.setPolicy))
-	mux.HandleFunc("GET /v1/endpoints", httpapi.JSON(func(*http.Request) (any, error) { return s.endpointStatuses(), nil }))
-	mux.HandleFunc("PUT /v1/endpoints/{name}", httpapi.JSON(s.attachEndpoint))
-	mux.HandleFunc("DELETE /v1/endpoints/{name}", httpapi.JSON(s.detachEndpoint))
 	return logRequests(mux)
 }
 
@@ -161,65 +127,12 @@ func logRequests(h http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		h.ServeHTTP(sw, r)
-		if r.Pattern == "PUT /v1/endpoints/{name}" && sw.status == http.StatusOK {
-			return // repeated every few seconds; attachEndpoint logs changes
-		}
 		slog.Info("api", "method", r.Method, "path", r.URL.Path, "status", sw.status, "took", time.Since(start).Round(time.Millisecond))
 	})
 }
 
-func (s *Server) routesChanged() error {
-	if s.RoutesChanged != nil {
-		return s.RoutesChanged()
-	}
-	return nil
-}
-
-func (s *Server) notifyRoutes() error {
-	go s.Boxes.SyncFiles()
-	return s.routesChanged()
-}
-
 func (s *Server) list(r *http.Request) (any, error) {
 	return s.Boxes.List(r.URL.Query().Get("tenant"))
-}
-
-// describeRoutes adds the exposed ports to the list of boxes.
-func (s *Server) describeRoutes(boxes []api.Box) error {
-	all, _, err := s.Firewall.Rules("")
-	if err != nil {
-		return err
-	}
-	eps := s.activeEndpoints()
-	for i := range boxes {
-		b := &boxes[i]
-		rules := core.Exposed(all, b.Name)
-		if len(rules) == 0 {
-			continue
-		}
-		ar := &api.Route{Hosts: map[string]int{}, URLs: map[string]string{}, Ports: map[string]int{}, PortNames: map[string]string{}}
-		for _, r := range rules {
-			ar.Ports[r.Name] = r.To.Port
-		}
-		for _, ep := range eps {
-			ep.each(rules, func(r core.Rule, h string) {
-				ar.Hosts[h] = r.To.Port
-				ar.URLs[h] = ep.url(h)
-				ar.PortNames[h] = r.Name
-				if r.Public {
-					ar.Public = append(ar.Public, h)
-				}
-				if ep.Name != proxy.LocalEdge {
-					if ar.Endpoints == nil {
-						ar.Endpoints = map[string]string{}
-					}
-					ar.Endpoints[h] = ep.Name
-				}
-			})
-		}
-		b.Route = ar
-	}
-	return nil
 }
 
 // report takes a supervisor's word for what its workload is doing.
@@ -301,137 +214,6 @@ func (s *Server) prune(r *http.Request) (any, error) {
 		slog.Info("pruned image", "id", id)
 	}
 	return api.Pruned{Images: ids}, err
-}
-
-func (s *Server) expose(r *http.Request) (any, error) {
-	req, err := httpapi.Decode[api.Expose](r.Body)
-	if err != nil {
-		return nil, err
-	}
-	name := r.PathValue("name")
-	if req.Public && len(req.Ports) == 0 {
-		return nil, errors.New("--public needs the ports to make public, as <name>=<port>")
-	}
-	if err := s.hasBox(name); err != nil {
-		return nil, err
-	}
-	var rules []core.Rule
-	err = core.UpdateRules(s.Firewall, conf.TenantOf(name), func(all []core.Rule) (add, remove []core.Rule, err error) {
-		old := core.Exposed(all, name)
-		rules, err = s.exposeRules(name, old, req)
-		return rules, old, err
-	})
-	if err == nil || errors.Is(err, core.ErrNotApplied) {
-		slog.Info("exposed ports", "box", name, "rules", rules)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.exposed(rules), nil
-}
-
-// exposeRules are the rules to box name once req's ports are added to old, or
-// changed. The other ports stay as they were.
-func (s *Server) exposeRules(name string, old []core.Rule, req api.Expose) ([]core.Rule, error) {
-	ports := map[string]int{}
-	if img := s.Boxes.Image(name); img != nil {
-		maps.Copy(ports, img.Expose)
-	}
-	for _, r := range old {
-		ports[r.Name] = r.To.Port
-	}
-	maps.Copy(ports, req.Ports)
-	if len(ports) == 0 {
-		return nil, errors.New("no ports given, and the image exposes none")
-	}
-	var out []core.Rule
-	for _, n := range slices.Sorted(maps.Keys(ports)) {
-		if err := s.checkHost(name, n); err != nil {
-			return nil, err
-		}
-		_, given := req.Ports[n]
-		public, endpoints := given && req.Public, []string{}
-		for _, r := range old {
-			if r.Name == n {
-				public = public || r.Public && !given
-				endpoints = append(endpoints, r.From.Name)
-			}
-		}
-		if given || len(req.Ports) == 0 && len(req.Edges) > 0 {
-			endpoints = slices.Clone(req.Edges)
-		}
-		if len(endpoints) == 0 || len(req.Ports) == 0 && len(req.Edges) == 0 {
-			endpoints = append(endpoints, proxy.LocalEdge)
-		}
-		slices.Sort(endpoints)
-		for _, ep := range slices.Compact(endpoints) {
-			out = append(out, core.Expose(ep, name, n, ports[n], public))
-		}
-	}
-	return out, nil
-}
-
-// checkHost fails if port of box name can't get a certificate.
-func (s *Server) checkHost(name, port string) error {
-	if !conf.ValidName(port) {
-		return fmt.Errorf("invalid port name %q", port)
-	}
-	// autocert only serves hosts that pass the same check (no "--" in
-	// positions 3 and 4, no trailing hyphen).
-	h := proxy.Host(port, name, s.Domain)
-	if _, err := idna.Lookup.ToASCII(h); err != nil {
-		return fmt.Errorf("%s can't get a certificate: %w", h, err)
-	}
-	return nil
-}
-
-// exposed is what expose answers: every host across active endpoints, with
-// how many live tokens open it, and whether it takes none.
-func (s *Server) exposed(rules []core.Rule) *api.Exposed {
-	toks, _ := s.Tokens.List()
-	now := time.Now()
-	e := &api.Exposed{Hosts: map[string]api.Host{}}
-	for _, ep := range s.activeEndpoints() {
-		ep.each(rules, func(r core.Rule, host string) {
-			h := api.Host{URL: ep.url(host), Port: r.To.Port, Public: r.Public, Endpoint: ep.Name}
-			for _, t := range toks {
-				if t.Live(now) && t.ForEdge(ep.Name) && t.Covers(r.Tenant(), r.To.Name, r.Name) {
-					h.Tokens++
-				}
-			}
-			e.Hosts[host] = h
-		})
-	}
-	return e
-}
-
-// unexpose removes the ports named in ?port= of the box, or all of them if none
-// are named. With ?edge=, only those endpoints are removed from the selected
-// ports; a port with no remaining endpoints is removed completely.
-func (s *Server) unexpose(r *http.Request) (any, error) {
-	name, q := r.PathValue("name"), r.URL.Query()
-	names, edges := q["port"], q["edge"]
-	err := core.UpdateRules(s.Firewall, conf.TenantOf(name), func(all []core.Rule) (add, remove []core.Rule, err error) {
-		old := core.Exposed(all, name)
-		if len(old) == 0 {
-			return nil, nil, fmt.Errorf("%s is not exposed", name)
-		}
-		for _, n := range names {
-			if !slices.ContainsFunc(old, func(r core.Rule) bool { return r.Name == n }) {
-				return nil, nil, fmt.Errorf("%s has no port named %q", name, n)
-			}
-		}
-		for _, r := range old {
-			if (len(names) == 0 || slices.Contains(names, r.Name)) && (len(edges) == 0 || slices.Contains(edges, r.From.Name)) {
-				remove = append(remove, r)
-			}
-		}
-		return nil, remove, nil
-	})
-	if err == nil || errors.Is(err, core.ErrNotApplied) {
-		slog.Info("unexposed", "box", name, "ports", names, "edges", edges)
-	}
-	return nil, err
 }
 
 // command returns a command that runs args inside the running box; start

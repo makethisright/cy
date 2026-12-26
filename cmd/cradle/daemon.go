@@ -5,20 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
-	"sync"
 	"time"
 
 	"go.uber.org/dig"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxevent"
 
-	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/applog"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/boxes"
 	"github.com/makethisright/cradle/internal/core/firewall"
@@ -27,7 +24,8 @@ import (
 	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/dns"
 	"github.com/makethisright/cradle/internal/metrics"
-	"github.com/makethisright/cradle/internal/proxy"
+	"github.com/makethisright/cradle/internal/proxy/link"
+	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/server"
 	"github.com/makethisright/cradle/internal/state"
@@ -35,23 +33,23 @@ import (
 	"github.com/makethisright/cradle/internal/units"
 )
 
+// linkDir has the socket of each endpoint, <name>.sock.
+const linkDir = "/run/cradle/links"
+
 type daemonOptions struct {
 	Socket     string // of the API
 	Dataset    string // the ZFS dataset for disks
-	Domain     string
 	Group      string // of the API socket
-	ProxyGroup string // of the broker socket
-	Broker     string
-	EdgeGroup  string // of the edge broker socket
-	EdgeBroker string
-	ModelKey   string // file with the API key for decision models
-	HTTPSPort  int    // the proxy's
+	Endpoints  []proxyplugin.Endpoint
+	LinkGroups map[string]string // of the endpoints' sockets, by endpoint
+	Pages      string            // the endpoint with the pages
+	ModelKey   string            // file with the API key for decision models
 }
 
 // daemonCore is the daemon without its plugins.
 func daemonCore() fx.Option {
 	return fx.Options(
-		fx.Provide(openStores, newRunner, newObjects, newBoxes, newTables, newServer),
+		fx.Provide(openState, newRunner, newObjects, newBoxes, newServer),
 		fx.Provide(
 			func(o *objects.Objects) core.Objects { return o },
 			func(b *boxes.Boxes) core.Boxes { return b },
@@ -59,7 +57,7 @@ func daemonCore() fx.Option {
 			// Not only the plugin's: exports have credentials too.
 			func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} },
 		),
-		fx.Invoke(serveAPI, serveBrokers, followBoxes, runPlugins),
+		fx.Invoke(serveAPI, followBoxes, runPlugins),
 	)
 }
 
@@ -68,6 +66,11 @@ func daemonPlugins() []fx.Option {
 	return []fx.Option{
 		plugin(credential.New),
 		plugin(metrics.New),
+		fx.Options(
+			fx.Provide(openTokens, newProxy, func(p *proxyplugin.Plugin) server.Approvers { return p }),
+			plugin(func(p *proxyplugin.Plugin) *proxyplugin.Plugin { return p }),
+			fx.Invoke(serveLinks),
+		),
 	}
 }
 
@@ -76,17 +79,13 @@ func plugin(constructor any) fx.Option {
 	return fx.Provide(fx.Annotate(constructor, fx.As(new(core.Plugin)), fx.ResultTags(`group:"plugins"`)))
 }
 
-// daemon owns the state directory: it serves the API on the unix socket,
-// and the proxy its routes and connections to boxes on the broker
-// socket (see proxy.ServeBroker).
+// daemon owns the state directory: it serves the API on the unix socket, and
+// what the proxies get on those of the endpoints (see package link).
 func daemon(o daemonOptions) error {
-	if err := checkDomain(&o.Domain); err != nil {
-		return err
-	}
 	if o.Dataset == "" {
 		return errNoDataset
 	}
-	setupLog()
+	applog.Setup()
 	lockFile, err := lock(stateDir)
 	if err != nil {
 		return err
@@ -136,16 +135,12 @@ func daemon(o daemonOptions) error {
 	return nil
 }
 
-// openStores opens the databases. Nothing closes them before the process ends,
-// because requests and plugins can still use them.
-func openStores() (*state.Store, *token.Store, error) {
-	st, err := state.Open(filepath.Join(stateDir, "state.db"))
-	if err != nil {
-		return nil, nil, err
-	}
-	tokens, err := token.Open(filepath.Join(stateDir, "tokens.db"))
-	return st, tokens, err
-}
+// Nothing closes the databases before the process ends, because requests and
+// plugins can still use them.
+
+func openState() (*state.Store, error) { return state.Open(filepath.Join(stateDir, "state.db")) }
+
+func openTokens() (*token.Store, error) { return token.Open(filepath.Join(stateDir, "tokens.db")) }
 
 func newRunner(o daemonOptions) (*run.Runner, error) {
 	rt, err := newRuntime(stateDir)
@@ -179,78 +174,40 @@ type serverIn struct {
 	Firewall    core.Firewall
 	Boxes       *boxes.Boxes
 	State       *state.Store
-	Tokens      *token.Store
 	Credentials credential.Store
 	Run         *run.Runner
-	Tables      *tables
-	Plugins     []core.Plugin `group:"plugins"`
+	Approvers   server.Approvers `optional:"true"`
+	Plugins     []core.Plugin    `group:"plugins"`
 }
 
 func newServer(in serverIn) *server.Server {
 	s := &server.Server{
-		Objects: in.Objects, Firewall: in.Firewall, Boxes: in.Boxes, Plugins: in.Plugins,
-		State: in.State, Tokens: in.Tokens, Credentials: in.Credentials, Run: in.Run, Systemctl: units.Real,
-		Domain: in.Options.Domain, HTTPSPort: in.Options.HTTPSPort, RoutesChanged: in.Tables.Reload,
+		Objects: in.Objects, Firewall: in.Firewall, Boxes: in.Boxes, Plugins: in.Plugins, Approvers: in.Approvers,
+		State: in.State, Credentials: in.Credentials, Run: in.Run, Systemctl: units.Real,
+	}
+	if len(in.Options.Endpoints) > 0 {
+		s.DefaultEndpoint = in.Options.Endpoints[0].Name
 	}
 	if in.Options.ModelKey != "" {
 		s.Decider = decision.Anthropic{KeyFile: in.Options.ModelKey}
 	}
-	s.Register()
 	return s
 }
 
-// tables are the routes of the local proxy, and those of each edge.
-type tables struct {
-	state  *state.Store
-	tokens *token.Store
-	local  *proxy.Table
+type proxyIn struct {
+	fx.In
 
-	mu    sync.Mutex
-	edges map[string]*proxy.Table
+	Options  daemonOptions
+	Objects  core.Objects
+	Firewall core.Firewall
+	Boxes    core.Boxes
+	Tokens   *token.Store
 }
 
-func newTables(o daemonOptions, st *state.Store, tokens *token.Store) (*tables, error) {
-	t := &tables{
-		state: st, tokens: tokens, edges: map[string]*proxy.Table{},
-		local: &proxy.Table{Source: st, Tokens: tokens, Domain: o.Domain, Edge: proxy.LocalEdge},
-	}
-	return t, t.Reload()
-}
-
-func (t *tables) Reload() error {
-	t.mu.Lock()
-	all := append([]*proxy.Table{t.local}, slices.Collect(maps.Values(t.edges))...)
-	t.mu.Unlock()
-	for _, table := range all {
-		if err := table.Reload(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// edge returns the table of edge name, whose hostnames are from s.
-func (t *tables) edge(name string, s *server.Server) (*proxy.Table, error) {
-	if name == "" {
-		name = proxy.RemoteEdge
-	}
-	if !conf.ValidName(name) || name == proxy.LocalEdge {
-		return nil, fmt.Errorf("invalid edge name %q", name)
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if table, ok := t.edges[name]; ok {
-		return table, nil
-	}
-	table := &proxy.Table{
-		Source: t.state, Tokens: t.tokens, Edge: name,
-		HostFunc: func(box, port string) (string, bool) { return s.EndpointHost(name, box, port) },
-	}
-	if err := table.Reload(); err != nil {
-		return nil, err
-	}
-	t.edges[name] = table
-	return table, nil
+func newProxy(in proxyIn) (*proxyplugin.Plugin, error) {
+	return proxyplugin.New(proxyplugin.Options{
+		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages, Home: server.RequestsPath,
+	}, in.Objects, in.Firewall, in.Boxes, in.Tokens)
 }
 
 func serveAPI(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, s *server.Server) {
@@ -258,16 +215,20 @@ func serveAPI(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, s *server.Serv
 	serveUnix(lc, sh, o.Socket, o.Group, func(ln *net.UnixListener) error { return hs.Serve(ln) })
 }
 
-func serveBrokers(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, t *tables, s *server.Server, rn *run.Runner) {
-	dial := func(t proxy.Target) (net.Conn, error) { return rn.Dial(t.Box, t.Addr) }
-	serveUnix(lc, sh, o.Broker, o.ProxyGroup, func(ln *net.UnixListener) error {
-		return proxy.ServeBroker(ln, t.local, dial, s)
-	})
-	if o.EdgeBroker != "" {
-		serveUnix(lc, sh, o.EdgeBroker, o.EdgeGroup, func(ln *net.UnixListener) error {
-			return proxy.ServeBrokerFunc(ln, func(edge string) (*proxy.Table, error) { return t.edge(edge, s) }, dial)
+// serveLinks serves what the proxies get, on a socket for each endpoint.
+func serveLinks(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, p *proxyplugin.Plugin, s *server.Server) error {
+	sources := p.Sources(s.Pages())
+	for name := range o.LinkGroups {
+		if sources[name] == nil {
+			return fmt.Errorf("--link-group %s: no such endpoint", name)
+		}
+	}
+	for name, src := range sources {
+		serveUnix(lc, sh, filepath.Join(linkDir, name+".sock"), o.LinkGroups[name], func(ln *net.UnixListener) error {
+			return link.Serve(ln, src)
 		})
 	}
+	return nil
 }
 
 // serveUnix has serve answer on a unix socket while the daemon runs. The daemon

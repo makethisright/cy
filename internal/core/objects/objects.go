@@ -58,11 +58,15 @@ func (o *Objects) View(fn func(*core.State) error) error {
 	return fn(st)
 }
 
-// Apply is core.Objects.Apply. It removes boxes from the state last, so that a
-// purge that failed can be repeated.
-func (o *Objects) Apply(c core.Change) (*core.State, error) {
+// Check returns why Apply would refuse c.
+func (o *Objects) Check(c core.Change) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	_, err := o.check(c)
+	return err
+}
+
+func (o *Objects) check(c core.Change) (*core.Event, error) {
 	ev, err := o.State.Check(o.Run.InUse, c)
 	if err != nil {
 		return nil, err
@@ -74,6 +78,18 @@ func (o *Objects) Apply(c core.Change) (*core.State, error) {
 		if err := ob.Check(ev); err != nil {
 			return nil, err
 		}
+	}
+	return ev, nil
+}
+
+// Apply is core.Objects.Apply. It removes boxes from the state last, so that a
+// purge that failed can be repeated.
+func (o *Objects) Apply(c core.Change) (*core.State, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	ev, err := o.check(c)
+	if err != nil {
+		return nil, err
 	}
 	if c.Purge {
 		for _, k := range c.Remove {

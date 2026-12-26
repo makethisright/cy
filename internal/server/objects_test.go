@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
@@ -18,7 +17,6 @@ import (
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
 )
 
 // started makes units look started, each <kind>/<name>.
@@ -282,16 +280,12 @@ func TestRemoveBox(t *testing.T) {
 		if err := s.Credentials.Set(credential.Scope{Tenant: "default", Box: name}, "ssh", []byte("x")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Tokens.Create(token.Scope{Tenant: "default", Box: name}, "", time.Time{}); err != nil {
-			t.Fatal(err)
-		}
+		mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Box: name}, nil)
 	}
 	left := func() (toks, creds int) {
 		t.Helper()
-		ts, err := s.Tokens.List()
-		if err != nil {
-			t.Fatal(err)
-		}
+		var ts []api.Token
+		mustCall(t, h, "GET", "/v1/tokens", nil, &ts)
 		cs, err := s.Credentials.List("default")
 		if err != nil {
 			t.Fatal(err)
@@ -339,16 +333,12 @@ func TestTenants(t *testing.T) {
 	if err := s.Credentials.Remove(credential.Scope{Tenant: "lab"}, "key"); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := s.Tokens.Create(token.Scope{Tenant: "lab"}, "", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	var tok api.Token
+	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: "lab"}, &tok)
 	if got := refused(t, s, "DELETE", "/v1/tenants/lab", nil); !strings.Contains(got, "still has token") {
 		t.Errorf("got %q", got)
 	}
-	if err := s.Tokens.Delete(tok.ID); err != nil {
-		t.Fatal(err)
-	}
+	mustCall(t, h, "DELETE", "/v1/tokens/"+itoa(tok.ID), nil, nil)
 	mustCall(t, h, "DELETE", "/v1/tenants/lab", nil, nil)
 	refused(t, s, "DELETE", "/v1/tenants/lab", nil)
 }

@@ -55,7 +55,7 @@ func TestGenerate(t *testing.T) {
 // software's units alone.
 func TestSync(t *testing.T) {
 	dir := t.TempDir()
-	others := []string{"cradle.service", "cradle-edge-home.service", "vpn.service", "web.service.d/override.conf"}
+	others := []string{"cradle.service", "cradle-relay-home.service", "vpn.service", "web.service.d/override.conf"}
 	for _, name := range others {
 		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {

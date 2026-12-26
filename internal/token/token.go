@@ -8,9 +8,7 @@ package token
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -19,80 +17,19 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/makethisright/cradle/internal/proxy/auth"
 )
-
-// DefaultEdge is the local proxy endpoint name.
-const DefaultEdge = "local"
-
-// Scope is what a token opens: every exposed port of the tenant's boxes,
-// or of one box (Box), or one named port of it (Box and Port).
-// Edges restricts which endpoints accept the token; empty means ["local"].
-//
-// With Approve, it opens nothing, and approves the access requests of the
-// tenant's boxes instead (see docs/specs/access-requests.md).
-type Scope struct {
-	Tenant  string   `json:"tenant"`
-	Box     string   `json:"box,omitempty"`
-	Port    string   `json:"port,omitempty"`
-	Edges   []string `json:"edges,omitempty"`
-	Approve bool     `json:"approve,omitempty"`
-}
-
-// ForEdge reports whether s is valid on edge.
-func (s Scope) ForEdge(edge string) bool {
-	if edge == "" {
-		edge = DefaultEdge
-	}
-	if len(s.Edges) == 0 {
-		return edge == DefaultEdge
-	}
-	return slices.Contains(s.Edges, edge)
-}
-
-// NormalizeEdges returns a sorted, deduplicated edge list, or nil when
-// it is empty or contains only DefaultEdge.
-func NormalizeEdges(edges []string) []string {
-	out := make([]string, 0, len(edges))
-	for _, e := range edges {
-		if e != "" {
-			out = append(out, e)
-		}
-	}
-	slices.Sort(out)
-	out = slices.Compact(out)
-	if len(out) == 0 || (len(out) == 1 && out[0] == DefaultEdge) {
-		return nil
-	}
-	return out
-}
-
-// Covers reports whether s opens named port port of box, in tenant. Box is
-// the box's full name (see conf.FullName).
-func (s Scope) Covers(tenant, box, port string) bool {
-	return !s.Approve && s.Tenant == tenant && (s.Box == "" || s.Box == box && (s.Port == "" || s.Port == port))
-}
-
-// String names s like its hosts: the tenant, the box, or <port>.<box>.
-func (s Scope) String() string {
-	switch {
-	case s.Approve:
-		return "approver of tenant " + s.Tenant
-	case s.Box == "":
-		return "tenant " + s.Tenant
-	case s.Port == "":
-		return "box " + s.Box
-	}
-	return "port " + s.Port + "." + s.Box
-}
 
 // Token is a token and what it opens.
 type Token struct {
 	ID int64
-	Scope
-	Secret  string
-	Note    string
-	Created time.Time
-	Expires time.Time // zero: never
+	auth.Scope
+	Endpoints []string // the ones that accept it; none for approving
+	Secret    string
+	Note      string
+	Created   time.Time
+	Expires   time.Time // zero: never
 }
 
 // Live reports whether t still works at now.
@@ -100,28 +37,26 @@ func (t Token) Live(now time.Time) bool {
 	return t.Expires.IsZero() || now.Before(t.Expires)
 }
 
-// Hash is what the proxy gets of secret.
-func Hash(secret string) string {
-	sum := sha256.Sum256([]byte(secret))
-	return hex.EncodeToString(sum[:])
-}
-
 // Store is the daemon's token database.
 type Store struct{ db *sql.DB }
 
-const schema = `CREATE TABLE IF NOT EXISTS tokens (
-	id      INTEGER PRIMARY KEY AUTOINCREMENT,
-	tenant  TEXT NOT NULL,
-	box     TEXT NOT NULL DEFAULT '',
-	port    TEXT NOT NULL DEFAULT '',
-	edges   TEXT NOT NULL DEFAULT '',
-	secret  TEXT NOT NULL UNIQUE,
-	format  TEXT NOT NULL,     -- how secret is stored: 'plain'
-	note    TEXT NOT NULL DEFAULT '',
-	created INTEGER NOT NULL,  -- unix seconds
-	expires INTEGER,           -- unix seconds; NULL: never
-	approve INTEGER NOT NULL DEFAULT 0
-)`
+// schemaVersion is counted up with every change of the schema. Databases of
+// another version aren't migrated.
+const schemaVersion = 1
+
+const schema = `CREATE TABLE tokens (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	tenant    TEXT NOT NULL,
+	box       TEXT NOT NULL DEFAULT '',
+	port      TEXT NOT NULL DEFAULT '',
+	endpoints TEXT NOT NULL DEFAULT '', -- comma-separated
+	secret    TEXT NOT NULL UNIQUE,
+	format    TEXT NOT NULL,     -- how secret is stored: 'plain'
+	note      TEXT NOT NULL DEFAULT '',
+	created   INTEGER NOT NULL,  -- unix seconds
+	expires   INTEGER,           -- unix seconds; NULL: never
+	approve   INTEGER NOT NULL DEFAULT 0
+);`
 
 // Open opens the store at path, making it (root's, 0600) if need be.
 func Open(path string) (*Store, error) {
@@ -134,34 +69,50 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := create(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &Store{db}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
-
-// Create makes a token for scope with a new secret.
-func (s *Store) Create(scope Scope, note string, expires time.Time) (Token, error) {
-	return s.Add(Token{Scope: scope, Secret: rand.Text(), Note: note, Expires: expires})
+func create(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version, tables int
+	if err := tx.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_schema)`).Scan(&version, &tables); err != nil {
+		return err
+	}
+	switch {
+	case version == schemaVersion:
+		return nil
+	case version > schemaVersion:
+		return fmt.Errorf("version %d is of a newer cradle", version)
+	case tables > 0:
+		return fmt.Errorf("version %d is of an older cradle, and isn't migrated: move the file away to start anew", version)
+	}
+	if _, err := tx.Exec(schema + fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// Add stores t, whose secret someone else made, and returns it with its
-// ID. Created is now if zero.
-func (s *Store) Add(t Token) (Token, error) {
-	if t.Tenant == "" || t.Box == "" && t.Port != "" || t.Secret == "" || t.Approve && (t.Box != "" || len(t.Edges) > 0) {
-		return t, fmt.Errorf("bad token for %+v", t.Scope)
+func (s *Store) Close() error { return s.db.Close() }
+
+// Create saves t with a new ID and secret, as of now, and returns it.
+func (s *Store) Create(t Token) (Token, error) {
+	if t.Tenant == "" || t.Box == "" && t.Port != "" || t.Approve && t.Box != "" || t.Approve != (len(t.Endpoints) == 0) {
+		return t, fmt.Errorf("bad token for %s at %q", t.Scope, t.Endpoints)
 	}
-	t.Edges = NormalizeEdges(t.Edges)
-	if t.Created.IsZero() {
-		t.Created = time.Now()
-	}
-	t.Created = t.Created.Truncate(time.Second)
+	t.Secret = rand.Text()
+	t.Endpoints = slices.Compact(slices.Sorted(slices.Values(t.Endpoints)))
+	t.Created = time.Now().Truncate(time.Second)
 	t.Expires = t.Expires.Truncate(time.Second)
-	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, edges, secret, format, note, created, expires, approve) VALUES (?, ?, ?, ?, ?, 'plain', ?, ?, ?, ?)`,
-		t.Tenant, t.Box, t.Port, strings.Join(t.Edges, ","), t.Secret, t.Note, t.Created.Unix(), unix(t.Expires), t.Approve)
+	res, err := s.db.Exec(`INSERT INTO tokens (tenant, box, port, endpoints, secret, format, note, created, expires, approve) VALUES (?, ?, ?, ?, ?, 'plain', ?, ?, ?, ?)`,
+		t.Tenant, t.Box, t.Port, strings.Join(t.Endpoints, ","), t.Secret, t.Note, t.Created.Unix(), unix(t.Expires), t.Approve)
 	if err != nil {
 		return t, err
 	}
@@ -171,7 +122,7 @@ func (s *Store) Add(t Token) (Token, error) {
 
 // List returns every token, expired ones too, oldest first.
 func (s *Store) List() ([]Token, error) {
-	rows, err := s.db.Query(`SELECT id, tenant, box, port, edges, secret, note, created, expires, approve FROM tokens ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, tenant, box, port, endpoints, secret, note, created, expires, approve FROM tokens ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -179,14 +130,14 @@ func (s *Store) List() ([]Token, error) {
 	var ts []Token
 	for rows.Next() {
 		var t Token
-		var edges string
+		var endpoints string
 		var created int64
 		var expires sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &edges, &t.Secret, &t.Note, &created, &expires, &t.Approve); err != nil {
+		if err := rows.Scan(&t.ID, &t.Tenant, &t.Box, &t.Port, &endpoints, &t.Secret, &t.Note, &created, &expires, &t.Approve); err != nil {
 			return nil, err
 		}
-		if edges != "" {
-			t.Edges = NormalizeEdges(strings.Split(edges, ","))
+		if endpoints != "" {
+			t.Endpoints = strings.Split(endpoints, ",")
 		}
 		t.Created = time.Unix(created, 0)
 		if expires.Valid {
