@@ -82,7 +82,7 @@ With context `acme`, `cyac exec web` targets `web.acme`, and `web.default` targe
 - Networks and gateways stay active (`Type=oneshot`, `RemainAfterExit=yes`) until stopped explicitly or via `cyac.target`.
 - Invalid files or broken references still generate a unit that runs `cyac-generator -check <kind> <name>` and fails with the error in `systemctl status`.
 
-Object units invoke `cyac run start|stop <kind> <name>`. `cydns@` invokes `cyac dns <gateway>`. On start, `cyac` renders up and down commands (`ip`, `nft`, `sysctl`, and `wg setconf` for WireGuard). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes and services run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`. With `KillMode=mixed`, only `cyac` gets the `SIGTERM` when a box stops, and shuts the box down.
+Object units invoke `cyac run start|stop <kind> <name>`. `cydns@` invokes `cyac dns <gateway>`. On start, `cyac` renders up and down commands (`ip`, `nft`, `sysctl`, and `wg setconf` for WireGuard). It writes the down commands to `/run/cyac-run` before running any command. Stopping runs the recorded down commands even if the config file changed. Boxes and services run in the foreground (`Type=simple`) with cleanup in `ExecStopPost=`. With `KillMode=mixed`, only `cyac` gets the `SIGTERM` when a box stops, and shuts the box down. A stop while `cyac` still prepares the box's disks cancels a download, an unpack or a copy to a volume, and the next start repeats it. A check or resize of a filesystem isn't cancelled, because that can damage it.
 
 ## Leases
 

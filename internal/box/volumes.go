@@ -2,6 +2,7 @@ package box
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -37,7 +38,7 @@ func cmpLen(x, y string) int { return cmp.Or(len(x)-len(y), strings.Compare(x, y
 // FillVolumes readies name's data disk for want (see Volumes): makes or
 // grows it to sizeBytes, and fills any volume b.Kept lacks from b.FillFrom
 // or the root disk. It reports whether b changed.
-func (s Store) FillVolumes(b *Record, want []string, sizeBytes int64) (changed bool, err error) {
+func (s Store) FillVolumes(ctx context.Context, b *Record, want []string, sizeBytes int64) (changed bool, err error) {
 	defer func() {
 		if err == nil && b.FillFrom != "" {
 			b.FillFrom, changed = "", true
@@ -55,7 +56,7 @@ func (s Store) FillVolumes(b *Record, want []string, sizeBytes int64) (changed b
 			return false, err
 		}
 		next := s.volume(b.Name, nextData)
-		if err := formatExt4(next, sizeBytes, "-q", "-L", "cyac-data"); err != nil {
+		if err := formatExt4(ctx, next, sizeBytes, "-q", "-L", "cyac-data"); err != nil {
 			return false, err
 		}
 		if err := rename(next, data); err != nil {
@@ -81,7 +82,7 @@ func (s Store) FillVolumes(b *Record, want []string, sizeBytes int64) (changed b
 	ms = append(ms, mount{s.DiskPath(b.Name), "ro"})
 	err = s.mounted(b.Name, func(dirs []string) error {
 		for _, v := range fresh {
-			if err := fillVolume(sources(b.Kept, dirs[0], dirs[1:], v), dirs[0], v); err != nil {
+			if err := fillVolume(ctx, sources(b.Kept, dirs[0], dirs[1:], v), dirs[0], v); err != nil {
 				return err
 			}
 			b.Kept = append(b.Kept, v)
@@ -159,7 +160,7 @@ func sources(kept []string, data string, roots []string, path string) []source {
 // fillVolume makes the directory on the data disk for path, copying from
 // the first source that has it (or empty if none does). Existing dirs
 // are left alone. Copies go to .fill-<dir> first for crash recovery.
-func fillVolume(srcs []source, data, path string) error {
+func fillVolume(ctx context.Context, srcs []source, data, path string) error {
 	dst := filepath.Join(data, agent.VolumeDir(path))
 	if _, err := os.Lstat(dst); err == nil {
 		return nil
@@ -186,7 +187,7 @@ func fillVolume(srcs []source, data, path string) error {
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
 	}
-	if err := sh.Run("cp", "-a", "--", src, tmp); err != nil {
+	if err := sh.RunContext(ctx, "cp", "-a", "--", src, tmp); err != nil {
 		os.RemoveAll(tmp)
 		return fmt.Errorf("fill volume %s: %w", path, err)
 	}

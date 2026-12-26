@@ -189,9 +189,6 @@ func runUnit(args []string) error {
 	if args[0] == "start" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
-		// systemd signals only this process (KillMode=mixed). The programs that
-		// prepare a disk must end too; the VM has a session of its own.
-		defer context.AfterFunc(ctx, func() { syscall.Kill(0, syscall.SIGTERM) })()
 		return r.Start(ctx, args[1], args[2])
 	}
 	return r.StopUnit(args[1], args[2])

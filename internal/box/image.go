@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,7 +68,7 @@ func (i Images) lock(id v1.Hash) (func(), error) {
 // has none. The zvol and the file come and go together; one without the
 // other is a seed that died part way, or a state dir that lost its
 // files, and get leaves it be for someone to look at.
-func (i Images) get(img v1.Image, id v1.Hash) (*Image, int64, error) {
+func (i Images) get(ctx context.Context, img v1.Image, id v1.Hash) (*Image, int64, error) {
 	size, volErr := volsize(i.volume(id))
 	data, err := os.ReadFile(i.file(id))
 	switch {
@@ -83,7 +84,7 @@ func (i Images) get(img v1.Image, id v1.Hash) (*Image, int64, error) {
 	}
 
 	log.Printf("unpacking image %s to %s", id, i.volume(id))
-	d, size, err := unpack(img, i.Dir, i.volume(id))
+	d, size, err := unpack(ctx, img, i.Dir, i.volume(id))
 	if err != nil {
 		return nil, 0, err
 	}

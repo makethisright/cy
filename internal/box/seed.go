@@ -2,6 +2,7 @@ package box
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -97,16 +98,16 @@ func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
 // its ID and unpacked once per ID (see Images); the box's disk is a clone
 // of that, grown to sizeBytes, and the box takes the image's defaults.
 // A clone can't shrink, so sizeBytes under the image's disk is an error.
-func (s Store) Seed(b *Record, sizeBytes int64) error {
+func (s Store) Seed(ctx context.Context, b *Record, sizeBytes int64) error {
 	s.op(api.OpSeeding)
-	return s.seed(b, s.volume(b.Name, Root), sizeBytes)
+	return s.seed(ctx, b, s.volume(b.Name, Root), sizeBytes)
 }
 
 // seed makes vol, a new disk for b, as Seed describes.
-func (s Store) seed(b *Record, vol string, sizeBytes int64) error {
+func (s Store) seed(ctx context.Context, b *Record, vol string, sizeBytes int64) error {
 	ref := cmp.Or(b.Pinned, b.Image)
 	log.Printf("resolving %s", ref)
-	img, err := pull(ref)
+	img, err := pull(ref, crane.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("pull %s: %w", ref, err)
 	}
@@ -120,7 +121,7 @@ func (s Store) seed(b *Record, vol string, sizeBytes int64) error {
 		return err
 	}
 	defer unlock()
-	rec, imageSize, err := s.Images.get(img, id)
+	rec, imageSize, err := s.Images.get(ctx, img, id)
 	if err != nil {
 		return err
 	}
@@ -141,7 +142,7 @@ func (s Store) seed(b *Record, vol string, sizeBytes int64) error {
 
 // unpack writes img's filesystem to vol, a new zvol of the size the tree
 // needs, and returns the image's defaults and disk size.
-func unpack(img v1.Image, tmp, vol string) (Defaults, int64, error) {
+func unpack(ctx context.Context, img v1.Image, tmp, vol string) (Defaults, int64, error) {
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return Defaults{}, 0, err
@@ -170,7 +171,7 @@ func unpack(img v1.Image, tmp, vol string) (Defaults, int64, error) {
 	layers := mutate.Extract(img)
 	defer layers.Close()
 	pr := &progressReader{r: layers, last: time.Now()}
-	untar := exec.Command("tar", "-x", "-p", "--numeric-owner", "--xattrs", "--xattrs-include=*", "-C", scratch)
+	untar := exec.CommandContext(ctx, "tar", "-x", "-p", "--numeric-owner", "--xattrs", "--xattrs-include=*", "-C", scratch)
 	untar.Stdin = pr
 	if out, err := untar.CombinedOutput(); err != nil {
 		return d, 0, fmt.Errorf("unpack image: %v: %s", err, out)
@@ -185,7 +186,7 @@ func unpack(img v1.Image, tmp, vol string) (Defaults, int64, error) {
 		return d, 0, err
 	}
 	log.Printf("writing a %s ext4 disk to %s", mib(size), vol)
-	return d, size, formatExt4(vol, size, "-q", "-F", "-L", "cyac-root", "-d", scratch)
+	return d, size, formatExt4(ctx, vol, size, "-q", "-F", "-L", "cyac-root", "-d", scratch)
 }
 
 // pull fetches ref from its registry, or, if ref is an absolute path,
