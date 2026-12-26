@@ -109,8 +109,9 @@ func (s Store) Seed(ctx context.Context, b *Record, sizeBytes int64) error {
 }
 
 // seed makes vol, a new disk for b, as Seed describes.
-func (s Store) seed(ctx context.Context, b *Record, vol string, sizeBytes int64) error {
+func (s Store) seed(ctx context.Context, b *Record, vol string, sizeBytes int64) (err error) {
 	ref := cmp.Or(b.Pinned, b.Image)
+	defer func() { err = withoutBody(ref, err) }()
 	log.Printf("resolving %s", ref)
 	img, err := pull(ref, crane.WithContext(ctx))
 	if err != nil {
@@ -173,13 +174,17 @@ func unpack(ctx context.Context, img v1.Image, tmp, vol string) (Defaults, int64
 
 	// mutate.Extract yields the flattened filesystem with whiteouts applied.
 	// GNU tar defers symlink creation, so entries can't write outside scratch.
-	layers := mutate.Extract(img)
+	checked := &checkedImage{Image: img, want: cfg.RootFS.DiffIDs}
+	layers := mutate.Extract(checked)
 	defer layers.Close()
 	pr := &progressReader{r: layers, last: time.Now()}
 	untar := exec.CommandContext(ctx, "tar", "-x", "-p", "--numeric-owner", "--xattrs", "--xattrs-include=*", "-C", scratch)
 	untar.Stdin = pr
 	if out, err := untar.CombinedOutput(); err != nil {
-		return d, 0, fmt.Errorf("unpack image: %v: %s", err, out)
+		return d, 0, fmt.Errorf("unpack image: %w: %s", err, out)
+	}
+	if err := checked.done(); err != nil {
+		return d, 0, fmt.Errorf("unpack image: %w", err)
 	}
 	log.Printf("unpacked %s", mib(pr.n))
 

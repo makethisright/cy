@@ -26,7 +26,7 @@ func boxOf(objs *objects.Objects, box string) []string {
 }
 
 func TestAddBox(t *testing.T) {
-	const ok = `{"tenant":"default","name":"new","settings":{"Image":["i"],"Network":["dev"],"Volume":["/a","/b"]},"env":[{"name":"K","value":"a=b"}],"start":true}`
+	const ok = `{"tenant":"default","name":"new","settings":{"Image":["i"],"Network":["dev"],"Volume":["/a","/b"]},"env":{"K":"a=b"},"start":true}`
 	want := []string{"Image=i", "Network=dev", "Volume=/a", "Volume=/b", "Env=K=a=b"}
 	for name, c := range map[string]struct {
 		old, new string // in ok
@@ -34,7 +34,6 @@ func TestAddBox(t *testing.T) {
 	}{
 		"ok":                 {"", "", 200},
 		"file of the host":   {`["i"]`, `["/etc/shadow"]`, 400},
-		"no value to keep":   {`"value":"a=b"`, `"value":null`, 400},
 		"another's network":  {`["dev"]`, `["dev.acme"]`, 400},
 		"no such network":    {`["dev"]`, `["nope"]`, 400},
 		"no network":         {`,"Network":["dev"]`, ``, 400},
@@ -91,14 +90,13 @@ func TestChangeBox(t *testing.T) {
 		want      []string // nil: as before
 	}{
 		{"web", `{"settings":{"CPU":["2"]}}`, 200, []string{"Image=i", "Network=dev", "Env=KEY=hunter2", "CPU=2"}},
-		{"web", `{"env":[{"name":"NEW","value":""},{"name":"KEY"}]}`, 200, []string{"Image=i", "Network=dev", "Env=NEW=", "Env=KEY=hunter2", "CPU=2"}},
-		{"web", `{"settings":{"CPU":[]},"env":[{"name":"KEY","value":"hunter3"}]}`, 200, []string{"Image=i", "Network=dev", "Env=KEY=hunter3"}},
-		{"web", `{"env":[{"name":"KEY"},{"name":"KEY"}]}`, 400, nil},
-		{"web", `{"env":[{"name":"KEY","value":"hunter2\nx"}]}`, 400, nil},
+		{"web", `{"env":{"NEW":""}}`, 200, []string{"Image=i", "Network=dev", "Env=KEY=hunter2", "Env=NEW=", "CPU=2"}},
+		{"web", `{"settings":{"CPU":[]},"env":{"KEY":"hunter3"}}`, 200, []string{"Image=i", "Network=dev", "Env=KEY=hunter3", "Env=NEW="}},
+		{"web", `{"env":{"KEY":"hunter2\nx"}}`, 400, nil},
 		{"web", `{"settings":{"Image":["/etc/shadow"]}}`, 400, nil},
 		{"web", `{"settings":{"CPU":["0"]}}`, 400, nil},
 		{"web", `{"settings":{"Env":["A=b"]}}`, 400, nil},
-		{"web", `{"env":[]}`, 200, []string{"Image=i", "Network=dev"}},
+		{"web", `{"env":{"KEY":null,"NEW":null}}`, 200, []string{"Image=i", "Network=dev"}},
 		{"file", `{"settings":{"Image":["/i.tar"],"CPU":["2"]}}`, 200, []string{"Image=/i.tar", "Network=dev", "CPU=2"}},
 		{"file", `{"settings":{"Image":["/other.tar"]}}`, 400, nil},
 		{"nope", `{}`, 400, nil},
@@ -136,7 +134,7 @@ func TestRemoveBox(t *testing.T) {
 		}
 		return nil
 	}})
-	if w := post(h, "/boxes/web/remove", `{"purge":true}`); w.Code != 400 || boxOf(objs, "web") == nil {
+	if w := post(h, "/boxes/web/remove", `{"purge":true}`); w.Code != 500 || boxOf(objs, "web") == nil {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 	if w := post(h, "/boxes/web/remove", `{}`); w.Code != http.StatusOK || boxOf(objs, "web") != nil || !slices.Equal(purge, []bool{true, false}) {

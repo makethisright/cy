@@ -2,7 +2,7 @@
 
 Status: **implemented**. See [Admin Panel](../admin-panel.md) for usage.
 
-A page on the root domain shows a tenant's endpoints, boxes, networks, services, and routes as a graph. It shows broken objects and missing routes, and lets an admin change routes, manage prefab services and secrets, and start, stop, or restart boxes and services.
+A page on the root domain shows a tenant's endpoints, boxes, networks, services, and routes as a graph. It shows broken objects and missing routes, and lets an admin change routes, manage boxes, prefab services and secrets, and start, stop, or restart boxes and services.
 
 ## Goals
 
@@ -112,9 +112,9 @@ The daemon saves the secret first, then applies the service and its routes in on
 The form has a name, a network, and the settings of `cradle new`. It can also start the box. The network has to exist.
 
 - A change contains only the settings that were edited, so it keeps what the CLI changed meanwhile. A running box gets its new settings when it restarts, and the page says so.
-- The page never gets the value of an `Env=` variable. A variable without a value in the request keeps the one it has.
-- A new `Image=` gives the box a new root disk on its next start, unless `Root=keep`. The page says so before it saves.
-- Only a stopped box can be removed, because a stop can take longer than the proxy waits. Its disks, credentials and grants stay, unless the visitor chooses to destroy them, as with `cradle rm --purge`.
+- The page never gets the value of an `Env=` variable. A change has only the variables that were edited or removed.
+- If the root disk is from another image than `Image=`, the next start replaces it, unless `Root=` or the image's label is `keep`. The page shows this before it saves a new `Image=` or `Root=`.
+- Only a stopped box can be removed, because a stop can take longer than the proxy waits. Its disks, credentials and grants stay, unless the visitor chooses to destroy them, as with `cradle rm --purge`. If this fails, the disks may be destroyed already, so the answer contains that, and the box can be removed again.
 
 ### Routes as a list
 
@@ -182,7 +182,8 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 ### New risks
 
 - An admin can run any image in a box of the tenant. Such an image can read the [credentials](../boxes-and-runtimes.md#credentials) of the tenant, and use as many CPUs and as much memory and disk as the admin gives it. There are no limits for a tenant.
-- The host downloads the image, so an admin can make it send requests to any registry that the host reaches, also in its local network. If root on the host is logged in to a registry, the admin can use the private images there.
+- All tenants share the unpacked images, by image ID. `cradle` compares each layer with the digests in the image's config, so that an image can't have the ID of another one with different files.
+- The host downloads the image, so an admin can make it send `GET` requests to any address that it reaches, also in its local network and on the host itself, with an image reference or with redirects from a registry of their own. The error has the status of the answer, but not its content. If root on the host is logged in to a registry, the admin can use the private images there.
 - Unlike the other pages on the same origin (login and approvals), the panel runs JavaScript. An injected script could use the user's session across all of them. Only the panel sets `script-src 'self'`, `connect-src 'self'`, and `style-src 'self'`. Inline scripts, inline styles, and framing are disallowed, and box-controlled strings such as errors are rendered as plain text.
 - The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new secrets as they are submitted.
 

@@ -1,0 +1,89 @@
+package box
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"net/http"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+)
+
+// checkedImage compares each layer that is read from an image with the digests
+// in its config. The image ID covers only the config, and all tenants share the
+// unpacked images by ID.
+type checkedImage struct {
+	v1.Image
+	want []v1.Hash
+	read int
+	err  error
+}
+
+func (i *checkedImage) Layers() ([]v1.Layer, error) {
+	layers, err := i.Image.Layers()
+	if err != nil {
+		return nil, err
+	}
+	if len(layers) != len(i.want) {
+		return nil, fmt.Errorf("the image has %d layers, but its config has %d", len(layers), len(i.want))
+	}
+	for n, l := range layers {
+		layers[n] = checkedLayer{l, i, i.want[n]}
+	}
+	return layers, nil
+}
+
+// done fails unless every layer was read and has the digest in the config.
+func (i *checkedImage) done() error {
+	if i.err == nil && i.read != len(i.want) {
+		return fmt.Errorf("read %d of %d layers", i.read, len(i.want))
+	}
+	return i.err
+}
+
+type checkedLayer struct {
+	v1.Layer
+	image *checkedImage
+	want  v1.Hash
+}
+
+func (l checkedLayer) Uncompressed() (io.ReadCloser, error) {
+	r, err := l.Layer.Uncompressed()
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	return &hashedReader{io.TeeReader(r, h), r, h, l}, nil
+}
+
+type hashedReader struct {
+	io.Reader
+	closer io.Closer
+	hash   hash.Hash
+	layer  checkedLayer
+}
+
+// Close reads what is left of the layer, and then compares its digest.
+func (r *hashedReader) Close() error {
+	_, err := io.Copy(io.Discard, r.Reader)
+	if got := hex.EncodeToString(r.hash.Sum(nil)); err == nil && got != r.layer.want.Hex {
+		err = fmt.Errorf("a layer has the digest %s, but the config has %s", got, r.layer.want.Hex)
+	}
+	r.layer.image.read++
+	r.layer.image.err = errors.Join(r.layer.image.err, err)
+	return errors.Join(err, r.closer.Close())
+}
+
+// withoutBody replaces an error that has the body of a response that isn't a
+// registry's. The admins of a tenant see the errors of its boxes, and can have
+// the host request an address of its own network.
+func withoutBody(ref string, err error) error {
+	if e, ok := errors.AsType[*transport.Error](err); ok && len(e.Errors) == 0 {
+		return fmt.Errorf("pull %s: the registry answered %d %s", ref, e.StatusCode, http.StatusText(e.StatusCode))
+	}
+	return err
+}

@@ -445,7 +445,8 @@ const MORE_BOX_FIELDS = [
 const linesOf = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
 // BoxDialog creates a box or edits node. It sends only the settings that were
-// edited, and gets the names of variables without their values.
+// edited, and gets the names of variables without their values. Names with
+// spaces come as "(not shown)", and can't be edited.
 function BoxDialog({ graph, node, ...dialog }) {
   const { tenant } = graph;
   const networks = graph.nodes.filter((n) => n.kind === "network" && n.actions).map((n) => n.name);
@@ -456,21 +457,27 @@ function BoxDialog({ graph, node, ...dialog }) {
   });
   const [name, setName] = useState(node?.name ?? "");
   const [form, setForm] = useState({ ...was, Network: was.Network || (networks[0] ?? "") });
-  const [env, setEnv] = useState(() => [...new Set((node?.settings ?? []).filter((s) => s.key === "Env").map((s) => s.value))].map((name) => ({ id: name, name, kept: true, value: "" })));
-  const [envEdited, setEnvEdited] = useState(false);
+  const [had] = useState(() => [...new Set((node?.settings ?? []).filter((s) => s.key === "Env").map((s) => s.value))].filter((name) => !name.includes(" ")));
+  const [env, setEnv] = useState(() => had.map((name) => ({ id: name, name, kept: true, value: "" })));
   const [start, setStart] = useState(true);
 
   const set = (key, value) => setForm((old) => ({ ...old, [key]: value }));
-  const changeEnv = (change) => { setEnvEdited(true); setEnv(change); };
-  const setVariable = (id, part) => changeEnv((old) => old.map((v) => (v.id === id ? { ...v, ...part } : v)));
+  const setVariable = (id, part) => setEnv((old) => old.map((v) => (v.id === id ? { ...v, ...part } : v)));
   const changed = Object.keys(form).filter((key) => linesOf(form[key]).join("\n") !== was[key]);
   const autostart = ["yes", "true", "1"].includes(form.Autostart);
   const running = !!node?.actions.includes("stop");
+  const names = env.map((v) => v.name.trim());
+  const twice = names.find((name, i) => name && names.indexOf(name) < i);
+  const newEnv = Object.fromEntries([
+    ...had.filter((name) => !names.includes(name)).map((name) => [name, null]),
+    ...env.filter((v) => !v.kept || v.value).map((v) => [v.name.trim(), v.value]),
+  ]);
+  const envEdited = Object.keys(newEnv).length > 0;
+  const replaces = node && form.Image.trim() && form.Root !== "keep" && (changed.includes("Image") || changed.includes("Root"));
   const restart = running && (envEdited || changed.some((key) => key !== "Autostart"));
 
   const send = async () => {
-    const body = { settings: Object.fromEntries(changed.map((key) => [key, linesOf(form[key])])) };
-    if (envEdited) body.env = env.map((v) => ({ name: v.name.trim(), value: v.kept && !v.value ? null : v.value }));
+    const body = { settings: Object.fromEntries(changed.map((key) => [key, linesOf(form[key])])), env: newEnv };
     if (node) {
       await post(`/boxes/${fullName(name, tenant)}`, body);
       return `Updated ${name}.${restart ? ` Restart ${name} to apply this change.` : ""}`;
@@ -482,7 +489,7 @@ function BoxDialog({ graph, node, ...dialog }) {
     <Field key={key} {...rest} {...plain} value={form[key]} onChange={(e) => set(key, e.target.value)} code={key === "Image" && !node ? "Required" : undefined} />
   );
   const options = [...new Set([...networks, form.Network])].filter(Boolean);
-  const complete = name && form.Network && (node ? changed.length > 0 || envEdited : form.Image.trim()) && env.every((v) => v.name.trim());
+  const complete = name && form.Network && (node ? changed.length > 0 || envEdited : form.Image.trim()) && names.every(Boolean) && !twice;
   return (
     <Dialog {...dialog} send={send} title={node ? "Edit box" : "New box"} code={node ? `Box ${name}` : `Tenant ${tenant}`} disabled={!complete}>
       {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
@@ -495,10 +502,11 @@ function BoxDialog({ graph, node, ...dialog }) {
           <div key={v.id} className="variable">
             {v.kept ? <code>{v.name}</code> : <Field label="Variable" value={v.name} onChange={(e) => setVariable(v.id, { name: e.target.value })} {...plain} />}
             <SecretValue value={v.value} onChange={(value) => setVariable(v.id, { value })} instead="" hint={undefined} aria-label={`Value of ${v.name || "the new variable"}`} placeholder={v.kept ? "Unchanged" : undefined} />
-            <Button size="xs" className="remove" aria-label={`Remove ${v.name || "the new variable"}`} onClick={() => changeEnv((old) => old.filter((o) => o.id !== v.id))}>Remove</Button>
+            <Button size="xs" className="remove" aria-label={`Remove ${v.name || "the new variable"}`} onClick={() => setEnv((old) => old.filter((o) => o.id !== v.id))}>Remove</Button>
           </div>
         ))}
-        <div className="actions"><Button size="s" onClick={() => changeEnv((old) => [...old, { id: crypto.randomUUID(), name: "", value: "" }])}>Add variable</Button></div>
+        {twice ? <p><code>{twice}</code> is there twice.</p> : null}
+        <div className="actions"><Button size="s" onClick={() => setEnv((old) => [...old, { id: crypto.randomUUID(), name: "", value: "" }])}>Add variable</Button></div>
       </fieldset>
       <Checkbox label="Start with the host" checked={autostart} onChange={(on) => set("Autostart", on ? "yes" : "")} />
       {node ? null : <Checkbox label="Start now" checked={start} onChange={setStart} />}
@@ -512,8 +520,8 @@ function BoxDialog({ graph, node, ...dialog }) {
           />
         </div>
       </details>
-      {node && changed.includes("Image") && form.Root !== "keep" ? (
-        <Notice tone="caution">The next start replaces the root disk with the new image{form.Root ? "" : ", unless the image specifies to keep it"}. The box loses all files outside its volumes.</Notice>
+      {replaces ? (
+        <Notice tone="caution">If the root disk isn't from this image, the next start replaces it{form.Root ? "" : ", unless the image specifies to keep it"}. The box then loses all files outside its volumes.</Notice>
       ) : null}
       {restart ? <Notice tone="caution"><code>{name}</code> must restart to apply this change.</Notice> : null}
     </Dialog>

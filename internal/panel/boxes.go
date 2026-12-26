@@ -3,6 +3,7 @@ package panel
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -25,13 +26,7 @@ var boxSettings = []string{
 // BoxChange is the request body for changing a box.
 type BoxChange struct {
 	Settings map[string][]string `json:"settings"` // new values by key; none removes it
-	Env      *[]Variable         `json:"env"`      // all that the box will have; nil: no change
-}
-
-// Variable is one of a box's Env=.
-type Variable struct {
-	Name  string  `json:"name"`
-	Value *string `json:"value"` // nil: the one that it has
+	Env      map[string]*string  `json:"env"`      // new values by variable; nil removes it
 }
 
 // NewBox is the request body for creating a box.
@@ -98,11 +93,11 @@ func (p *Plugin) changeBox(r *http.Request, by map[string]string) error {
 		}
 		return core.Change{Put: []conf.Object{o}}, nil
 	})
-	done(err, "box changed", "by", who, "box", name, "settings", slices.Sorted(maps.Keys(req.Settings)), "env", req.Env != nil)
+	done(err, "box changed", "by", who, "box", name, "settings", slices.Sorted(maps.Keys(req.Settings)), "env", slices.Sorted(maps.Keys(req.Env)))
 	return err
 }
 
-// setBox applies the settings from req to o.
+// setBox applies the settings from req to o, and keeps all others.
 func setBox(o *conf.Object, req BoxChange) error {
 	for _, key := range slices.Sorted(maps.Keys(req.Settings)) {
 		values := req.Settings[key]
@@ -114,32 +109,20 @@ func setBox(o *conf.Object, req BoxChange) error {
 		}
 		o.Set(key, values...)
 	}
-	if req.Env == nil {
-		return nil
-	}
-	old := map[string]string{}
-	for _, kv := range o.Get("Env") {
-		name, _, _ := strings.Cut(kv, "=")
-		old[name] = kv
-	}
-	var env []string
-	seen := map[string]bool{}
-	for _, v := range *req.Env {
-		if v.Name == "" || strings.ContainsAny(v.Name, "= \t") {
-			return fmt.Errorf("invalid name %q of a variable", v.Name)
+	env := o.Get("Env")
+	for _, name := range slices.Sorted(maps.Keys(req.Env)) {
+		if name == "" || strings.ContainsAny(name, "= \t") {
+			return fmt.Errorf("invalid name %q of a variable", name)
 		}
-		if seen[v.Name] {
-			return fmt.Errorf("variable %s is given twice", v.Name)
+		has := func(kv string) bool { return strings.HasPrefix(kv, name+"=") }
+		at := slices.IndexFunc(env, has)
+		env = slices.DeleteFunc(env, has)
+		if value := req.Env[name]; value != nil {
+			if at < 0 {
+				at = len(env)
+			}
+			env = slices.Insert(env, at, name+"="+*value)
 		}
-		seen[v.Name] = true
-		kv, ok := old[v.Name]
-		if v.Value != nil {
-			kv, ok = v.Name+"="+*v.Value, true
-		}
-		if !ok {
-			return fmt.Errorf("variable %s needs a value", v.Name)
-		}
-		env = append(env, kv)
 	}
 	o.Set("Env", env...)
 	return nil
@@ -160,6 +143,10 @@ func (p *Plugin) removeBox(r *http.Request, by map[string]string) error {
 		return fmt.Errorf("stop box %s first", name)
 	}
 	_, err = p.objects.Apply(core.Change{Remove: []conf.Key{{Kind: conf.KindBox, Name: name}}, Purge: req.Purge})
+	if err != nil && req.Purge && !errors.Is(err, core.ErrNotApplied) {
+		slog.Error("admin panel: box not removed", "by", who, "box", name, "purge", true, "error", err)
+		return httpapi.Error{Code: http.StatusInternalServerError, Err: fmt.Errorf("box %s isn't removed, but its disks may be destroyed already: %w", name, err)}
+	}
 	done(err, "box removed", "by", who, "box", name, "purge", req.Purge)
 	return err
 }

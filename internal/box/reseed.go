@@ -85,6 +85,7 @@ func (s Store) Recover(name string) error {
 // that image's manifest digest, for Record.Pinned (a file ref stays as it is).
 // ctx bounds the registry requests.
 func ResolveID(ctx context.Context, ref string) (id, pinned string, err error) {
+	defer func() { err = withoutBody(ref, err) }()
 	img, err := pull(ref, crane.WithContext(ctx))
 	if err != nil {
 		return "", "", fmt.Errorf("pull %s: %w", ref, err)
