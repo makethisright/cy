@@ -819,7 +819,11 @@ function CredentialDialog({ graph, name: fixed, box: fixedBox, replace = false, 
         <Field
           label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required"
           placeholder={known[0] ?? "ssh-key"}
-          hint={known.length ? `Used by images: ${known.join(", ")}` : undefined}
+          hint={known.length ? (
+            <>Used by images: {known.map((k, i) => (
+              <span key={k}>{i > 0 ? ", " : null}<button type="button" className="link" onClick={() => setName(k)}>{k}</button></span>
+            ))}</>
+          ) : undefined}
         />
       )}
       {fixedBox === undefined ? (
