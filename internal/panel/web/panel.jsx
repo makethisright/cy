@@ -974,18 +974,15 @@ function Secrets() {
   );
 }
 
-// Routes lists the exposed ports, and the routes of networks and services.
-function Routes() {
-  const { graph, search, name, open } = useContext(View);
+// Ports lists the exposed ports of boxes.
+function Ports() {
+  const { graph, search, name } = useContext(View);
   const words = search.toLowerCase().split(/\s+/);
-  const rows = (kind) => graph.edges.filter((e) => e.kind === kind).flatMap((edge) => (edge.names ?? []).map((n) => ({ edge, n })))
+  const ports = graph.edges.filter((e) => e.kind === "port").flatMap((edge) => (edge.names ?? []).map((n) => ({ edge, n })))
     .filter(({ edge, n }) => {
       const text = [name(edge.from), name(edge.to), n.name, n.port, n.url, n.public && "public"].join(" ").toLowerCase();
       return words.every((word) => text.includes(word));
     });
-  const ports = rows("port");
-  const routes = rows("route");
-  const none = (kind, text) => <p className="empty-state">{graph.edges.some((e) => e.kind === kind) ? "Nothing matches." : text}</p>;
   return (
     <div className="list">
       <section>
@@ -998,20 +995,7 @@ function Routes() {
               box: <Link id={edge.to}>{name(edge.to)}</Link>, port: <code>{n.name} :{n.port}</code>, endpoint: <Link id={edge.from}>{name(edge.from)}</Link>,
             }))}
           />
-        ) : none("port", "No box has an exposed port.")}
-      </section>
-      <section>
-        <h2 className="cy-mark"><Icon name="layers" /> Routes</h2>
-        <p className="subhead"><code>default</code> is for all traffic without a route of its own.</p>
-        {routes.length ? (
-          <Table
-            label="Routes" columns={[{ key: "from", label: "From" }, { key: "name", label: "Name", width: "40%" }, { key: "to", label: "To service" }, { key: "actions", label: "Actions" }]}
-            rows={routes.map(({ edge, n }) => ({
-              from: <><Link id={edge.from}>{name(edge.from)}</Link> {edge.from.split(":")[0]}</>, name: <code>{n.name}</code>, to: <Link id={edge.to}>{name(edge.to)}</Link>,
-              actions: <Button size="xs" className="remove" aria-label={`Remove ${n.name} from ${name(edge.from)}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button>,
-            }))}
-          />
-        ) : none("route", "This tenant has no routes.")}
+        ) : <p className="empty-state">{graph.edges.some((e) => e.kind === "port") ? "Nothing matches." : "No box has an exposed port."}</p>}
       </section>
     </div>
   );
@@ -1190,7 +1174,7 @@ const Problems = ({ all }) => (all.length === 0 ? null : (
 
 const count = (n) => String(n).padStart(2, "0");
 
-const VIEWS = [{ value: "graph", label: "Graph" }, { value: "list", label: "List" }, { value: "routes", label: "Routes" }, { value: "secrets", label: "Secrets" }];
+const VIEWS = [{ value: "graph", label: "Graph" }, { value: "list", label: "List" }, { value: "ports", label: "Ports" }, { value: "secrets", label: "Secrets" }];
 
 // Bar shows problem counts and running box/service totals.
 function Bar({ graph, at, problems }) {
@@ -1372,7 +1356,7 @@ function Panel() {
               <div role="tabpanel" aria-label={VIEWS.find((v) => v.value === view).label}>
                 {view === "secrets" ? <SecretsView />
                   : graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
-                  : view === "graph" ? <Flow key={graph.tenant} /> : view === "routes" ? <Routes /> : <List />}
+                  : view === "graph" ? <Flow key={graph.tenant} /> : view === "ports" ? <Ports /> : <List />}
               </div>
             </main>
             <Details />
