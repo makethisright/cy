@@ -49,6 +49,7 @@ Route=default service:direct
 | :--- | :--- | :--- |
 | `network`, `service` | `Route=<name>\|default service:<service>` | Repeatable. At most one route per name and one `default`. |
 | `service` | `Unit=<unit>` | A systemd service that runs in the namespace. Repeatable. A template instance is allowed. |
+| `service` | `Type=<type>` | A prefab that runs in the namespace instead, with [settings of its own](separable-features.md#service-types). |
 | `service` | `Exit=<interface>` | The service forwards packets out of this interface. Without it, the service accepts connections. |
 | `service` | `DNS=<address>` | The resolver for lookups that leave through this exit. Default **1.1.1.1** and **1.0.0.1**. |
 | `service` | `Kind=direct`, `Uplink=<host interface>` | The built-in exit through the host. It has no `Unit=`. |
@@ -62,7 +63,7 @@ Route=default service:direct
 - a `default` route to a service that is not an exit;
 - two services with the same `Unit=`, in any tenant;
 - `Kind=direct` with `Unit=`, `Exit=` or `Route=`;
-- any other service without `Unit=`;
+- any other service without `Unit=` or `Type=`, or with both;
 - `DNS=` on a service that is not an exit.
 
 ### No route means no access
@@ -149,20 +150,7 @@ A service that needs setup privileges uses two `Unit=` lines: a oneshot that cre
 
 ### `cradle-inject`
 
-The injector is a static host binary:
-
-```ini
-# nanogpt.service
-[Service]
-ExecStart=/usr/bin/cradle-inject -listen :80 -upstream https://api.nano-gpt.com -value-file %d/key -prefix "Bearer "
-LoadCredential=key:/var/lib/secrets/nanogpt
-Restart=on-failure
-DynamicUser=yes
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-```
-
-The unit should also have the sandbox settings that `cradle-dns@` has. [Networking, DNS, and Services](../networking-and-services.md#cradle-inject) has a full example.
+The injector is a static host binary. `Type=inject` runs it in a unit that the daemon writes, with the sandbox that `cradle-dns@` has. [Networking, DNS, and Services](../networking-and-services.md#inject) explains how to use it, and [Core and Plugins](separable-features.md#service-types) how types work.
 
 The box uses `http://nanogpt.cyac.internal` as its base URL. The key comes from `LoadCredential=` and never enters the credential store that boxes read from.
 

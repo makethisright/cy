@@ -60,7 +60,9 @@ func (o Output) Stale(dir string) ([]string, error) {
 		if o.has(name) || strings.HasPrefix(name, Target) {
 			continue
 		}
-		out = append(out, strings.TrimSuffix(name, ".d/50-cradle.conf"))
+		if u := strings.TrimSuffix(name, ".d/50-cradle.conf"); !slices.Contains(out, u) {
+			out = append(out, u)
+		}
 	}
 	return out, nil
 }

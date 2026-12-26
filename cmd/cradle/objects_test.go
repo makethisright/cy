@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // fakeDaemon answers the CLI: get has the answers to GETs by path, and every
@@ -68,6 +71,11 @@ func TestObjectCommands(t *testing.T) {
 		{args: "service new vpn --unit vpn.service --exit wg0", want: []string{
 			`POST /v1/objects/service/vpn.acme [{"key":"Unit","value":"vpn.service"},{"key":"Exit","value":"wg0"}]`,
 		}},
+		{args: "service new api --type inject --upstream https://a.com/v1 --scheme Bearer --value-file /etc/../etc/key", want: []string{
+			`POST /v1/objects/service/api.acme [{"key":"Type","value":"inject"},{"key":"Upstream","value":"https://a.com/v1"},{"key":"ValueFile","value":"/etc/key"},{"key":"Scheme","value":"Bearer"}]`,
+		}},
+		{args: "service set api --scheme=", want: []string{`PATCH /v1/objects/service/api.acme {"Scheme":[]}`}},
+		{args: "service restart api", want: []string{"POST /v1/objects/service/api.acme/restart"}},
 		{args: "service new lan --direct --uplink eth0", want: []string{
 			`POST /v1/objects/service/lan.acme [{"key":"Kind","value":"direct"},{"key":"Uplink","value":"eth0"}]`,
 		}},
@@ -102,6 +110,21 @@ func TestObjectCommands(t *testing.T) {
 				t.Errorf("got  %q\nwant %q", *got, c.want)
 			}
 		})
+	}
+}
+
+func TestTypeSettings(t *testing.T) {
+	got := typeSettings([]conf.ServiceType{
+		{Name: "a", About: "one", Settings: []conf.TypeSetting{{Key: "ValueFile", Usage: "x", Required: true, File: true}}},
+		{Name: "b", About: "two", Settings: []conf.TypeSetting{{Key: "ValueFile", Usage: "y", File: true}, {Key: "Port", Usage: "z"}}},
+	})
+	want := []setting{
+		{flag: "type", key: "Type", usage: "run a prefab instead of units: a is one; b is two", oneOf: []string{"a", "b"}},
+		{flag: "value-file", key: "ValueFile", usage: "a: x (required); b: y", file: true},
+		{flag: "port", key: "Port", usage: "b: z"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }
 

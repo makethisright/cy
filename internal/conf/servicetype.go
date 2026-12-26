@@ -1,0 +1,81 @@
+package conf
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// ServiceType is a prefab for services. A service with its name as Type= has
+// the type's settings instead of Unit=, and runs in a unit that cradle writes.
+type ServiceType struct {
+	Name     string
+	About    string // completes "<name> is ..."
+	Settings []TypeSetting
+	// Process is what a service runs. It gets the settings that the service
+	// has, by key, and fails if they can't work.
+	Process func(settings map[string]string) (Process, error)
+}
+
+// TypeSetting is a key that services of a type have, once at most.
+type TypeSetting struct {
+	Key      string
+	Usage    string
+	Required bool
+	File     bool // an absolute path on the host
+}
+
+// Process is a program that accepts connections in a service's netns. It runs
+// without privileges, and can't write to the host.
+type Process struct {
+	Program string // a binary that is installed next to cradle
+	Args    []string
+	// Files are paths of files on the host, which can be for root only, by the
+	// flag of Program that gets the path of a copy. The copy is made when the
+	// process starts.
+	Files map[string]string
+}
+
+// needsType fails if a service without Type= has a setting of one of types.
+func needsType(types []ServiceType, f *fields) {
+	for _, t := range types {
+		for _, s := range t.Settings {
+			if len(f.byKey[s.Key]) > 0 {
+				f.fail(fmt.Errorf("%s= needs Type=%s", s.Key, t.Name))
+			}
+		}
+	}
+}
+
+// parseType reads the settings of a service with Type=name.
+func parseType(name string, types []ServiceType, f *fields) *Process {
+	i := slices.IndexFunc(types, func(t ServiceType) bool { return t.Name == name })
+	if i < 0 {
+		var known []string
+		for _, t := range types {
+			known = append(known, t.Name)
+		}
+		f.fail(bad("Type", name, "unknown type, want one of: "+strings.Join(known, ", ")))
+		return nil
+	}
+	settings := map[string]string{}
+	for _, s := range types[i].Settings {
+		v := f.one(s.Key)
+		switch {
+		case v == "" && s.Required:
+			f.fail(fmt.Errorf("needs %s= for Type=%s", s.Key, name))
+		// systemd's LoadCredential= can't have a path with a space.
+		case v != "" && s.File && (!filepath.IsAbs(v) || filepath.Clean(v) != v || strings.ContainsAny(v, " \t\"'\\")):
+			f.fail(bad(s.Key, v, "want a clean absolute path, without spaces, quotes or backslashes"))
+		case v != "":
+			settings[s.Key] = v
+		}
+	}
+	if f.err != nil {
+		return nil
+	}
+	p, err := types[i].Process(settings)
+	f.fail(err)
+	return &p
+}

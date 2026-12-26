@@ -32,11 +32,18 @@ import (
 const testEndpoint = "home"
 
 // testServer has the network dev and the boxes a and b, and the plugins for
-// credentials and the proxy, with testEndpoint. Its systemctl does nothing.
+// credentials and the proxy, with testEndpoint. Its services can have
+// Type=echo. Its systemctl does nothing.
 func testServer(t *testing.T) *Server {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := state.Open(filepath.Join(dir, "state.db"))
+	st, err := state.Open(filepath.Join(dir, "state.db"), conf.ServiceType{
+		Name:     "echo",
+		Settings: []conf.TypeSetting{{Key: "Text"}},
+		Process: func(s map[string]string) (conf.Process, error) {
+			return conf.Process{Program: "echo", Args: []string{s["Text"]}}, nil
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

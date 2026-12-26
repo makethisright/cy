@@ -23,6 +23,7 @@ import (
 // Store is the database.
 type Store struct {
 	*sqlite.DB
+	types   []conf.ServiceType
 	version int64 // see core.State; only a transaction may use it
 }
 
@@ -59,13 +60,14 @@ INSERT INTO tenants VALUES ('` + conf.DefaultTenant + `');
 // schemaVersion counts the changes of the tables.
 const schemaVersion = 3
 
-// Open opens the database at path, or makes it.
-func Open(path string) (*Store, error) {
+// Open opens the database at path, or makes it. types are those that a service
+// can have.
+func Open(path string, types ...conf.ServiceType) (*Store, error) {
 	db, err := sqlite.Open(path, schemaVersion, schema+rulesSchema)
 	if err != nil {
 		return nil, err
 	}
-	return &Store{DB: db, version: 1}, nil
+	return &Store{DB: db, types: types, version: 1}, nil
 }
 
 // tenants lists the tenants, sorted.
@@ -151,7 +153,7 @@ func (s *Store) load(tx *sql.Tx) (*core.State, error) {
 	if err != nil {
 		return nil, err
 	}
-	st.Config, st.Problems = conf.Build(st.Objects)
+	st.Config, st.Problems = conf.Build(st.Objects, s.types...)
 	held.Read(st.Config)
 	return st, nil
 }
@@ -261,7 +263,7 @@ func (s *Store) change(live Live, c core.Change, save bool) (*core.Event, error)
 		if err != nil {
 			return err
 		}
-		if ev.After, err = changed(ev.Before, c); err != nil {
+		if ev.After, err = changed(ev.Before, c, s.types); err != nil {
 			return err
 		}
 
@@ -304,7 +306,7 @@ func (s *Store) change(live Live, c core.Change, save bool) (*core.Event, error)
 }
 
 // changed is the state after c, without the leases, or why c can't be made.
-func changed(before *core.State, c core.Change) (*core.State, error) {
+func changed(before *core.State, c core.Change, types []conf.ServiceType) (*core.State, error) {
 	after := &core.State{Version: before.Version + 1, Tenants: slices.Clone(before.Tenants)}
 	for _, name := range c.AddTenants {
 		if !conf.ValidName(name) {
@@ -333,7 +335,7 @@ func changed(before *core.State, c core.Change) (*core.State, error) {
 	after.Objects = slices.SortedFunc(maps.Values(objs), func(a, b conf.Object) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
-	after.Config, after.Problems = conf.Build(after.Objects)
+	after.Config, after.Problems = conf.Build(after.Objects, types...)
 	for _, o := range c.Put {
 		if err := after.Problem(o.Kind, o.Name); err != nil {
 			return nil, err

@@ -57,6 +57,7 @@ func (s *Server) Handlers() (api, pages http.Handler) {
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", httpapi.JSON(s.removeObject))
 	mux.HandleFunc("PUT /v1/objects/{kind}/{name}/routes", httpapi.JSON(s.attach))
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}/routes", httpapi.JSON(s.detach))
+	mux.HandleFunc("POST /v1/objects/service/{name}/restart", httpapi.JSON(s.restartService))
 	mux.HandleFunc("GET /v1/units/{kind}/{name}", httpapi.JSON(s.unitConfig))
 	mux.HandleFunc("GET /v1/boxes", httpapi.JSON(s.list))
 	mux.HandleFunc("POST /v1/boxes/{name}/start", httpapi.JSON(s.unit("start")))

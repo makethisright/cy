@@ -195,6 +195,40 @@ To remove a plugin, delete its package, its command file, and its lines in the c
 
 A plugin that stores something has a database or files of its own, which it creates itself. The core never reads them.
 
+### Service types
+
+A service type is a prefab for services, such as `inject`. It isn't a `Plugin`, because it has nothing to do at runtime: it only turns settings into a process.
+
+```go
+package conf
+
+type ServiceType struct {
+	Name     string
+	About    string
+	Settings []TypeSetting // the keys that its services have
+	Process  func(settings map[string]string) (Process, error)
+}
+
+type Process struct {
+	Program string            // a binary that is installed next to cradle
+	Args    []string
+	Files   map[string]string // files on the host, by the flag that gets a copy's path
+}
+```
+
+A type is a package below `internal/servicetype` that imports only `conf`. The rest is the core's, and the same for every type:
+
+| The core | Does |
+| :--- | :--- |
+| `conf` | Checks that required settings exist, that files are absolute paths, and that there are no other settings. |
+| `units` | Writes `cradle-service@<service>` with the sandbox, the capability to use port 80, and a credential for each file. The namespace, the resolver and the routes are the same as for a `Unit=`. |
+| `objects` | Restarts the process if the settings change it. |
+| `cmd/cradle` | Makes a flag of each setting, such as `--value-file` for `ValueFile`. |
+
+To add a type, write its package, and add it to `serviceTypes` in `cmd/cradle`. If a type is removed, services that have it can't be used, and show that. Others aren't affected.
+
+A type can't be an exit so far, because `Process` has no interface or `CAP_NET_ADMIN`.
+
 ### `mcp`
 
 This plugin has everything about access requests: the MCP server, requests and their limits, decisions, the approval page, and `cradle request`. The core only sees `Firewall.Set`.

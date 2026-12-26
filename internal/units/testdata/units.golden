@@ -38,6 +38,26 @@ RemainAfterExit=yes
 ExecStart=/bin/cradle run start attach nanogpt
 ExecStop=/bin/cradle run stop attach nanogpt
 
+==> cradle-attach@prefab.service <==
+# Written by cradle.service, which replaces any changes.
+
+[Unit]
+Description=cradle routes to service prefab
+PartOf=cradle.target
+PartOf=cradle-router@default.service
+After=cradle-router@default.service
+Requisite=cradle-router@default.service
+BindsTo=cradle-service@prefab.service
+After=cradle-service@prefab.service
+Wants=cradle.service
+After=cradle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/cradle run start attach prefab
+ExecStop=/bin/cradle run stop attach prefab
+
 ==> cradle-box@a.service <==
 # Written by cradle.service, which replaces any changes.
 
@@ -315,6 +335,23 @@ RemainAfterExit=yes
 ExecStart=/bin/cradle run start netns nanogpt
 ExecStop=/bin/cradle run stop netns nanogpt
 
+==> cradle-netns@prefab.service <==
+# Written by cradle.service, which replaces any changes.
+
+[Unit]
+Description=cradle netns of service prefab
+PartOf=cradle.target
+Wants=cradle-router@default.service
+After=cradle-router@default.service
+Wants=cradle.service
+After=cradle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/cradle run start netns prefab
+ExecStop=/bin/cradle run stop netns prefab
+
 ==> cradle-network@bad.service <==
 # Written by cradle.service, which replaces any changes.
 
@@ -412,6 +449,52 @@ RemainAfterExit=yes
 ExecStart=/bin/cradle run start router default
 ExecReload=/bin/cradle run reload router default
 ExecStop=/bin/cradle run stop router default
+
+==> cradle-service@prefab.service <==
+# Written by cradle.service, which replaces any changes.
+
+[Unit]
+Description=cradle service prefab
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/bin/program -text "100%% \"a\\b\" $$HOME" -file %d/file
+Restart=on-failure
+RestartSec=1
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=256M
+TasksMax=64
+LoadCredential=file:/etc/50%%/key
+
+==> cradle-service@prefab.service.d/50-cradle.conf <==
+# Written by cradle.service, which replaces any changes.
+
+[Unit]
+BindsTo=cradle-netns@prefab.service
+After=cradle-netns@prefab.service
+After=cradle-dns@default.service
+Wants=cradle-attach@prefab.service
+
+[Service]
+NetworkNamespacePath=/run/netns/cradle-svc-prefab
+BindReadOnlyPaths=/run/cradle-dns/prefab.resolv.conf:/etc/resolv.conf
+InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
 ==> cradle.target <==
 [Unit]

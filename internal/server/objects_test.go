@@ -142,6 +142,26 @@ func TestApply(t *testing.T) {
 			method:   "PATCH", path: object + "service/api", body: api.Patch{"Unit": {"api.service"}},
 			want: []string{"stop log.service", "restart cradle-netns@api.service", "start cradle-attach@api.service"},
 		},
+		"other setting of a prefab": {
+			services: []string{"api Type=echo,Text=a"},
+			routes:   "api.cyac.internal service:api",
+			started:  append(running, "netns/api", "attach/api"), active: []string{"cradle-service@api.service"},
+			method: "PATCH", path: object + "service/api", body: api.Patch{"Text": {"b"}},
+			want: []string{"restart cradle-service@api.service", "start cradle-attach@api.service"},
+		},
+		"prefab instead of units": {
+			services: []string{"api Unit=api.service"},
+			routes:   "api.cyac.internal service:api",
+			started:  append(running, "netns/api", "attach/api"),
+			method:   "PATCH", path: object + "service/api", body: api.Patch{"Unit": nil, "Type": {"echo"}},
+			want: []string{"stop api.service", "restart cradle-netns@api.service", "start cradle-attach@api.service"},
+		},
+		"prefab gone": {
+			services: []string{"api Type=echo"},
+			routes:   "default service:direct",
+			method:   "DELETE", path: object + "service/api",
+			want: []string{"stop cradle-attach@api.service cradle-netns@api.service cradle-service@api.service"},
+		},
 		"another tenant": {
 			routes:  "default service:direct",
 			started: running,
@@ -218,6 +238,24 @@ func TestObjects(t *testing.T) {
 	} {
 		if got := refused(t, s, c.method, c.path, c.body); !strings.Contains(got, c.want) {
 			t.Errorf("%s %s: %q, want %q", c.method, c.path, got, c.want)
+		}
+	}
+}
+
+func TestRestartService(t *testing.T) {
+	s := testServer(t)
+	add(t, s, conf.KindService, "prefab", "Type=echo")
+	add(t, s, conf.KindService, "own", "Unit=a.service", "Unit=b.service")
+	add(t, s, conf.KindService, "lan", "Kind=direct")
+	f := fakeSystemctl(s)
+	mustCall(t, handler(s), "POST", "/v1/objects/service/prefab/restart", nil, nil)
+	mustCall(t, handler(s), "POST", "/v1/objects/service/own/restart", nil, nil)
+	if want := []string{"restart cradle-service@prefab.service", "restart a.service b.service"}; !slices.Equal(f.calls, want) {
+		t.Errorf("systemctl %q, want %q", f.calls, want)
+	}
+	for name, want := range map[string]string{"lan": "nothing to restart", "nope": "no service nope"} {
+		if got := refused(t, s, "POST", "/v1/objects/service/"+name+"/restart", nil); !strings.Contains(got, want) {
+			t.Errorf("%s: %q, want %q", name, got, want)
 		}
 	}
 }
@@ -374,19 +412,71 @@ func TestUnitConfig(t *testing.T) {
 		t.Errorf("got %+v", c)
 	}
 	for _, kind := range []string{"netns", "attach", "service"} {
-		if got := refused(t, s, "GET", "/v1/units/"+kind+"/api", nil); got != "service api: needs Unit=" {
+		if got := refused(t, s, "GET", "/v1/units/"+kind+"/api", nil); got != "service api: needs Type= or Unit=" {
 			t.Errorf("%s: %q", kind, got)
 		}
 	}
 }
 
+// A service runs again after a change that stopped it, and failed, is reverted.
+func TestRevertService(t *testing.T) {
+	const path = "/v1/objects/service/api"
+	s := testServer(t)
+	add(t, s, conf.KindService, "api", "Type=echo")
+	mustCall(t, handler(s), "PUT", "/v1/objects/network/dev/routes", api.Attach{Service: "api"}, nil)
+	started(t, s, "network/dev", "router/default", "netns/api", "attach/api")
+	f := fakeSystemctl(s)
+	f.fail = "start cradle-attach@api.service"
+	revert := api.Patch{"Type": {"echo"}, "Unit": nil}
+	refused(t, s, "PATCH", path, api.Patch{"Type": nil, "Unit": {"typo.service"}})
+	f.fail, f.calls = "", nil
+	mustCall(t, handler(s), "PATCH", path, revert, nil)
+	want := []string{"stop typo.service", "daemon-reload", "restart cradle-netns@api.service", "start cradle-attach@api.service"}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("systemctl %q, want %q", f.calls, want)
+	}
+
+	// The revert fails too.
+	f.fail = "start cradle-attach@api.service"
+	refused(t, s, "PATCH", path, api.Patch{"Type": nil, "Unit": {"typo.service"}})
+	refused(t, s, "PATCH", path, revert)
+	f.fail, f.calls = "", nil
+	mustCall(t, handler(s), "PATCH", "/v1/objects/box/a", api.Patch{"CPU": {"2"}}, nil)
+	want = []string{"restart cradle-netns@api.service", "start cradle-attach@api.service"}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("after a failed revert: systemctl %q, want %q", f.calls, want)
+	}
+}
+
+// A failed restart leaves cradle-attach@ stopped.
+func TestRevertAttach(t *testing.T) {
+	const routes = "/v1/objects/network/dev/routes"
+	s := testServer(t)
+	add(t, s, conf.KindService, "api", "Type=echo")
+	mustCall(t, handler(s), "PUT", routes, api.Attach{Service: "api"}, nil)
+	started(t, s, "network/dev", "router/default", "netns/api", "attach/api")
+	f := fakeSystemctl(s)
+	f.fail = "restart cradle-attach@api.service"
+	refused(t, s, "PUT", routes, api.Attach{Service: "api", Names: []string{"a.com"}})
+	if err := os.Remove(filepath.Join(s.Run.Dir, "api.attach.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.fail, f.calls = "", nil
+	mustCall(t, handler(s), "DELETE", routes+"?service=api&name=a.com", nil, nil)
+	if want := "start cradle-attach@api.service"; !slices.Contains(f.calls, want) {
+		t.Errorf("systemctl %q, want %q", f.calls, want)
+	}
+}
+
 // What a change fails to update follows with the next one, whatever that
-// changes.
+// changes. Services that no change touched, such as api, stay as they are.
 func TestApplyBehind(t *testing.T) {
 	const routes = "/v1/objects/network/dev/routes"
 	for _, fail := range []string{"daemon-reload", "reload cradle-router"} {
 		s := testServer(t)
 		mustCall(t, handler(s), "PUT", routes, api.Attach{Service: "direct"}, nil)
+		add(t, s, conf.KindService, "api", "Type=echo")
+		mustCall(t, handler(s), "PUT", routes, api.Attach{Service: "api"}, nil)
 		started(t, s, "network/dev", "router/default")
 		f := fakeSystemctl(s)
 		f.fail = fail

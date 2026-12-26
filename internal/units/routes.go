@@ -2,6 +2,10 @@ package units
 
 import (
 	"fmt"
+	"maps"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/conf"
@@ -24,10 +28,52 @@ func addRoutes(files map[string]string, c *conf.Config, cradle string) {
 		}
 		files[Name(conf.KindNetns, name)] = netns(s, cradle)
 		files[Name(conf.KindAttach, name)] = attach(s, cradle)
-		for _, u := range s.Units {
+		if s.Process != nil {
+			files[Name(conf.KindService, name)] = process(s, cradle)
+		}
+		for _, u := range OfService(s) {
 			files[u+".d/50-cradle.conf"] = dropin(c, s)
 		}
 	}
+}
+
+// OfService lists the units that run in s's netns: its Unit=, or the one that
+// cradle writes for its type.
+func OfService(s *conf.Service) []string {
+	if s.Process != nil {
+		return []string{Name(conf.KindService, s.Name)}
+	}
+	return s.Units
+}
+
+// process runs what s's type says. The drop-in ties it to s's netns.
+func process(s *conf.Service, cradle string) string {
+	u := header("cradle service " + s.Name)
+	args := append([]string{filepath.Join(filepath.Dir(cradle), s.Process.Program)}, s.Process.Args...)
+	for i, a := range args {
+		args[i] = execWord(a)
+	}
+	flags := slices.Sorted(maps.Keys(s.Process.Files))
+	for _, flag := range flags {
+		args = append(args, execWord(flag), "%d/"+credential(flag))
+	}
+	confined(u, "exec", strings.Join(args, " "), "CAP_NET_BIND_SERVICE", "AF_INET AF_INET6 AF_UNIX")
+	for _, flag := range flags {
+		u.set("LoadCredential", credential(flag)+":"+strings.ReplaceAll(s.Process.Files[flag], "%", "%%"))
+	}
+	return u.b.String()
+}
+
+func credential(flag string) string { return strings.TrimLeft(flag, "-") }
+
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@:./=+,-]+$`)
+
+// execWord is s as one word of an ExecStart=.
+func execWord(s string) string {
+	if plainWord.MatchString(s) {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(s) + `"`
 }
 
 func names(kind string, names []string) []string {
@@ -96,13 +142,17 @@ func resolver(tenant, cradle string) string {
 	return u.b.String()
 }
 
-// daemon makes u a confined process with one capability, which restarts
-// with tenant's router.
+// daemon makes u a confined process that restarts with tenant's router.
 func daemon(u *unit, tenant, exec, capability, families string) {
 	inRouter(u, tenant)
+	confined(u, "notify", exec, capability, families)
+}
+
+// confined makes u a process with one capability. typ is systemd's Type=.
+func confined(u *unit, typ, exec, capability, families string) {
 	u.set("StartLimitIntervalSec", "0")
 	u.section("Service")
-	u.set("Type", "notify")
+	u.set("Type", typ)
 	u.set("ExecStart", exec)
 	u.set("Restart", "on-failure")
 	u.set("RestartSec", "1")
@@ -126,7 +176,7 @@ func attach(s *conf.Service, cradle string) string {
 	u := header("cradle routes to service " + s.Name)
 	u.set("PartOf", Target)
 	inRouter(u, conf.TenantOf(s.Name))
-	u.after("BindsTo", s.Units...)
+	u.after("BindsTo", OfService(s)...)
 	return oneshot(u, cradle, conf.KindAttach, s.Name)
 }
 

@@ -106,14 +106,16 @@ type Workload struct {
 // Service is where routes lead: a netns that systemd units run in, with a
 // link to the tenant's router, or the direct way out through the host.
 type Service struct {
-	Name   string   // full name (see FullName)
-	Index  int      // 0 to MaxLinkIndex, leased; picks the link's /31
-	Units  []string // Unit=: the systemd units that run in its netns
-	Exit   string   // Exit=: the interface it forwards out of, if any
-	DNS    string   // an exit's resolver; "" for the default ones
-	Direct bool     // leaves through the host, with no units or netns
-	Uplink string   // direct: the only host interface to leave by, if set
-	Routes []Route
+	Name    string   // full name (see FullName)
+	Index   int      // 0 to MaxLinkIndex, leased; picks the link's /31
+	Units   []string // Unit=: the systemd units that run in its netns
+	Type    string   // Type=: the ServiceType that Process comes from, instead of Units
+	Process *Process
+	Exit    string // Exit=: the interface it forwards out of, if any
+	DNS     string // an exit's resolver; "" for the default ones
+	Direct  bool   // leaves through the host, with no units or netns
+	Uplink  string // direct: the only host interface to leave by, if set
+	Routes  []Route
 }
 
 // IsExit reports whether s forwards packets, rather than accepting
@@ -228,19 +230,20 @@ func TenantOf(full string) string {
 
 // Build checks objs together. Objects that can't be used, or that depend on
 // one that can't, come back as problems and are left out of the Config, so
-// one bad object never takes down unrelated ones.
-func Build(objs []Object) (*Config, []Problem) {
+// one bad object never takes down unrelated ones. types are those that a
+// service can have.
+func Build(objs []Object, types ...ServiceType) (*Config, []Problem) {
 	c := &Config{Networks: map[string]*Network{}, Services: map[string]*Service{}, Boxes: map[string]*Box{}}
 	var probs []Problem
 	for _, o := range objs {
-		if err := c.add(o); err != nil {
+		if err := c.add(o, types); err != nil {
 			probs = append(probs, Problem{o.Kind, o.Name, err})
 		}
 	}
 	return c, append(probs, c.check(probs)...)
 }
 
-func (c *Config) add(o Object) error {
+func (c *Config) add(o Object, types []ServiceType) error {
 	_, tenant, ok := SplitName(o.Name)
 	if !ok {
 		return errors.New("invalid name")
@@ -251,7 +254,7 @@ func (c *Config) add(o Object) error {
 	case KindNetwork:
 		return c.parseNetwork(o.Name, ref, f)
 	case KindService:
-		return c.parseService(o.Name, ref, f)
+		return c.parseService(o.Name, ref, f, types)
 	case KindBox:
 		return c.parseBox(o.Name, ref, f)
 	}
