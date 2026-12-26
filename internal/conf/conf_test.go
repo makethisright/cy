@@ -189,6 +189,7 @@ func TestFileErrors(t *testing.T) {
 		{"x.box", "[Box]\nImage=i\nNetwork=dev\nAddress=10.44.1.10\n", "unknown key Address="},
 		{"x.box", "[Box]\nImage=i\nExec=sh -c 'oops\nNetwork=dev\n", "unterminated"},
 		{"x.box", "[Box]\nImage=i\nMemory=lots\nNetwork=dev\n", "Memory=lots"},
+		{"x.box", "[Box]\nImage=i\nMemory=4\nNetwork=dev\n", "Memory=4M: want at least 128M"},
 		{"x.box", "[Box]\nImage=i\nMemoryMin=lots\nNetwork=dev\n", "MemoryMin=lots"},
 		{"x.box", "[Box]\nImage=i\nMemory=512M\nMemoryMin=1G\nNetwork=dev\n", "exceeds Memory (512M)"},
 		{"x.box", "[Box]\nImage=i\nMemoryMin=2G\nNetwork=dev\n", "exceeds Memory (1024M)"},
