@@ -100,15 +100,34 @@ func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 	return out, nil
 }
 
-// Set stores value as secret name, and restarts the running services that use
-// it.
-func (p *Plugin) Set(name string, value []byte) error {
+// Add stores value as secret name. It fails if there is one.
+func (p *Plugin) Add(name string, value []byte) error {
+	return p.objects.View(func(st *core.State) error {
+		if err := hasTenantOf(st, name); err != nil {
+			return err
+		}
+		if ok, err := p.store.Has(name); err != nil {
+			return err
+		} else if ok {
+			return fmt.Errorf("secret %s already exists", name)
+		}
+		return p.store.Set(name, value)
+	})
+}
+
+func hasTenantOf(st *core.State, name string) error {
 	_, tenant, ok := conf.SplitName(name)
 	if !ok {
 		return fmt.Errorf("invalid name %q", name)
 	}
+	return st.HasTenant(tenant)
+}
+
+// Set stores value as secret name, and restarts the running services that use
+// it. Without wait, it returns when systemd has accepted that.
+func (p *Plugin) Set(name string, value []byte, wait bool) error {
 	return p.objects.View(func(st *core.State) error {
-		if err := st.HasTenant(tenant); err != nil {
+		if err := hasTenantOf(st, name); err != nil {
 			return err
 		}
 		if err := p.store.Set(name, value); err != nil {
@@ -117,7 +136,7 @@ func (p *Plugin) Set(name string, value []byte) error {
 		var errs []error
 		for _, s := range users(st, name) {
 			if st.Problem(conf.KindService, s) == nil {
-				errs = append(errs, p.services.RestartService(s, true, true))
+				errs = append(errs, p.services.RestartService(s, true, wait))
 			}
 		}
 		if err := errors.Join(errs...); err != nil {
@@ -143,7 +162,7 @@ func (p *Plugin) set(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	req, err := httpapi.Decode[api.SetSecret](http.MaxBytesReader(w, r.Body, 2*MaxSize))
 	if err == nil {
-		err = p.Set(name, req.Value)
+		err = p.Set(name, req.Value, true)
 	}
 	if err == nil || errors.Is(err, core.ErrNotApplied) {
 		slog.Info("set secret", "name", name)

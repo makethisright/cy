@@ -19,6 +19,8 @@ const (
 	actionStart   = "start"
 	actionStop    = "stop"
 	actionRestart = "restart"
+	actionEdit    = "edit"
+	actionRemove  = "remove"
 )
 
 var errNotFound = httpapi.Error{Code: http.StatusNotFound, Err: errors.New("no such tenant, or you can't change it")}
@@ -40,7 +42,7 @@ type RouteChange struct {
 // action answers a POST with what fn returns.
 func (p *Plugin) action(fn func(r *http.Request, by map[string]string) error) http.HandlerFunc {
 	return p.admin(func(w http.ResponseWriter, r *http.Request, by map[string]string) {
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 512<<10) // a secret of 64 KiB can be more as JSON
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		httpapi.Reply(w, nil, fn(r, by))

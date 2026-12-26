@@ -55,28 +55,40 @@ export function routeOf({ nodes, edges }, from, name) {
   return edge ? nodes.find((node) => node.id === edge.to).name : "";
 }
 
-// effects are what changes of from's routes do besides that:
+// effects are what changes of routes do besides that. Each is from the node with
+// the id from:
 //   breaks   the router restarts, because the first route to a way out through the
 //            host was added, or the last one removed
-//   cut      from is a network that loses its last route, and its link with it
-//   restart  the running boxes of a network with its first route: they get their
+//   cut      the networks that lose their last route, and their link with it
+//   restart  the running boxes of networks with their first route: they get their
 //            gateway and resolver when they start
-export function effects({ nodes, edges }, from, changes) {
-  const routes = edges.filter((e) => e.kind === "route");
-  const used = (list) => list.reduce((n, e) => n + e.names.length, 0);
+export function effects({ nodes, edges }, changes) {
   const id = (name) => nodes.find((n) => n.kind === "service" && n.name === name)?.id;
-  const added = (match) => changes.filter((c) => c.to && match(id(c.to))).length - changes.filter((c) => c.was && match(id(c.was))).length;
-  const members = edges.filter((e) => e.kind === "member" && e.to === from).map((e) => nodes.find((n) => n.id === e.from));
-  const own = used(routes.filter((e) => e.from === from)), more = added(() => true);
+  // count has the number of routes that match before and after changes.
+  const count = (match) => {
+    const before = edges.filter((e) => e.kind === "route" && match(e.from, e.to)).reduce((n, e) => n + e.names.length, 0);
+    return [before, changes.reduce((n, c) => n + (c.to && match(c.from, id(c.to)) ? 1 : 0) - (c.was && match(c.from, id(c.was)) ? 1 : 0), before)];
+  };
+  const networks = nodes.filter((n) => n.kind === "network").map(({ id, name }) => {
+    const [before, after] = count((from) => from === id);
+    const boxes = edges.filter((e) => e.kind === "member" && e.to === id).map((e) => nodes.find((n) => n.id === e.from));
+    return { name, boxes, first: !before && after, last: before && !after };
+  });
   return {
     breaks: nodes.some((n) => {
-      const before = used(routes.filter((e) => e.to === n.id));
-      return n.direct && (before > 0) !== (before + added((to) => to === n.id) > 0);
+      const [before, after] = count((_, to) => to === n.id);
+      return n.direct && !before !== !after;
     }),
-    cut: members.length > 0 && own > 0 && own + more === 0,
-    restart: own === 0 && more > 0 ? members.filter((n) => n.actions?.includes("restart")).map((n) => n.name) : [],
+    cut: networks.filter((n) => n.last && n.boxes.length > 0).map((n) => n.name),
+    restart: networks.filter((n) => n.first).flatMap((n) => n.boxes).filter((n) => n.actions?.includes("restart")).map((n) => n.name),
   };
 }
+
+// fullName is that of an object or secret of tenant, as conf.FullName makes it.
+export const fullName = (name, tenant) => (tenant === "default" ? name : `${name}.${tenant}`);
+
+// ownName is the name in the tenant.
+export const ownName = (full) => full.split(".")[0];
 
 // namesIn are the DNS names that someone typed, as a route has them.
 export const namesIn = (text) => [...new Set(text.toLowerCase().split(/[\s,]+/).map((name) => name.replace(/\.$/, "")).filter(Boolean))];

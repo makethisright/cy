@@ -16,7 +16,7 @@ var Type = conf.ServiceType{
 	About: "an HTTP proxy that adds a header with a secret to every request",
 	Settings: []conf.TypeSetting{
 		{Key: "Upstream", Usage: "the http or https URL that requests go to", Required: true},
-		{Key: "ValueFile", Usage: "secret:<secret> with the header's value, or a file on the host", Required: true, File: true},
+		{Key: "ValueFile", Usage: "the header's value", Required: true, File: true},
 		{Key: "Header", Usage: "the header to set (default Authorization)"},
 		{Key: "Scheme", Usage: "a word to put before the value, such as Bearer"},
 	},

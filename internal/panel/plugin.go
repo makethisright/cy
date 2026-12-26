@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
 )
@@ -40,11 +41,14 @@ type Plugin struct {
 	services core.Services
 	boxes    core.Boxes
 	admins   Admins
+	secrets  Secrets
+	types    []conf.ServiceType
 }
 
-// New returns the plugin. admins use the panel; nil: there is none.
-func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins) *Plugin {
-	return &Plugin{objects: objects, firewall: firewall, services: services, boxes: boxes, admins: admins}
+// New returns the plugin. admins use the panel; nil: there is none. types are of
+// the services that it makes. Without secrets, it makes none.
+func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins, secrets Secrets, types ...conf.ServiceType) *Plugin {
+	return &Plugin{objects, firewall, services, boxes, admins, secrets, types}
 }
 
 func (p *Plugin) Routes(_, pages *http.ServeMux) {
@@ -62,6 +66,14 @@ func (p *Plugin) Routes(_, pages *http.ServeMux) {
 	pages.HandleFunc("POST "+Path+"/routes", p.action(p.setRoutes))
 	pages.HandleFunc("POST "+Path+"/boxes/{name}/{action}", p.action(p.runBox))
 	pages.HandleFunc("POST "+Path+"/services/{name}/restart", p.action(p.restartService))
+	if p.secrets == nil {
+		return
+	}
+	pages.HandleFunc("POST "+Path+"/services", p.action(p.addService))
+	pages.HandleFunc("POST "+Path+"/services/{name}", p.action(p.changeService))
+	pages.HandleFunc("POST "+Path+"/services/{name}/remove", p.action(p.removeService))
+	pages.HandleFunc("POST "+Path+"/secrets/{name}", p.action(p.setSecret))
+	pages.HandleFunc("POST "+Path+"/secrets/{name}/remove", p.action(p.removeSecret))
 }
 
 func (p *Plugin) Run(context.Context) error { return nil }

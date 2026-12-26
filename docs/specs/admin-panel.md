@@ -1,6 +1,6 @@
 # Admin Panel
 
-Status: **in progress**. The [order](#order) says what each step adds.
+Status: **implemented**. [Admin Panel](../admin-panel.md) says how to use it.
 
 A page on the root domain shows a tenant's endpoints, boxes, networks and services as a graph, with the routes between them. It shows what is broken and why, and an admin can change routes, make prefab services with their secrets, and restart things there.
 
@@ -101,7 +101,7 @@ It is a warning and not an error, because the service has to exist before it can
 The form is made from `ServiceType.Settings`, as the CLI's flags are, so a new type needs no code in the panel. For `inject`, it asks for:
 
 - a name, and the type's settings. For a file, it offers the tenant's secrets, and a field for a new one;
-- the service that it reaches its upstream through. `direct` is selected;
+- the exit that it reaches its upstream through. `direct` is selected;
 - the networks that can use it.
 
 The daemon saves the secret first, and then the service and all its routes as one change. The form can only add a secret with a new name, never replace one. If the change is refused, the daemon deletes the secret again. The service is therefore never without its route, which is what caused the `502`.
@@ -194,7 +194,7 @@ type Secrets interface {
 	List(tenant string) ([]api.Secret, error) // without the values
 	// A name is a full one, such as nanogpt.acme.
 	Add(name string, value []byte) error // fails if there is one of that name
-	Set(name string, value []byte) error
+	Set(name string, value []byte, wait bool) error // wait: until the services have restarted
 	Remove(name string) error
 }
 ```
@@ -220,7 +220,7 @@ The core has to grow, because only `internal/server` can start and stop units no
 
 ## Order
 
-Each step is one PR, and works on its own:
+Each step was one PR, and works on its own:
 
 1. `Process.Hosts`, and the warning in the CLI. It helps without a panel.
 2. Secrets, with `cradle secret` and `secret:<name>`. They help without a panel too.

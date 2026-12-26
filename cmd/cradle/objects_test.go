@@ -125,7 +125,7 @@ func TestTypeSettings(t *testing.T) {
 	})
 	want := []setting{
 		{flag: "type", key: "Type", usage: "run a prefab instead of units: a is one; b is two", oneOf: []string{"a", "b"}},
-		{flag: "value-file", key: "ValueFile", usage: "a: x (required); b: y", file: true},
+		{flag: "value-file", key: "ValueFile", usage: "a: x, as secret:<secret> or a file on the host (required); b: y, as secret:<secret> or a file on the host", file: true},
 		{flag: "port", key: "Port", usage: "b: z"},
 	}
 	if !reflect.DeepEqual(got, want) {

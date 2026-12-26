@@ -20,6 +20,10 @@ type Graph struct {
 	Nodes    []*Node  `json:"nodes"`
 	Edges    []*Edge  `json:"edges"`
 	Problems []string `json:"problems,omitempty"` // why the graph lacks something
+	// Types and Secrets are what a new service can have. Secrets is nil if the
+	// visitor can't make one.
+	Types   []conf.ServiceType `json:"types,omitempty"`
+	Secrets []api.Secret       `json:"secrets"`
 }
 
 // The kinds of a Node are those of a core.Ref, and:
@@ -82,6 +86,14 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	if err != nil {
 		slog.Error("the admin panel: asking systemd", "error", err)
 		g.Problems = append(g.Problems, "The daemon can't tell whether the services run.")
+	}
+	if p.secrets != nil {
+		if g.Secrets, err = p.secrets.List(tenant); err != nil {
+			slog.Error("the admin panel: listing the secrets", "error", err)
+			g.Problems = append(g.Problems, "The daemon can't list the secrets.")
+		} else {
+			g.Types = p.types
+		}
 	}
 	urls := map[core.Rule]string{} // without To and Public
 	for _, b := range boxes {
@@ -154,6 +166,9 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 		name := conf.FullName(n.Name, tenant)
 		if s := st.Config.Services[name]; s != nil {
 			g.describeService(n, s, units[name], attached[name])
+		}
+		if o, err := st.Object(n.Kind, name); err == nil && g.Secrets != nil && p.isPrefab(o) {
+			n.Actions = append(n.Actions, actionEdit, actionRemove)
 		}
 	}
 	// What only an edge leads to has no object.
