@@ -123,6 +123,21 @@ func TestBox(t *testing.T) {
 	}
 }
 
+// A stop while a box's disks are prepared ends the start without an error
+// and without a VM.
+func TestBoxStopWhilePreparing(t *testing.T) {
+	r, _, vm := workloadRunner(t, map[string]string{
+		"lab.network": sealed,
+		"a.box":       "[Box]\nImage=img\nNetwork=lab\n",
+	})
+	fakeZFS(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Start(ctx, "box", "a"); err != nil || vm.started != nil {
+		t.Errorf("got %v, started %v", err, vm.started)
+	}
+}
+
 // A box's data disk is sized by DataSize=, or else by DiskSize=, or else
 // by the default.
 func TestBoxDataSize(t *testing.T) {

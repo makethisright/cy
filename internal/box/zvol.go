@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -54,12 +55,12 @@ func makeVolume(vol string, args ...string) error {
 }
 
 // formatExt4 creates a sparse zvol of size bytes and formats it with
-// mkfs.ext4, destroying the zvol if mkfs fails.
-func formatExt4(vol string, size int64, mkfsArgs ...string) error {
+// mkfs.ext4, destroying the zvol if mkfs fails or ctx ends.
+func formatExt4(ctx context.Context, vol string, size int64, mkfsArgs ...string) error {
 	if err := makeVolume(vol, "create", "-s", "-V", strconv.FormatInt(size, 10), "-o", "volmode=dev", vol); err != nil {
 		return err
 	}
-	if err := sh.Run("mkfs.ext4", append(mkfsArgs, device(vol))...); err != nil {
+	if err := sh.RunContext(ctx, "mkfs.ext4", append(mkfsArgs, device(vol))...); err != nil {
 		sh.Run("zfs", "destroy", vol)
 		return err
 	}

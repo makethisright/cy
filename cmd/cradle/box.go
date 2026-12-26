@@ -63,9 +63,9 @@ func boxCmds() []*cobra.Command {
 		return apiClient().Do("POST", boxPath(a, "/kill"), nil, nil)
 	})
 	kill.Long = `Ends the box's VM at once, as if its power were cut. What the box hasn't
-written to its disks yet is lost. Use it when a box doesn't
-shut down: it also ends a cradle stop that is still waiting. It fails while
-the VM doesn't run, as when the box's disk is still being prepared.`
+written to its disks yet is lost. Use it when a box doesn't shut down: it
+also ends a cradle stop that is still waiting. It fails while the VM doesn't
+run, as when the box's disks are still being prepared.`
 	restart := boxAction("restart", "Stop and start a box, which gives it its new settings", func(a string) error {
 		return apiClient().Do("POST", boxPath(a, "/restart"), nil, nil)
 	})

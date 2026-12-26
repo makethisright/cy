@@ -37,19 +37,16 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	st := r.store()
 	st.Op = sup.op
 	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB))
-	if err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return nil // stopped meanwhile
+	if err != nil || ctx.Err() != nil {
+		return stopped(ctx, err)
 	}
 	// The data disk follows DiskSize= unless DataSize= sets its own.
-	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20)
+	changed, err := st.FillVolumes(ctx, img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20)
 	if changed {
 		err = errors.Join(err, saveImage(imagePath(st, b.Name), img))
 	}
-	if err != nil {
-		return err
+	if err != nil || ctx.Err() != nil {
+		return stopped(ctx, err)
 	}
 	n := c.Networks[b.Network]
 	m := machine(r.bare(b.Name), b.Workload, img)
@@ -67,11 +64,20 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	return r.run(ctx, m, render.Box(c, b), sup)
 }
 
+// stopped is what box returns if its disks aren't ready: err, unless a stop
+// interrupted it.
+func stopped(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	if err != nil {
+		log.Printf("stopped while the disks were prepared: %v", err)
+	}
+	return nil
+}
+
 // run brings up plan, starts m, and waits until it exits or ctx ends.
 func (r *Runner) run(ctx context.Context, m *driver.Machine, plan render.Plan, sup *supervisor) error {
-	if ctx.Err() != nil {
-		return nil // stopped meanwhile
-	}
 	sup.op(api.OpBooting)
 	if err := r.up(conf.KindBox, m.Name, plan); err != nil {
 		return err
@@ -196,7 +202,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		}
 		log.Printf("reseeding %s: %s", name, why)
 		next := &box.Record{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept, FillFrom: box.Prev}
-		if err := st.Reseed(next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) }); err != nil {
+		if err := st.Reseed(ctx, next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) }); err != nil {
 			if pinned == "" {
 				return nil, err
 			}
@@ -223,7 +229,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		return nil, fmt.Errorf("no disk yet and no Image= to seed one from")
 	}
 	b := &box.Record{Name: name, Image: w.Image, MachineID: box.NewMachineID()}
-	if err := st.Seed(b, int64(diskMB)<<20); err != nil {
+	if err := st.Seed(ctx, b, int64(diskMB)<<20); err != nil {
 		return nil, err
 	}
 	return b, saveImage(meta, b)
