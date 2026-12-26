@@ -113,7 +113,7 @@ func TestAddServiceRefused(t *testing.T) {
 
 	// What exists stays as it is.
 	objs, _, h := testPanel(t, admins{"default"})
-	if w := post(h, "/secrets/k", `{"value":"x"}`); w.Code != http.StatusOK {
+	if w := post(h, "/secrets", `{"tenant":"default","name":"k","value":"x"}`); w.Code != http.StatusOK {
 		t.Fatal(w.Body)
 	}
 	for _, body := range []string{
@@ -201,15 +201,17 @@ func TestSecrets(t *testing.T) {
 		path, body string
 		code       int
 	}{
-		{"/secrets/k", `{"value":"hunter2"}`, 200},
-		{"/secrets/k", `{"value":"hunter2"}`, 400}, // there is one
+		{"/secrets/k", `{"value":"hunter2"}`, 400}, // there is none
+		{"/secrets", `{"tenant":"default","name":"k","value":"hunter2"}`, 200},
+		{"/secrets", `{"tenant":"default","name":"k","value":"hunter2"}`, 400}, // there is one
 		{"/services/api", `{"settings":{"Key":"secret:k"}}`, 200},
-		{"/secrets/k", `{"value":"hunter2","replace":true}`, 200},
+		{"/secrets/k", `{"value":"hunter2"}`, 200},
 		{"/secrets/k/remove", "", 400}, // api uses it
-		{"/secrets/l", `{"value":"hunter2"}`, 200},
+		{"/secrets", `{"tenant":"default","name":"l","value":"hunter2"}`, 200},
 		{"/secrets/l/remove", "", 200},
 		{"/secrets/l/remove", "", 400},
-		{"/secrets/K", `{"value":"hunter2"}`, 400},
+		{"/secrets", `{"tenant":"default","name":"l.acme","value":"hunter2"}`, 400},
+		{"/secrets", `{"tenant":"acme","name":"l","value":"hunter2"}`, 404},
 		{"/secrets/k.acme", `{"value":"hunter2"}`, 404},
 		{"/secrets/k.acme/remove", "", 404},
 		{"/secrets/..%2Fk", `{"value":"hunter2"}`, 404},
@@ -224,7 +226,7 @@ func TestSecrets(t *testing.T) {
 		t.Errorf("%q", systemctl)
 	}
 	answers.WriteString(get(h, "/graph").Body.String())
-	if !strings.Contains(log.String(), "secret set") || strings.Contains(log.String()+answers.String(), "hunter2") {
+	if !strings.Contains(log.String(), "secret replaced") || strings.Contains(log.String()+answers.String(), "hunter2") {
 		t.Errorf("log:\n%s\nanswers:\n%s", &log, &answers)
 	}
 }

@@ -30,7 +30,7 @@ func New(store Store, objects core.Objects, services core.Services) *Plugin {
 
 func (p *Plugin) Routes(api, _ *http.ServeMux) {
 	api.HandleFunc("GET /v1/secrets", httpapi.JSON(p.list))
-	api.HandleFunc("PUT /v1/secrets/{name}", p.set)
+	api.HandleFunc("PUT /v1/secrets/{name}", p.put)
 	api.HandleFunc("DELETE /v1/secrets/{name}", httpapi.JSON(p.delete))
 }
 
@@ -100,34 +100,47 @@ func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 	return out, nil
 }
 
-// Add stores value as secret name. It fails if there is one.
+// Set stores value as secret name, and restarts the running services that use
+// it.
+func (p *Plugin) Set(name string, value []byte) error {
+	return p.set(name, value, true, func(bool) error { return nil })
+}
+
+// Add is Set for a new secret. It fails if there is one of that name.
 func (p *Plugin) Add(name string, value []byte) error {
-	return p.objects.View(func(st *core.State) error {
-		if err := hasTenantOf(st, name); err != nil {
-			return err
-		}
-		if ok, err := p.store.Has(name); err != nil {
-			return err
-		} else if ok {
+	return p.set(name, value, true, func(exists bool) error {
+		if exists {
 			return fmt.Errorf("secret %s already exists", name)
 		}
-		return p.store.Set(name, value)
+		return nil
 	})
 }
 
-func hasTenantOf(st *core.State, name string) error {
+// Replace is Set for a secret that exists. It returns when systemd has accepted
+// the restarts.
+func (p *Plugin) Replace(name string, value []byte) error {
+	return p.set(name, value, false, func(exists bool) error {
+		if !exists {
+			return fmt.Errorf("no secret %s", name)
+		}
+		return nil
+	})
+}
+
+func (p *Plugin) set(name string, value []byte, wait bool, check func(exists bool) error) error {
 	_, tenant, ok := conf.SplitName(name)
 	if !ok {
 		return fmt.Errorf("invalid name %q", name)
 	}
-	return st.HasTenant(tenant)
-}
-
-// Set stores value as secret name, and restarts the running services that use
-// it. Without wait, it returns when systemd has accepted that.
-func (p *Plugin) Set(name string, value []byte, wait bool) error {
 	return p.objects.View(func(st *core.State) error {
-		if err := hasTenantOf(st, name); err != nil {
+		if err := st.HasTenant(tenant); err != nil {
+			return err
+		}
+		exists, err := p.store.Has(name)
+		if err != nil {
+			return err
+		}
+		if err := check(exists); err != nil {
 			return err
 		}
 		if err := p.store.Set(name, value); err != nil {
@@ -158,11 +171,11 @@ func (p *Plugin) Remove(name string) error {
 
 func (p *Plugin) list(r *http.Request) (any, error) { return p.List(r.URL.Query().Get("tenant")) }
 
-func (p *Plugin) set(w http.ResponseWriter, r *http.Request) {
+func (p *Plugin) put(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	req, err := httpapi.Decode[api.SetSecret](http.MaxBytesReader(w, r.Body, 2*MaxSize))
 	if err == nil {
-		err = p.Set(name, req.Value, true)
+		err = p.Set(name, req.Value)
 	}
 	if err == nil || errors.Is(err, core.ErrNotApplied) {
 		slog.Info("set secret", "name", name)

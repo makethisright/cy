@@ -19,9 +19,9 @@ import (
 type Secrets interface {
 	List(tenant string) ([]api.Secret, error) // without the values
 	Add(name string, value []byte) error      // fails if there is one of that name
-	// Set replaces a secret, and restarts the running services that use it. wait
-	// is as for core.Boxes.Start.
-	Set(name string, value []byte, wait bool) error
+	// Replace fails if there is none. It restarts the running services that use
+	// it, but doesn't wait for that.
+	Replace(name string, value []byte) error
 	Remove(name string) error // fails if a service uses it
 }
 
@@ -129,7 +129,7 @@ func (p *Plugin) removeService(r *http.Request, by map[string]string) error {
 func (p *Plugin) prefab(st *core.State, name string) (conf.Object, error) {
 	o, err := st.Object(conf.KindService, name)
 	if err == nil && !p.isPrefab(o) {
-		err = fmt.Errorf("only cradle can change %s, because it uses units, an interface or a file of the host", conf.Label(o.Kind, name))
+		err = fmt.Errorf("only cradle can change %s, because it isn't a prefab with only secrets", conf.Label(o.Kind, name))
 	}
 	return o, err
 }
@@ -207,27 +207,43 @@ func (p *Plugin) save(tenant string, secrets map[string]string, fn func(*core.St
 	return err
 }
 
-// NewValue is that of a secret.
-type NewValue struct {
-	Value   string `json:"value"`
-	Replace bool   `json:"replace"` // the secret that there is, or else add one
+// NewSecret is one that doesn't exist yet.
+type NewSecret struct {
+	Tenant string `json:"tenant"`
+	Name   string `json:"name"` // in the tenant
+	Value  string `json:"value"`
 }
 
-func (p *Plugin) setSecret(r *http.Request, by map[string]string) error {
+func (p *Plugin) addSecret(r *http.Request, by map[string]string) error {
+	req, err := httpapi.Decode[NewSecret](r.Body)
+	if err != nil {
+		return err
+	}
+	who := by[req.Tenant]
+	if who == "" {
+		return errNotFound
+	}
+	if !conf.ValidName(req.Name) {
+		return fmt.Errorf("invalid name %q", req.Name)
+	}
+	name := conf.FullName(req.Name, req.Tenant)
+	err = p.secrets.Add(name, []byte(req.Value))
+	done(err, "secret added", "by", who, "secret", name)
+	return err
+}
+
+func (p *Plugin) replaceSecret(r *http.Request, by map[string]string) error {
 	name := r.PathValue("name")
 	who := by[conf.TenantOf(name)]
 	if who == "" {
 		return errNotFound
 	}
-	req, err := httpapi.Decode[NewValue](r.Body)
-	switch {
-	case err != nil:
-	case req.Replace:
-		err = p.secrets.Set(name, []byte(req.Value), false)
-	default:
-		err = p.secrets.Add(name, []byte(req.Value))
+	req, err := httpapi.Decode[struct{ Value string }](r.Body)
+	if err != nil {
+		return err
 	}
-	done(err, "secret set", "by", who, "secret", name)
+	err = p.secrets.Replace(name, []byte(req.Value))
+	done(err, "secret replaced", "by", who, "secret", name)
 	return err
 }
 

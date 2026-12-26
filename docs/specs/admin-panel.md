@@ -194,7 +194,7 @@ type Secrets interface {
 	List(tenant string) ([]api.Secret, error) // without the values
 	// A name is a full one, such as nanogpt.acme.
 	Add(name string, value []byte) error // fails if there is one of that name
-	Set(name string, value []byte, wait bool) error // wait: until the services have restarted
+	Replace(name string, value []byte) error // fails if there is none; doesn't wait for the restarts
 	Remove(name string) error
 }
 ```
@@ -207,7 +207,7 @@ Without `Secrets`, the panel makes no services.
 | `GET /graph?tenant=<t>` | The nodes, edges and problems. |
 | `POST /routes` | Adds and removes routes with `Firewall.Set`. |
 | `POST /services`, `POST /services/{name}`, `POST /services/{name}/remove` | Makes, changes or removes a prefab. |
-| `POST /secrets/{name}`, `POST /secrets/{name}/remove` | Sets or removes a secret. The value is in the body, never in a URL. |
+| `POST /secrets`, `POST /secrets/{name}`, `POST /secrets/{name}/remove` | Adds, replaces or removes a secret. The value is in the body, never in a URL. |
 | `POST /boxes/{name}/{action}`, `POST /services/{name}/restart` | The other actions. |
 
 The core has to grow, because only `internal/server` can start and stop units now, and nothing reports the state of a service:

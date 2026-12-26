@@ -72,7 +72,8 @@ func (p *Plugin) Routes(_, pages *http.ServeMux) {
 	pages.HandleFunc("POST "+Path+"/services", p.action(p.addService))
 	pages.HandleFunc("POST "+Path+"/services/{name}", p.action(p.changeService))
 	pages.HandleFunc("POST "+Path+"/services/{name}/remove", p.action(p.removeService))
-	pages.HandleFunc("POST "+Path+"/secrets/{name}", p.action(p.setSecret))
+	pages.HandleFunc("POST "+Path+"/secrets", p.action(p.addSecret))
+	pages.HandleFunc("POST "+Path+"/secrets/{name}", p.action(p.replaceSecret))
 	pages.HandleFunc("POST "+Path+"/secrets/{name}/remove", p.action(p.removeSecret))
 }
 

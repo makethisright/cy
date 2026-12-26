@@ -438,8 +438,9 @@ function SecretDialog({ graph, secret, ...dialog }) {
   const [value, setValue] = useState("");
   const services = secret?.services ?? [];
   const send = async () => {
-    await post(`/secrets/${encodeURIComponent(fullName(name, graph.tenant))}`, { value, replace: !!secret });
-    return `Secret ${name} is set.`;
+    if (secret) await post(`/secrets/${secret.name}`, { value });
+    else await post("/secrets", { tenant: graph.tenant, name, value });
+    return `Secret ${name} is ${secret ? "replaced" : "added"}.`;
   };
   return (
     <Dialog {...dialog} send={send} title={secret ? "Replace secret" : "New secret"} code={secret ? `Secret ${name}` : `Tenant ${graph.tenant}`} disabled={!name || !value}>
