@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log"
 	"net/http"
+	"slices"
+	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
@@ -78,12 +81,29 @@ func (r *hashedReader) Close() error {
 	return errors.Join(err, r.closer.Close())
 }
 
-// withoutBody replaces an error that has the body of a response that isn't a
-// registry's. The admins of a tenant see the errors of its boxes, and can have
-// the host request an address of its own network.
+// registryCodes are the codes of registries that errors can contain.
+var registryCodes = []transport.ErrorCode{
+	transport.BlobUnknownErrorCode, transport.DeniedErrorCode, transport.ManifestUnknownErrorCode, transport.NameInvalidErrorCode,
+	transport.NameUnknownErrorCode, transport.TooManyRequestsErrorCode, transport.UnauthorizedErrorCode, transport.UnsupportedErrorCode,
+}
+
+// withoutBody logs an error of pulling ref that contains a response, and
+// returns one that doesn't. The admins of a tenant see the errors of its boxes,
+// and can have the host request an address of its own network.
 func withoutBody(ref string, err error) error {
-	if e, ok := errors.AsType[*transport.Error](err); ok && len(e.Errors) == 0 {
-		return fmt.Errorf("pull %s: the registry answered %d %s", ref, e.StatusCode, http.StatusText(e.StatusCode))
+	var short string
+	if e, ok := errors.AsType[*transport.Error](err); ok {
+		short = fmt.Sprintf("the registry answered %d %s", e.StatusCode, http.StatusText(e.StatusCode))
+		for _, d := range e.Errors {
+			if slices.Contains(registryCodes, d.Code) {
+				short += ", " + string(d.Code)
+			}
+		}
+	} else if err != nil && strings.Contains(err.Error(), "no token in bearer response") { // has no type
+		short = "the registry's token server answered without a token"
+	} else {
+		return err
 	}
-	return err
+	log.Printf("pull %s: %v", ref, err)
+	return fmt.Errorf("pull %s: %s", ref, short)
 }
