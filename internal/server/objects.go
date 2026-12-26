@@ -44,15 +44,6 @@ func (s *Server) removeTenant(r *http.Request) (any, error) {
 	return nil, nil
 }
 
-// hasTenant fails if there is no tenant name.
-func (s *Server) hasTenant(name string) error {
-	st, err := s.Objects.Load()
-	if err != nil {
-		return err
-	}
-	return st.HasTenant(name)
-}
-
 // object is the kind and name that r is about.
 func object(r *http.Request) (kind, name string, err error) {
 	kind, name = r.PathValue("kind"), r.PathValue("name")

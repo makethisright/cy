@@ -1,4 +1,4 @@
-package server
+package mcp
 
 import (
 	"cmp"
@@ -15,7 +15,6 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/pages"
-	"github.com/makethisright/cradle/internal/state"
 )
 
 // RequestsPath is the page for approving the access that boxes request (see
@@ -31,17 +30,6 @@ type Approvers interface {
 	URL(path string) string
 }
 
-// Pages is the page. It needs Approvers. Whatever serves it must refuse requests
-// that another origin started.
-func (s *Server) Pages() http.Handler {
-	mux := http.NewServeMux()
-	for _, path := range []string{RequestsPath, RequestsPath + "/{id}"} {
-		mux.HandleFunc("GET "+path, s.page(s.showPage))
-		mux.HandleFunc("POST "+path, s.page(s.changePage))
-	}
-	return mux
-}
-
 // visit is a request to the page. id is 0 for the one without a request, and by
 // has who the visitor is in each tenant that they can approve for.
 type visit struct {
@@ -50,7 +38,7 @@ type visit struct {
 	by map[string]string
 }
 
-func (s *Server) page(fn func(http.ResponseWriter, visit)) http.HandlerFunc {
+func (p *Plugin) page(fn func(http.ResponseWriter, visit)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v := visit{Request: r}
 		var err error
@@ -60,7 +48,7 @@ func (s *Server) page(fn func(http.ResponseWriter, visit)) http.HandlerFunc {
 				return
 			}
 		}
-		if v.by, err = s.Approvers.Approver(r); err != nil {
+		if v.by, err = p.approvers.Approver(r); err != nil {
 			pageFailed(w, err)
 			return
 		}
@@ -77,14 +65,14 @@ func pageFailed(w http.ResponseWriter, err error) {
 	http.Error(w, "the daemon failed", http.StatusInternalServerError)
 }
 
-func (s *Server) showPage(w http.ResponseWriter, v visit) { s.writePage(w, v, nil) }
+func (p *Plugin) showPage(w http.ResponseWriter, v visit) { p.writePage(w, v, nil) }
 
 // writePage shows the page, with failed, if set, as why the last change didn't
 // work.
-func (s *Server) writePage(w http.ResponseWriter, v visit, failed error) {
-	p, err := s.accessPage(v.by, v.id)
+func (p *Plugin) writePage(w http.ResponseWriter, v visit, failed error) {
+	access, err := p.accessPage(v.by, v.id)
 	switch {
-	case errors.Is(err, state.ErrNoRequest):
+	case errors.Is(err, errNoRequest):
 		http.NotFound(w, v.Request)
 		return
 	case err != nil:
@@ -96,43 +84,43 @@ func (s *Server) writePage(w http.ResponseWriter, v visit, failed error) {
 		code, msg = http.StatusConflict, failed.Error()
 	}
 	host := (&url.URL{Host: v.Host}).Hostname()
-	pages.Write(w, code, pages.Requests, pages.Page{Action: v.URL.Path, Host: host, Error: msg, Access: p})
+	pages.Write(w, code, pages.Requests, pages.Page{Action: v.URL.Path, Host: host, Error: msg, Access: access})
 }
 
 // changePage approves, denies or revokes, and goes back to the page.
-func (s *Server) changePage(w http.ResponseWriter, v visit) {
+func (p *Plugin) changePage(w http.ResponseWriter, v visit) {
 	v.Body = http.MaxBytesReader(w, v.Body, 4<<10)
 	if err := v.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	if err := s.changeAccess(v); err != nil {
-		s.writePage(w, v, err)
+	if err := p.changeAccess(v); err != nil {
+		p.writePage(w, v, err)
 		return
 	}
 	http.Redirect(w, v.Request, v.URL.Path, http.StatusSeeOther)
 }
 
-func (s *Server) changeAccess(v visit) error {
+func (p *Plugin) changeAccess(v visit) error {
 	f := v.PostForm
 	switch do := f.Get("do"); do {
 	case "approve", "deny":
 		id, err := strconv.ParseInt(f.Get("id"), 10, 64)
 		if err != nil {
-			return state.ErrNoRequest
+			return errNoRequest
 		}
-		r, err := s.State.Request(id)
+		r, err := p.store.request(id)
 		if err != nil {
 			return err
 		}
 		who := v.by[conf.TenantOf(r.Box)]
 		if who == "" {
-			return state.ErrNoRequest
+			return errNoRequest
 		}
-		_, err = s.decide(id, do == "approve", who, "")
+		_, err = p.decide(id, do == "approve", who)
 		return err
 	case "revoke":
-		return s.revoke(v.by, api.Access{Network: f.Get("network"), Service: f.Get("service"), Name: f.Get("name")})
+		return p.revoke(v.by, api.Access{Network: f.Get("network"), Service: f.Get("service"), Name: f.Get("name")})
 	default:
 		return fmt.Errorf("unknown action %q", do)
 	}
@@ -140,34 +128,34 @@ func (s *Server) changeAccess(v visit) error {
 
 // accessPage is what the page shows a visitor for request id, or for 0 without
 // one.
-func (s *Server) accessPage(by map[string]string, id int64) (api.AccessPage, error) {
-	var p api.AccessPage
-	st, err := s.Objects.Load()
+func (p *Plugin) accessPage(by map[string]string, id int64) (api.AccessPage, error) {
+	var out api.AccessPage
+	st, err := p.objects.Load()
 	if err != nil {
-		return p, err
+		return out, err
 	}
 	c := st.Config
-	requests, err := s.State.Requests()
+	requests, err := p.store.requests()
 	if err != nil {
-		return p, err
+		return out, err
 	}
 	for _, r := range requests {
 		if by[conf.TenantOf(r.Box)] == "" {
 			continue
 		}
-		if r = s.withURL(r); r.ID == id {
-			p.Request, p.Boxes = &r, boxesOf(c, r.Network)
+		if r = p.withURL(r); r.ID == id {
+			out.Request, out.Boxes = &r, boxesOf(c, r.Network)
 		} else if r.Status == api.Pending {
-			p.Pending = append(p.Pending, r)
+			out.Pending = append(out.Pending, r)
 		}
 	}
-	if id != 0 && p.Request == nil {
-		return p, state.ErrNoRequest
+	if id != 0 && out.Request == nil {
+		return out, errNoRequest
 	}
 
-	approvals, err := s.State.Approvals()
+	approvals, err := p.store.approvals()
 	if err != nil {
-		return p, err
+		return out, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		if by[conf.TenantOf(name)] == "" {
@@ -178,20 +166,20 @@ func (s *Server) accessPage(by map[string]string, id int64) (api.AccessPage, err
 			if i := slices.IndexFunc(approvals, func(v api.Access) bool { return sameRoute(v, a) }); i >= 0 {
 				a = approvals[i]
 			}
-			p.Access = append(p.Access, a)
+			out.Access = append(out.Access, a)
 		}
 	}
 	rank := func(a api.Access) int {
 		switch {
 		case a.Approved.IsZero():
 			return 2
-		case p.Request != nil && slices.Contains(p.Request.Names, a.Name):
+		case out.Request != nil && slices.Contains(out.Request.Names, a.Name):
 			return 0
 		}
 		return 1
 	}
-	slices.SortStableFunc(p.Access, func(a, b api.Access) int { return rank(a) - rank(b) })
-	return p, nil
+	slices.SortStableFunc(out.Access, func(a, b api.Access) int { return rank(a) - rank(b) })
+	return out, nil
 }
 
 func sameRoute(a, b api.Access) bool {
@@ -199,18 +187,19 @@ func sameRoute(a, b api.Access) bool {
 }
 
 // revoke removes a route that an approved request added.
-func (s *Server) revoke(by map[string]string, route api.Access) error {
+func (p *Plugin) revoke(by map[string]string, route api.Access) error {
 	tenant := conf.TenantOf(route.Network)
 	who := by[tenant]
-	err := core.UpdateRules(s.Firewall, tenant, func([]core.Rule) (add, remove []core.Rule, err error) {
-		approvals, err := s.State.Approvals()
+	err := core.UpdateRules(p.firewall, tenant, func(rules []core.Rule) (add, remove []core.Rule, err error) {
+		approvals, err := p.store.approvals()
 		if err != nil {
 			return nil, nil, err
 		}
-		if who == "" || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
+		rule := routeRule(route.Network, route.Name, route.Service)
+		if who == "" || !slices.Contains(rules, rule) || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
 			return nil, nil, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
 		}
-		return nil, []core.Rule{routeRule(route.Network, route.Name, route.Service)}, nil
+		return nil, []core.Rule{rule}, nil
 	})
 	if err == nil || errors.Is(err, core.ErrNotApplied) {
 		slog.Info("access revoked", "network", route.Network, "service", route.Service, "name", route.Name, "by", who)
@@ -218,9 +207,9 @@ func (s *Server) revoke(by map[string]string, route api.Access) error {
 	return err
 }
 
-func (s *Server) withURL(r api.Request) api.Request {
-	if r.ID != 0 && s.Approvers != nil {
-		r.URL = s.Approvers.URL(RequestsPath + "/" + strconv.FormatInt(r.ID, 10))
+func (p *Plugin) withURL(r api.Request) api.Request {
+	if r.ID != 0 && p.approvers != nil {
+		r.URL = p.approvers.URL(RequestsPath + "/" + strconv.FormatInt(r.ID, 10))
 	}
 	return r
 }

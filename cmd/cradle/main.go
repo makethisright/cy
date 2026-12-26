@@ -128,7 +128,6 @@ endpoint's ports, grants and connections to boxes on
 	f.StringArrayVar(&endpoints, "endpoint", nil, "serve exposed ports at <name>=https://<domain>[:<port>]; box b's port p answers at p.b.<domain> (repeatable; the first is the default)")
 	f.StringToStringVar(&d.LinkGroups, "link-group", nil, "let a group, that of the endpoint's proxy, use its socket, as <endpoint>=<group> (repeatable; root only without it)")
 	f.StringVar(&d.Pages, "pages", "", "the endpoint with the page for approving requests on its root domain (none without it)")
-	f.StringVar(&d.ModelKey, "model-key-file", "", "file with the Anthropic API key for decision models (see cradle request policy)")
 
 	return []*cobra.Command{daemonCmd, {
 		Use:       "run (start|stop|reload) <kind> <name>",

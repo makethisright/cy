@@ -41,7 +41,7 @@ func TestExecDisconnectEndsHandler(t *testing.T) {
 			done := make(chan struct{})
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(done)
-				s.Handler().ServeHTTP(w, r)
+				handler(s).ServeHTTP(w, r)
 			}))
 			defer srv.Close()
 

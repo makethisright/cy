@@ -1,4 +1,4 @@
-package server
+package mcp
 
 import (
 	"context"
@@ -10,12 +10,13 @@ import (
 	"slices"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/time/rate"
 
 	"github.com/makethisright/cradle/internal/agent"
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 )
 
 // What a box can use of the daemon through its MCP server. A box is
@@ -31,51 +32,45 @@ const (
 	shownRequests = 20
 )
 
-const mcpInstructions = `This box reaches only the DNS names that its network has routes for. If a connection or a DNS lookup fails, call list_access to see the routes. To reach another name, call request_access. A decision model or a person approves it.`
+const mcpInstructions = `This box reaches only the DNS names that its network has routes for. If a connection or a DNS lookup fails, call list_access to see the routes. To reach another name, call request_access. A person approves it.`
 
-// SyncMCP serves the MCP server of every running box on a socket that only
-// that box connects to, and closes those of the others.
-func (s *Server) SyncMCP() {
-	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
-	st, err := s.Objects.Load()
+// sync serves the MCP server of every running box on a socket that only that
+// box connects to, and closes those of the others.
+func (p *Plugin) sync() {
+	st, err := p.objects.Load()
 	if err != nil {
 		slog.Error("MCP servers", "error", err)
 		return
 	}
-	c := st.Config
-	if s.mcpFor == nil {
-		s.mcpFor = map[string]net.Listener{}
-	}
-	for name, ln := range s.mcpFor {
+	boxes := st.Config.Boxes
+	for name, ln := range p.servers {
 		// The socket goes with the box's run directory, so a box that
 		// restarted has none.
 		_, err := os.Lstat(ln.Addr().String())
-		if c.Boxes[name] == nil || err != nil {
+		if boxes[name] == nil || err != nil {
 			ln.Close()
-			delete(s.mcpFor, name)
+			delete(p.servers, name)
 		}
 	}
-	for name := range c.Boxes {
-		if s.mcpFor[name] != nil {
+	for name := range boxes {
+		if p.servers[name] != nil {
 			continue
 		}
-		rt, m := s.Run.Running(name)
-		if rt == nil {
+		ln, err := p.boxes.Listen(name, agent.MCPPort)
+		if errors.Is(err, core.ErrNotRunning) {
 			continue
 		}
-		ln, err := rt.Listen(m, agent.MCPPort)
 		if err != nil {
 			slog.Error("MCP server", "box", name, "error", err)
 			continue
 		}
-		s.mcpFor[name] = ln
-		go s.serveMCP(name, ln)
+		p.servers[name] = ln
+		go p.serveMCP(name, ln)
 	}
 }
 
-func (s *Server) serveMCP(box string, ln net.Listener) {
-	srv := s.mcpServer(box)
+func (p *Plugin) serveMCP(box string, ln net.Listener) {
+	srv := p.mcpServer(box)
 	limit := rate.NewLimiter(mcpBytesPerS, mcpBytesPerS)
 	sessions := make(chan struct{}, mcpSessions)
 	for {
@@ -98,7 +93,7 @@ func (s *Server) serveMCP(box string, ln net.Listener) {
 			defer func() { <-sessions }()
 			defer c.Close()
 			gc := &guestConn{c, limit}
-			if err := srv.Run(context.Background(), &mcp.IOTransport{Reader: gc, Writer: gc, MaxLineLength: mcpLine}); err != nil {
+			if err := srv.Run(context.Background(), &sdk.IOTransport{Reader: gc, Writer: gc, MaxLineLength: mcpLine}); err != nil {
 				slog.Debug("MCP session ended", "box", box, "error", err)
 			}
 		}()
@@ -129,7 +124,7 @@ type noArgs struct{}
 
 type requestArgs struct {
 	Names   []string `json:"names" jsonschema:"full DNS names, such as api.example.com; no wildcards, addresses, ports or URLs"`
-	Reason  string   `json:"reason" jsonschema:"what the names are needed for; a person or a model decides by it"`
+	Reason  string   `json:"reason" jsonschema:"what the names are needed for; a person decides by it"`
 	Service string   `json:"service,omitempty" jsonschema:"the service, from list_access, that traffic to the names goes through; leave it out for the network's usual exit"`
 }
 
@@ -152,7 +147,7 @@ type requestResult struct {
 	Service string   `json:"service"`
 	Reason  string   `json:"reason"`
 	By      string   `json:"decided_by,omitempty"`
-	Note    string   `json:"note,omitempty" jsonschema:"why it was decided this way, or is still pending"`
+	Note    string   `json:"note,omitempty" jsonschema:"why an approval failed"`
 	URL     string   `json:"url,omitempty" jsonschema:"where a person approves it"`
 	Next    string   `json:"next,omitempty" jsonschema:"what to do now"`
 }
@@ -177,51 +172,48 @@ func toResult(r api.Request) requestResult {
 }
 
 // mcpServer is the MCP server of box.
-func (s *Server) mcpServer(box string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "cradle", Version: "1"}, &mcp.ServerOptions{Instructions: mcpInstructions})
+func (p *Plugin) mcpServer(box string) *sdk.Server {
+	srv := sdk.NewServer(&sdk.Implementation{Name: "cradle", Version: "1"}, &sdk.ServerOptions{Instructions: mcpInstructions})
 	calls := make(chan struct{}, mcpCalls)
 
-	addTool(srv, calls, &mcp.Tool{
+	addTool(srv, calls, &sdk.Tool{
 		Name:        "list_access",
 		Description: "Shows which DNS names this box reaches and through which services, and its last requests.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, func(context.Context, noArgs) (accessResult, error) { return s.accessOf(box) })
+		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+	}, func(context.Context, noArgs) (accessResult, error) { return p.accessOf(box) })
 
-	addTool(srv, calls, &mcp.Tool{
+	addTool(srv, calls, &sdk.Tool{
 		Name:        "request_access",
-		Description: "Requests access to DNS names for this box's network. If a decision model decides, waits for it for up to 50 seconds. Otherwise returns a link for a person to approve at.",
-	}, func(ctx context.Context, in requestArgs) (requestResult, error) {
-		r, err := s.ask(box, in.Names, in.Service, in.Reason)
+		Description: "Requests access to DNS names for this box's network. Returns a link for a person to approve at.",
+	}, func(_ context.Context, in requestArgs) (requestResult, error) {
+		r, err := p.ask(box, in.Names, in.Service, in.Reason)
 		if err != nil {
 			return requestResult{}, err
 		}
-		ctx, cancel := context.WithTimeout(ctx, maxWait)
-		defer cancel()
-		r, err = s.await(ctx, r.ID, true)
-		return toResult(r), err
+		return toResult(r), nil
 	})
 
-	addTool(srv, calls, &mcp.Tool{
+	addTool(srv, calls, &sdk.Tool{
 		Name:        "check_request",
 		Description: "Shows a request of this box, and can wait until it is decided.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, in checkArgs) (requestResult, error) {
 		// The same error for another box's request, which this one mustn't see.
-		if r, err := s.State.Request(in.ID); err != nil || r.Box != box {
+		if r, err := p.store.request(in.ID); err != nil || r.Box != box {
 			return requestResult{}, fmt.Errorf("this box has no request %d", in.ID)
 		}
 		wait := time.Duration(min(max(in.WaitSeconds, 0), int(maxWait.Seconds()))) * time.Second
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
-		r, err := s.await(ctx, in.ID, false)
+		r, err := p.await(ctx, in.ID)
 		return toResult(r), err
 	})
 	return srv
 }
 
 // addTool adds a tool that fails while calls is full.
-func addTool[In, Out any](srv *mcp.Server, calls chan struct{}, t *mcp.Tool, fn func(context.Context, In) (Out, error)) {
-	mcp.AddTool(srv, t, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+func addTool[In, Out any](srv *sdk.Server, calls chan struct{}, t *sdk.Tool, fn func(context.Context, In) (Out, error)) {
+	sdk.AddTool(srv, t, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
 		select {
 		case calls <- struct{}{}:
 			defer func() { <-calls }()
@@ -234,8 +226,8 @@ func addTool[In, Out any](srv *mcp.Server, calls chan struct{}, t *mcp.Tool, fn 
 	})
 }
 
-func (s *Server) accessOf(box string) (accessResult, error) {
-	st, err := s.Objects.Load()
+func (p *Plugin) accessOf(box string) (accessResult, error) {
+	st, err := p.objects.Load()
 	if err != nil {
 		return accessResult{}, err
 	}
@@ -244,7 +236,7 @@ func (s *Server) accessOf(box string) (accessResult, error) {
 		return accessResult{}, err
 	}
 	c := st.Config
-	requests, err := s.State.Requests()
+	requests, err := p.store.requests()
 	if err != nil {
 		return accessResult{}, err
 	}
@@ -262,7 +254,7 @@ func (s *Server) accessOf(box string) (accessResult, error) {
 		if r.Box != box {
 			continue
 		}
-		v := toResult(s.withURL(r))
+		v := toResult(p.withURL(r))
 		v.Next = ""
 		if out.Requests = append(out.Requests, v); len(out.Requests) == shownRequests {
 			break

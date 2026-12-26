@@ -73,20 +73,6 @@ The page also lists the routes that the tenant's networks have, and can revoke t
 
 This token opens no hosts, and a token for hosts can't approve. Don't store one that approves in a box: software there could then approve its own requests. `cradle grant add <identity> --allow approve` lets an identity of another login method approve.
 
-### Approving with a model
-
-A tenant can have a decision model, which gets each new request with your rules:
-
-```sh
-cradle request policy set --model claude-opus-5-5 --prompt-file rules.md
-cradle request policy show
-cradle request policy rm
-```
-
-The model approves, denies, or leaves the request to a person. It does the last also if it fails or takes more than **45 seconds**. The daemon needs an Anthropic API key in the file `--model-key-file`, and access to the API from the host. It sends the API the request, the names of the network and its boxes, the network's routes, and your rules.
-
-Software in the box writes the names and the reason, and can try to persuade the model. Write rules that are true for a name, such as "approve `*.debian.org`", and not for a purpose, such as "approve what is needed for builds".
-
 ### On the host
 
 ```sh

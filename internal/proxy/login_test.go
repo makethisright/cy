@@ -163,6 +163,7 @@ func TestLogin(t *testing.T) {
 	for next, want := range map[string]string{
 		"/a?b=1": "/a?b=1", "//evil.example": "/", "/\\evil.example": "/", "/\t/evil.example": "/",
 		"https://evil.example/": "/", link.LoginPath + "/token/?token=x": "/", "": "/",
+		link.LoginPath + "?x=/../../..": "/", link.LoginPath + "#/../..": "/", "/a?b=/.." + link.LoginPath: "/a?b=/.." + link.LoginPath,
 	} {
 		if p := b.open(root + "/__cradle/login?" + url.Values{"to": {pi}, "next": {next}}.Encode()); p.body != pi+want {
 			t.Errorf("next %q: to %s, want %q", next, p.url, want)

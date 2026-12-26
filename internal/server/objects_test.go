@@ -38,7 +38,7 @@ func refused(t *testing.T, s *Server, method, path string, in any) string {
 	t.Helper()
 	body, _ := json.Marshal(in)
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(string(body))))
+	handler(s).ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(string(body))))
 	if w.Code == http.StatusOK {
 		t.Errorf("%s %s: accepted", method, path)
 	}
@@ -160,7 +160,7 @@ func TestApply(t *testing.T) {
 				add(t, s, conf.KindService, name, strings.Split(settings, ",")...)
 			}
 			if c.routes != "" {
-				mustCall(t, s.Handler(), "PATCH", object+"network/dev", api.Patch{"Route": strings.Split(c.routes, ",")}, nil)
+				mustCall(t, handler(s), "PATCH", object+"network/dev", api.Patch{"Route": strings.Split(c.routes, ",")}, nil)
 			}
 			if err := s.Objects.Sync(); err != nil {
 				t.Fatal(err)
@@ -168,7 +168,7 @@ func TestApply(t *testing.T) {
 			started(t, s, c.started...)
 			f := fakeSystemctl(s)
 			f.active = c.active
-			mustCall(t, s.Handler(), c.method, c.path, c.body, nil)
+			mustCall(t, handler(s), c.method, c.path, c.body, nil)
 			got := slices.DeleteFunc(f.calls, func(c string) bool { return c == "daemon-reload" })
 			if !slices.Equal(got, c.want) {
 				t.Errorf("systemctl %q, want %q", got, c.want)
@@ -179,7 +179,7 @@ func TestApply(t *testing.T) {
 
 func TestObjects(t *testing.T) {
 	s := testServer(t)
-	h := s.Handler()
+	h := handler(s)
 	const a = "/v1/objects/box/a"
 
 	mustCall(t, h, "PATCH", a, api.Patch{"Memory": {"4G"}, "Env": {"A=1", "B=2"}, "Image": {"j"}}, nil)
@@ -226,12 +226,12 @@ func TestAttachDetach(t *testing.T) {
 	s := testServer(t)
 	add(t, s, conf.KindService, "api", "Unit=api.service")
 	const path = "/v1/objects/network/dev/routes"
-	mustCall(t, s.Handler(), "PUT", path, api.Attach{Service: "direct"}, nil)
-	mustCall(t, s.Handler(), "PUT", path, api.Attach{Service: "api"}, nil)
-	mustCall(t, s.Handler(), "PUT", path, api.Attach{Service: "api", Names: []string{"a.com", "b.com"}}, nil)
-	mustCall(t, s.Handler(), "DELETE", path+"?service=api&name=a.com", nil, nil)
+	mustCall(t, handler(s), "PUT", path, api.Attach{Service: "direct"}, nil)
+	mustCall(t, handler(s), "PUT", path, api.Attach{Service: "api"}, nil)
+	mustCall(t, handler(s), "PUT", path, api.Attach{Service: "api", Names: []string{"a.com", "b.com"}}, nil)
+	mustCall(t, handler(s), "DELETE", path+"?service=api&name=a.com", nil, nil)
 	var o api.Object
-	mustCall(t, s.Handler(), "GET", "/v1/objects/network/dev", nil, &o)
+	mustCall(t, handler(s), "GET", "/v1/objects/network/dev", nil, &o)
 	want := []api.Setting{{Key: "Route", Value: "default service:direct"}, {Key: "Route", Value: "api.cyac.internal service:api"}, {Key: "Route", Value: "b.com service:api"}}
 	if !slices.Equal(o.Settings, want) {
 		t.Errorf("got %+v, want %+v", o.Settings, want)
@@ -257,7 +257,7 @@ func TestRestartNeeded(t *testing.T) {
 		{"network/dev", api.Patch{"Egress": {"enforce"}}, []string{"a"}},
 	} {
 		var ch api.Changed
-		mustCall(t, s.Handler(), "PATCH", "/v1/objects/"+c.path, c.patch, &ch)
+		mustCall(t, handler(s), "PATCH", "/v1/objects/"+c.path, c.patch, &ch)
 		if !slices.Equal(ch.Restart, c.want) {
 			t.Errorf("%s %v: restart %v, want %v", c.path, c.patch, ch.Restart, c.want)
 		}
@@ -266,7 +266,7 @@ func TestRestartNeeded(t *testing.T) {
 
 func TestRemoveBox(t *testing.T) {
 	s := testServer(t)
-	h := s.Handler()
+	h := handler(s)
 	s.Run.Dataset = "tank"
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
@@ -318,7 +318,7 @@ func TestRemoveBox(t *testing.T) {
 
 func TestTenants(t *testing.T) {
 	s := testServer(t)
-	h := s.Handler()
+	h := handler(s)
 	mustCall(t, h, "POST", "/v1/tenants/lab", nil, nil)
 	var all []string
 	if mustCall(t, h, "GET", "/v1/tenants", nil, &all); !slices.Equal(all, []string{"default", "lab"}) {
@@ -369,7 +369,7 @@ func TestUnitConfig(t *testing.T) {
 	}
 	s := &Server{Objects: &objects.Objects{State: st}}
 	var c conf.Config
-	mustCall(t, s.Handler(), "GET", "/v1/units/box/a", nil, &c)
+	mustCall(t, handler(s), "GET", "/v1/units/box/a", nil, &c)
 	if b := c.Boxes["a"]; b == nil || !b.Address.IsValid() || c.Networks["dev"] == nil {
 		t.Errorf("got %+v", c)
 	}
@@ -386,7 +386,7 @@ func TestApplyBehind(t *testing.T) {
 	const routes = "/v1/objects/network/dev/routes"
 	for _, fail := range []string{"daemon-reload", "reload cradle-router"} {
 		s := testServer(t)
-		mustCall(t, s.Handler(), "PUT", routes, api.Attach{Service: "direct"}, nil)
+		mustCall(t, handler(s), "PUT", routes, api.Attach{Service: "direct"}, nil)
 		started(t, s, "network/dev", "router/default")
 		f := fakeSystemctl(s)
 		f.fail = fail
@@ -396,7 +396,7 @@ func TestApplyBehind(t *testing.T) {
 		}
 		f.fail, f.calls = "", nil
 		for range 2 {
-			mustCall(t, s.Handler(), "PATCH", "/v1/objects/box/a", api.Patch{"CPU": {"2"}}, nil)
+			mustCall(t, handler(s), "PATCH", "/v1/objects/box/a", api.Patch{"CPU": {"2"}}, nil)
 		}
 		calls := slices.DeleteFunc(f.calls, func(c string) bool { return c == "daemon-reload" })
 		if want := []string{"reload cradle-router@default.service"}; !slices.Equal(calls, want) {

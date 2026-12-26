@@ -40,7 +40,7 @@ func New(objects core.Objects, boxes core.Boxes) *Plugin {
 	return p
 }
 
-func (p *Plugin) Routes(*http.ServeMux) {}
+func (p *Plugin) Routes(_, _ *http.ServeMux) {}
 
 func (p *Plugin) Run(ctx context.Context) error {
 	t := time.NewTicker(every)

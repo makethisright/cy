@@ -9,14 +9,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/makethisright/cradle/internal/proxy/auth"
 	"github.com/makethisright/cradle/internal/proxy/auth/token"
+	"github.com/makethisright/cradle/internal/sqlite"
 )
 
 // Token is a secret, which has the grants to its Identity. It has at least one:
@@ -38,7 +36,7 @@ type Grant struct {
 }
 
 // Store is the database.
-type Store struct{ db *sql.DB }
+type Store struct{ *sqlite.DB }
 
 // schemaVersion is counted up with every change of the schema. Databases of
 // another version aren't migrated.
@@ -66,55 +64,13 @@ CREATE TABLE grants (
 	UNIQUE (identity, action, endpoint, tenant, box, port)
 );`
 
-// Open opens the store at path, making it (root's, 0600) if need be.
+// Open opens the store at path, or makes it.
 func Open(path string) (*Store, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	db, err := sqlite.Open(path, schemaVersion, schema)
 	if err != nil {
 		return nil, err
 	}
-	f.Close()
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1) // one transaction at a time
-	s := &Store{db}
-	if err := s.tx(create); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return s, nil
-}
-
-func create(tx *sql.Tx) error {
-	var version, tables int
-	if err := tx.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_schema)`).Scan(&version, &tables); err != nil {
-		return err
-	}
-	switch {
-	case version == schemaVersion:
-		return nil
-	case version > schemaVersion:
-		return fmt.Errorf("version %d is of a newer cradle", version)
-	case tables > 0:
-		return fmt.Errorf("version %d is of an older cradle, and isn't migrated: move the file away to start anew", version)
-	}
-	_, err := tx.Exec(schema + fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
-	return err
-}
-
-func (s *Store) Close() error { return s.db.Close() }
-
-func (s *Store) tx(fn func(*sql.Tx) error) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return &Store{db}, nil
 }
 
 // CreateToken makes a token with grants, whose To and Expires it sets.
@@ -132,7 +88,7 @@ func (s *Store) CreateToken(note string, expires time.Time, grants []auth.Grant)
 		grants[i].To, grants[i].Expires = t.Identity, t.Expires
 	}
 	var out []Grant
-	err := s.tx(func(tx *sql.Tx) error {
+	err := s.Tx(func(tx *sql.Tx) error {
 		err := tx.QueryRow(`INSERT INTO tokens (identity, secret, note, created, expires) VALUES (?, ?, ?, ?, ?) RETURNING id`,
 			t.Identity, t.Secret, t.Note, t.Created.Unix(), unix(t.Expires)).Scan(&t.ID)
 		if err != nil {
@@ -147,7 +103,7 @@ func (s *Store) CreateToken(note string, expires time.Time, grants []auth.Grant)
 // Add saves grants to an identity that isn't a token's. One that is there
 // already gets the new expiry.
 func (s *Store) Add(grants []auth.Grant) (out []Grant, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
+	err = s.Tx(func(tx *sql.Tx) error {
 		out, err = add(tx, grants)
 		return err
 	})
@@ -157,7 +113,7 @@ func (s *Store) Add(grants []auth.Grant) (out []Grant, err error) {
 // AddToToken is Add for token id. The grants end with the token at the latest.
 func (s *Store) AddToToken(id int64, grants []auth.Grant) (out []Grant, err error) {
 	grants = slices.Clone(grants)
-	err = s.tx(func(tx *sql.Tx) error {
+	err = s.Tx(func(tx *sql.Tx) error {
 		var identity string
 		var ends sql.NullInt64
 		err := tx.QueryRow(`SELECT identity, expires FROM tokens WHERE id = ?`, id).Scan(&identity, &ends)
@@ -207,8 +163,8 @@ func addOne(tx *sql.Tx, g auth.Grant) (Grant, error) {
 
 // List returns every token and grant, expired ones too, oldest first.
 func (s *Store) List() (toks []Token, grants []Grant, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
-		err := each(tx, `SELECT id, identity, secret, note, created, expires FROM tokens ORDER BY id`, func(rows *sql.Rows) error {
+	err = s.Tx(func(tx *sql.Tx) error {
+		err := sqlite.Each(tx, `SELECT id, identity, secret, note, created, expires FROM tokens ORDER BY id`, func(rows *sql.Rows) error {
 			var t Token
 			var created int64
 			var expires sql.NullInt64
@@ -220,7 +176,7 @@ func (s *Store) List() (toks []Token, grants []Grant, err error) {
 		if err != nil {
 			return err
 		}
-		return each(tx, `SELECT id, identity, action, endpoint, tenant, box, port, created, expires FROM grants ORDER BY id`, func(rows *sql.Rows) error {
+		return sqlite.Each(tx, `SELECT id, identity, action, endpoint, tenant, box, port, created, expires FROM grants ORDER BY id`, func(rows *sql.Rows) error {
 			var g Grant
 			var created int64
 			var expires sql.NullInt64
@@ -233,41 +189,24 @@ func (s *Store) List() (toks []Token, grants []Grant, err error) {
 	return toks, grants, err
 }
 
-func each(tx *sql.Tx, query string, scan func(*sql.Rows) error) error {
-	rows, err := tx.Query(query)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
 var (
 	ErrNoToken = errors.New("no such token")
 	ErrNoGrant = errors.New("no such grant")
 )
 
-// ExpireToken makes token id and its grants stop working at at (now, if zero),
-// unless they already expire sooner: expiring never extends a token. It stays
-// listed until deleted.
+// ExpireToken makes token id and its grants stop working at at, unless they
+// already expire sooner: expiring never extends a token. It stays listed until
+// deleted.
 func (s *Store) ExpireToken(id int64, at time.Time) error {
-	if at.IsZero() {
-		at = time.Now()
-	}
-	return s.tx(func(tx *sql.Tx) error {
-		n, err := exec(tx, `UPDATE tokens SET expires = MIN(COALESCE(expires, ?1), ?1) WHERE id = ?2`, at.Unix(), id)
+	return s.Tx(func(tx *sql.Tx) error {
+		n, err := sqlite.Exec(tx, `UPDATE tokens SET expires = MIN(COALESCE(expires, ?1), ?1) WHERE id = ?2`, at.Unix(), id)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return ErrNoToken
 		}
-		_, err = exec(tx, `UPDATE grants SET expires = MIN(COALESCE(expires, ?1), ?1) WHERE identity = (SELECT identity FROM tokens WHERE id = ?2)`, at.Unix(), id)
+		_, err = sqlite.Exec(tx, `UPDATE grants SET expires = MIN(COALESCE(expires, ?1), ?1) WHERE identity = (SELECT identity FROM tokens WHERE id = ?2)`, at.Unix(), id)
 		return err
 	})
 }
@@ -304,22 +243,14 @@ func (s *Store) DeleteBox(box string) (n int64, err error) {
 // delete deletes the grants that match where, and the tokens that have none
 // left.
 func (s *Store) delete(where string, args ...any) (n int64, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
-		if n, err = exec(tx, `DELETE FROM grants WHERE `+where, args...); err != nil {
+	err = s.Tx(func(tx *sql.Tx) error {
+		if n, err = sqlite.Exec(tx, `DELETE FROM grants WHERE `+where, args...); err != nil {
 			return err
 		}
-		_, err := exec(tx, `DELETE FROM tokens WHERE identity NOT IN (SELECT identity FROM grants)`)
+		_, err := sqlite.Exec(tx, `DELETE FROM tokens WHERE identity NOT IN (SELECT identity FROM grants)`)
 		return err
 	})
 	return n, err
-}
-
-func exec(tx *sql.Tx, query string, args ...any) (int64, error) {
-	res, err := tx.Exec(query, args...)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
 }
 
 func unix(t time.Time) any {

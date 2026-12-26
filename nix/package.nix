@@ -46,7 +46,7 @@ buildGoModule {
     ];
   };
   ldflags = [ "-X main.version=${version}" ];
-  vendorHash = "sha256-EOEZ1oPIja91Y10jBftyRYZ0D4Uz9klUl+kQHJ5WuIw=";
+  vendorHash = "sha256-UsEJ9Xsi7G29b0UzUuUziH3n8pbPzwqD765EefNUFhI=";
   subPackages = [
     "cmd/cradle"
     "cmd/cradle-init"

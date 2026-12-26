@@ -168,17 +168,6 @@ in
       '';
     };
 
-    decisionModel.apiKeyFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "/run/secrets/anthropic-api-key";
-      description = ''
-        File with the Anthropic API key that tenants' decision models use
-        (`cradle request policy`). A path as a string, read at runtime through
-        systemd's LoadCredential, so it stays out of the nix store.
-      '';
-    };
-
     proxy = {
       domain = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -367,7 +356,7 @@ in
         Endpoint that has the page for approving access requests on its root
         domain: "local", which is that of proxy.domain, or the name of one of
         relays. The proxy of that endpoint can approve requests. Without one,
-        only `cradle request` and decision models approve.
+        only `cradle request` approves.
       '';
     };
   };
@@ -514,14 +503,7 @@ in
               "--pages"
               cfg.pages
             ]
-            ++ lib.optionals (cfg.decisionModel.apiKeyFile != null) [
-              "--model-key-file"
-              "%d/model.key"
-            ]
           );
-          LoadCredential = lib.mkIf (
-            cfg.decisionModel.apiKeyFile != null
-          ) "model.key:${cfg.decisionModel.apiKeyFile}";
           RuntimeDirectory = "cradle";
           # The sockets inside are 0660, root's and the groups' above.
           RuntimeDirectoryMode = "0755";

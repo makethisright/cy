@@ -25,7 +25,7 @@ Not in v1: applying a directory of files, per-tenant limits, a history of change
 | `leases` | The number that each object has in each pool, and when a free number was freed. |
 | `exposed_ports` | The ports that `cradle expose` serves. |
 
-[Access requests](access-requests.md#state) have tables of their own.
+[Access requests](access-requests.md#state), grants and tokens are in databases of their own, which their plugins open.
 
 `settings` contains keys such as `Image` and `Route`. Package `conf` parses and checks them, so there is one definition of a valid object. A typed column for each key would be a second one.
 

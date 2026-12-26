@@ -2,8 +2,6 @@ package state
 
 import (
 	"database/sql"
-	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -67,7 +65,7 @@ func open(t *testing.T, objs []conf.Object) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	if err := s.tx(func(tx *sql.Tx) error {
+	if err := s.Tx(func(tx *sql.Tx) error {
 		if err := addTenant(tx, "acme"); err != nil {
 			return err
 		}
@@ -92,9 +90,6 @@ func TestReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("database: %v, %v", fi.Mode(), err)
-	}
 	change(t, s, core.Change{AddTenants: []string{"lab"}})
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -106,19 +101,6 @@ func TestReopen(t *testing.T) {
 		t.Errorf("tenants %v", got)
 	}
 	s.Close()
-	for version, want := range map[int]string{schemaVersion - 1: "older cradle", schemaVersion + 1: "newer cradle"} {
-		db, err := sql.Open("sqlite", "file:"+path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
-			t.Fatal(err)
-		}
-		db.Close()
-		if _, err := Open(path); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("opened version %d: %v", version, err)
-		}
-	}
 }
 
 func TestChange(t *testing.T) {
@@ -169,7 +151,9 @@ func TestChange(t *testing.T) {
 	}
 	owns := func() bool {
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM leases WHERE owner = 'box/web'`).Scan(&n); err != nil {
+		if err := s.Tx(func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT COUNT(*) FROM leases WHERE owner = 'box/web'`).Scan(&n)
+		}); err != nil {
 			t.Fatal(err)
 		}
 		return n > 0

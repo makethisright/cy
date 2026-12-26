@@ -83,7 +83,7 @@ func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Box
 	return p, nil
 }
 
-func (p *Plugin) Routes(api *http.ServeMux) {
+func (p *Plugin) Routes(api, _ *http.ServeMux) {
 	api.HandleFunc("PUT /v1/boxes/{name}/route", httpapi.JSON(p.expose))
 	api.HandleFunc("DELETE /v1/boxes/{name}/route", httpapi.JSON(p.unexpose))
 	api.HandleFunc("GET /v1/tokens", httpapi.JSON(p.listTokens))

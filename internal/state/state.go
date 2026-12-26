@@ -1,6 +1,6 @@
 // Package state is the daemon's database: the tenants, the objects they
 // declare (see package conf), the numbers leased to those (see package
-// lease), the rules from endpoints, and the access that boxes requested.
+// lease), and the rules from endpoints.
 // Only the daemon opens it.
 package state
 
@@ -10,21 +10,19 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/lease"
+	"github.com/makethisright/cradle/internal/sqlite"
 )
 
 // Store is the database.
 type Store struct {
-	db      *sql.DB
+	*sqlite.DB
 	version int64 // see core.State; only a transaction may use it
 }
 
@@ -55,85 +53,24 @@ CREATE TABLE leases (
 	PRIMARY KEY (pool, number),
 	UNIQUE (pool, owner)
 ) STRICT;
+INSERT INTO tenants VALUES ('` + conf.DefaultTenant + `');
 `
 
 // schemaVersion counts the changes of the tables.
-const schemaVersion = 2
+const schemaVersion = 3
 
-// Open opens the database at path, making it (root's, 0600) if need be.
+// Open opens the database at path, or makes it.
 func Open(path string) (*Store, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	db, err := sqlite.Open(path, schemaVersion, schema+rulesSchema)
 	if err != nil {
 		return nil, err
 	}
-	f.Close()
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	s := &Store{db: db, version: 1}
-	if err := s.tx(create); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return s, nil
-}
-
-func create(tx *sql.Tx) error {
-	var version int
-	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return err
-	}
-	switch {
-	case version == 0: // new
-	case version < schemaVersion:
-		return fmt.Errorf("version %d is of an older cradle, and isn't migrated: move the file away to start anew", version)
-	case version == schemaVersion:
-		return nil
-	default:
-		return fmt.Errorf("version %d is of a newer cradle", version)
-	}
-	if _, err := tx.Exec(schema + rulesSchema + requestsSchema + fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
-		return err
-	}
-	return addTenant(tx, conf.DefaultTenant)
-}
-
-func (s *Store) Close() error { return s.db.Close() }
-
-// tx runs fn in a transaction, which its error undoes. fn must not use
-// s.db: the transaction has its only connection.
-func (s *Store) tx(fn func(*sql.Tx) error) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() // does nothing after Commit
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// each calls fn for every row that query returns.
-func each(tx *sql.Tx, query string, fn func(*sql.Rows) error, args ...any) error {
-	rows, err := tx.Query(query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := fn(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+	return &Store{DB: db, version: 1}, nil
 }
 
 // tenants lists the tenants, sorted.
 func tenants(tx *sql.Tx) (out []string, err error) {
-	err = each(tx, `SELECT name FROM tenants ORDER BY name`, func(r *sql.Rows) error {
+	err = sqlite.Each(tx, `SELECT name FROM tenants ORDER BY name`, func(r *sql.Rows) error {
 		var name string
 		err := r.Scan(&name)
 		out = append(out, name)
@@ -149,7 +86,7 @@ func addTenant(tx *sql.Tx, name string) error {
 
 // objects lists every object, sorted by kind and name.
 func objects(tx *sql.Tx) (out []conf.Object, err error) {
-	err = each(tx, `SELECT o.kind, o.name, s.key, s.value FROM objects o LEFT JOIN settings s USING (kind, name)
+	err = sqlite.Each(tx, `SELECT o.kind, o.name, s.key, s.value FROM objects o LEFT JOIN settings s USING (kind, name)
 		ORDER BY o.kind, o.name, s.position`, func(r *sql.Rows) error {
 		var kind, name string
 		var key, value sql.NullString
@@ -189,7 +126,7 @@ func removeObject(tx *sql.Tx, k conf.Key) error {
 
 // Load returns what is saved.
 func (s *Store) Load() (st *core.State, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
+	err = s.Tx(func(tx *sql.Tx) error {
 		st, err = s.load(tx)
 		return err
 	})
@@ -226,7 +163,7 @@ type Live func(kind, name string) bool
 // Assign is Load that first gives every object its leases, and frees
 // those that nothing uses.
 func (s *Store) Assign(live Live) (st *core.State, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
+	err = s.Tx(func(tx *sql.Tx) error {
 		if st, err = s.load(tx); err != nil {
 			return err
 		}
@@ -252,7 +189,7 @@ func assign(tx *sql.Tx, c *conf.Config, live Live) error {
 
 func leases(tx *sql.Tx) (lease.Pools, error) {
 	p := lease.Pools{}
-	return p, each(tx, `SELECT pool, number, owner, freed FROM leases`, func(r *sql.Rows) error {
+	return p, sqlite.Each(tx, `SELECT pool, number, owner, freed FROM leases`, func(r *sql.Rows) error {
 		var pool string
 		var number int
 		var owner sql.NullString
@@ -300,24 +237,19 @@ func saveLeases(tx *sql.Tx, before, after lease.Pools) error {
 // Change saves c, and gives the objects their leases. It saves nothing if an
 // object that c changes can't be used, or if another one no longer can.
 func (s *Store) Change(live Live, c core.Change) (*core.Event, error) {
-	return s.change(live, c, nil)
+	return s.change(live, c, true)
 }
 
 // Check returns what Change would, but saves nothing.
 func (s *Store) Check(live Live, c core.Change) (*core.Event, error) {
-	undo := errors.New("undo")
-	var ev *core.Event
-	if _, err := s.change(live, c, func(_ *sql.Tx, e *core.Event) error { ev = e; return undo }); err != undo {
-		return nil, err
-	}
-	return ev, nil
+	return s.change(live, c, false)
 }
 
-// change is Change, except that then, if it isn't nil, runs last in the same
-// transaction. If it fails, nothing is saved.
-func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event) error) (*core.Event, error) {
+var errCheck = errors.New("only a check")
+
+func (s *Store) change(live Live, c core.Change, save bool) (*core.Event, error) {
 	ev := &core.Event{Change: c}
-	err := s.tx(func(tx *sql.Tx) error {
+	err := s.Tx(func(tx *sql.Tx) error {
 		var err error
 		if ev.Before, err = s.load(tx); err != nil {
 			return err
@@ -338,13 +270,9 @@ func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event)
 				return err
 			}
 		}
-		var goneBoxes []string
 		for _, k := range c.Remove {
 			if err := removeObject(tx, k); err != nil {
 				return err
-			}
-			if k.Kind == conf.KindBox {
-				goneBoxes = append(goneBoxes, k.Name)
 			}
 		}
 		for _, o := range c.Put {
@@ -355,9 +283,6 @@ func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event)
 		if err := saveExposed(tx, ev.Before.Exposed(""), ev.After.Exposed("")); err != nil {
 			return err
 		}
-		if err := forget(tx, ev.After.Config, goneBoxes); err != nil {
-			return err
-		}
 		for _, name := range c.RemoveTenants {
 			if _, err := tx.Exec(`DELETE FROM tenants WHERE name = ?`, name); err != nil {
 				return err
@@ -366,15 +291,13 @@ func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event)
 		if err := assign(tx, ev.After.Config, live); err != nil {
 			return err
 		}
-		if then != nil {
-			if err := then(tx, ev); err != nil {
-				return err
-			}
+		if !save {
+			return errCheck
 		}
 		s.version = ev.After.Version
 		return nil
 	})
-	if err != nil {
+	if err != nil && err != errCheck {
 		return nil, err
 	}
 	return ev, nil

@@ -19,6 +19,8 @@ import (
 // Objects are the tenants, networks, services and boxes.
 type Objects interface {
 	Load() (*State, error)
+	// Check returns why Apply would refuse c.
+	Check(c Change) error
 	// Apply saves c, and makes the host follow it. It returns the new state if
 	// c is saved, also with ErrNotApplied.
 	Apply(c Change) (*State, error)
@@ -57,8 +59,8 @@ type Event struct {
 }
 
 // Observer has a function for each step of a change. Each can be nil. They run
-// one after another, and must not call Apply, View or Firewall.Set, which would
-// wait for them.
+// one after another, and must not call Check, Apply, View or Firewall.Set, which
+// would wait for them.
 type Observer struct {
 	// Check can refuse a change.
 	Check func(*Event) error
@@ -99,6 +101,9 @@ type Boxes interface {
 	// is nil before the first start.
 	Image(box string) *box.Record
 	Dial(box string, port uint16) (net.Conn, error)
+	// Listen takes the connections that the box makes to a vsock port. They end
+	// with the box, but not the listener.
+	Listen(box string, port uint32) (net.Listener, error)
 	// AddFiles has fn say which files each running box should have. If fn
 	// fails, the box keeps the files it has. It must be called before the
 	// daemon serves anything, and so must Describe.
@@ -121,8 +126,9 @@ type File struct {
 
 // Plugin is a feature of the daemon.
 type Plugin interface {
-	// Routes adds to the API.
-	Routes(api *http.ServeMux)
+	// Routes adds to the API, and to the pages on an endpoint's root domain. What
+	// serves the pages refuses requests that another origin started.
+	Routes(api, pages *http.ServeMux)
 	// Run works until ctx ends. It returns nil at once if it has nothing to do.
 	Run(ctx context.Context) error
 }

@@ -9,7 +9,6 @@
   - `--link-group <endpoint>=<group>`: the group that can use the endpoint's socket, `/run/cradle/links/<endpoint>.sock` (root only without it).
   - `--pages <endpoint>`: the endpoint with the [page for approving access requests](networking-and-services.md#access-requests). Without it, there is no page.
   - `--group`: the API socket's group.
-  - `--model-key-file`: Anthropic API key for [decision models](networking-and-services.md#approving-with-a-model).
 - **CLI commands** talk to `$CRADLE_SOCKET` (default `/run/cradle/cradle.sock`).
 - `cradle start` and `cradle stop` call `systemctl start|stop cradle-box@<name>`.
 - `cradle exec` and `cradle console` upgrade the HTTP connection to a raw terminal stream.
@@ -80,7 +79,7 @@ cradle grant ls [web [app]]
 cradle grant rm <id>
 ```
 
-- `cradle token create` makes a token with one grant for each `--endpoint` (the daemon's first without it). `cradle grant add` gives it more. These end with the token at the latest.
+- `cradle token create` makes a token with one grant for each `--endpoint`. Without it, that is the daemon's first, or for `--allow approve` that of `--pages`. `cradle grant add` gives it more. These end with the token at the latest.
 - `cradle grant add <method>:<who>` takes any identity, for login methods that are added to the proxy.
 - A grant for a port needs the port to be exposed at that endpoint. `unexpose` deletes it, and so does an `expose` that moves the port to another endpoint. Exposing the port again doesn't bring the grant back. Grants for a box stay until `cradle rm --purge`, and a tenant with grants can't be removed.
 - A token is deleted with its last grant.
@@ -88,7 +87,7 @@ cradle grant rm <id>
 
 ### Requests
 
-The proxy looks for a token in `X-Cradle-Authorization` or `X-Exedev-Authorization` (`Bearer <token>` or bare `<token>`), then in `Authorization` (Bearer, or the HTTP Basic password), and then for a session cookie. The first one that it finds decides: a wrong token is refused, also if the browser has a session. An `Authorization` header without a `cradle_` token is not the proxy's, and is forwarded to the box.
+The proxy looks for a token in `X-Cradle-Authorization` or `X-Exedev-Authorization` (`Bearer <token>` or bare `<token>`), then in `Authorization` (Bearer, or the HTTP Basic password), and then for a session cookie. The first one that it finds decides: a wrong token is refused, also if the browser has a session. An `Authorization` header without a `cradle_` token is not the proxy's, and is forwarded to the box. An app in a box can therefore not use HTTP Basic with a username or password that starts with `cradle_`.
 
 | The request has | A browser that opens a page | Any other client |
 | :--- | :--- | :--- |

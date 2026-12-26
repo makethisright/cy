@@ -57,8 +57,6 @@ The module configures the host for `cradle`:
             defaults.email = "you@example.com";
           };
           # Neutral login and error pages: services.cradle.proxy.theme = "cy";
-          # Decision models for access requests:
-          # services.cradle.decisionModel.apiKeyFile = "/run/secrets/anthropic-api-key";
           # Offline hosts: services.cradle.proxy.localCA.enable = true;
           # Optional (must be set together): certFile (Nix path) and
           # keyFile (runtime path string outside the Nix store).
@@ -137,7 +135,7 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 - `cradle` and `cyac` running on one host. The NixOS configuration of both together has been evaluated.
 - Routes with VMs. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
 - Exec over vsock and agent-driven stop under Cloud Hypervisor.
-- [Access requests](networking-and-services.md#access-requests) from a VM, and with a real decision model. `go test` runs the MCP server over a Unix socket, and the model's client against a fake API.
+- [Access requests](networking-and-services.md#access-requests) from a VM. `go test` runs the MCP server over a Unix socket.
 - [A proxy on another host](remote-proxy.md). `go test` runs the tunnel between two ends in one process.
 - Online disk growth in a VM.
 - `exeuntu` `/etc/fstab` compatibility with a bare ext4 `/dev/vda`.

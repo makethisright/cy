@@ -63,7 +63,7 @@ esac
 func TestExportImport(t *testing.T) {
 	s := testServer(t)
 	s.Run.Dataset = "tank"
-	h := s.Handler()
+	h := handler(s)
 	systemd := fakeSystemctl(s)
 
 	imgPath := writeImageRecord(t, s, "a", box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
