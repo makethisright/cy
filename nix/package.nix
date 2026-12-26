@@ -14,7 +14,7 @@
   wireguard-tools,
   pages,
   # The look of the proxy's pages: any theme cy-design-system has.
-  theme ? "cyberacme",
+  theme ? "cy",
 }:
 
 let
@@ -63,6 +63,7 @@ buildGoModule {
   ];
   preBuild = ''
     install -Dm644 -t internal/pages/html ${pages}/${theme}/*.html
+    install -Dm644 -t internal/panel/html ${pages}/${theme}/panel/*
   '';
   # Completion scripts ask `cradle __complete` for box, port, tenant, token
   # and credential names when they run, so they need no rebuild.
@@ -75,6 +76,7 @@ buildGoModule {
     if [ -d ${pages}/${theme}/licenses ]; then
       install -Dm644 -t $out/share/doc/cradle/fonts ${pages}/${theme}/licenses/*
     fi
+    install -Dm644 -t $out/share/doc/cradle/panel ${pages}/panel-licenses/*
     mkdir -p $out/libexec/cradle
     mv $out/bin/cradle-init $out/libexec/cradle/
     wrapProgram $out/bin/cradle --prefix PATH : ${lib.makeBinPath runtimeTools} \

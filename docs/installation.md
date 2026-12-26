@@ -19,7 +19,7 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 - `nix build` produces `cradle` (wrapped with all host tools except `zfs`, which must match the host kernel), `cradle-proxy`, `cradle-inject`, `cradle-wg`, static `cradle-init` in `libexec/cradle`, and shell completions.
 - `flake.nix` also provides `guest-kernel`.
 - `nix develop` provides Go and the same toolset.
-- The HTML pages are not in git. `nix build` renders them from `internal/pages/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in every theme it has: `cyberacme` (default), the neutral `cy`, and any added later. A new theme gets the neutral wording unless `internal/pages/web/build.mjs` has its own for it. The binaries embed one theme: `services.cradle.proxy.theme = "cy"` on NixOS, or `cradle.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
+- The HTML pages are not in git. `nix build` renders them from `internal/pages/web`, and bundles the admin panel from `internal/panel/web`, with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in every theme it has: `cy` (default), which has Cradle's own mark, `cyberacme`, and any others. A theme gets plain wording unless `internal/pages/web/build.mjs` has its own for it. The binaries embed one theme: `services.cradle.proxy.theme = "cyberacme"` on NixOS, or `cradle.override { theme = "cyberacme"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
 
 ### NixOS Module
 
@@ -56,7 +56,7 @@ The module configures the host for `cradle`:
             acceptTerms = true;
             defaults.email = "you@example.com";
           };
-          # Neutral login and error pages: services.cradle.proxy.theme = "cy";
+          # Another look for the pages: services.cradle.proxy.theme = "cyberacme";
           # Offline hosts: services.cradle.proxy.localCA.enable = true;
           # Optional (must be set together): certFile (Nix path) and
           # keyFile (runtime path string outside the Nix store).

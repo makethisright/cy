@@ -38,7 +38,6 @@ type Boxes struct {
 	files map[string]map[string]write
 }
 
-// List lists the boxes of tenant, or every box if tenant is "".
 func (b *Boxes) List(tenant string) ([]api.Box, error) {
 	st, err := b.Objects.Load()
 	if err != nil {

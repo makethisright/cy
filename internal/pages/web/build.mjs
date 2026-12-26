@@ -1,15 +1,17 @@
 // Renders the proxy's pages as Go templates, once per theme, into <out>/<theme>:
-//   node build.mjs <cy-design-system checkout> <themes.json> <fonts> <out>
+//   node build.mjs <cy-design-system checkout> <themes.json> <fonts> <panel> <out>
 // <themes.json> is the design system flake's themes output. <fonts>/<theme> holds
 // the font files to embed, under the names the theme's stylesheet has for them.
-// Every page is one file with no scripts: styles and fonts are inlined.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// Every page is one file with no scripts: styles and fonts are inlined. <panel>
+// has the files of the admin panel (internal/panel/web), which does have a script.
+// They go into <out>/<theme>/panel, with the theme in the stylesheet.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { createElement as h, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const [designSystem, themesFile, fonts, out] = process.argv.slice(2);
+const [designSystem, themesFile, fonts, panel, out] = process.argv.slice(2);
 const cy = join(designSystem, "packages/cy");
 const read = (...path) => readFileSync(join(...path), "utf8");
 const local = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -43,6 +45,10 @@ const faces = ({ id, stylesheet }) => (stylesheet ? read(stylesheet).match(/@fon
 
 const when = (field, yes, no = "") => `{{if ${field}}}${yes}{{else}}${no}{{end}}`;
 const html = (element) => renderToStaticMarkup(element);
+
+// The theme's logo: its mark and name in one drawing, or the name as text.
+const logo = ({ lockup, wordmark }) =>
+  lockup ? read(lockup).replace("<svg ", `<svg class="logo" role="img" aria-label="${wordmark}" `) : wordmark;
 
 const page = ({ title, head = "", signal = "accent", css, body }) => `<!doctype html>
 <html lang="en" data-theme="dark" data-signal="${signal}">
@@ -81,9 +87,7 @@ const frame = (theme, { title, sector }, figure, content) => html(
       h("div", { className: "foot" },
         h(RuleStack, { thickness: 5, gap: 10 }), h(TickStrip, { height: 10 }),
         h("div", { className: "foot-row" },
-          h("span", { className: "wordmark" },
-            theme.mark ? h("span", { className: "logo", dangerouslySetInnerHTML: { __html: read(theme.mark) } }) : null,
-            theme.wordmark),
+          h("span", { className: "wordmark", dangerouslySetInnerHTML: { __html: logo(theme) } }),
           sector ? h("span", { className: "cy-mark" }, sector) : null)))));
 
 const failed = (label) => `{{with .Error}}${html(h(Notice, { tone: "alert", label }, "{{.}}"))}{{end}}`;
@@ -152,7 +156,8 @@ ${access}
 for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   const { login: words, unavailable } = wording[theme.id] ?? plain;
   const tokens = theme.tokens.map((file) => read(file)).join("\n");
-  const css = [tokens, ...faces(theme), read(cy, "components/bundle.css"), local("pages.css")];
+  const base = [tokens, ...faces(theme), read(cy, "components/bundle.css")];
+  const css = [...base, local("pages.css")];
   // The splash is one line of mono, so it only takes that face.
   const mono = [...tokens.matchAll(/--font-mono: ([^,;]+)/g)].pop()[1];
   const pages = {
@@ -170,6 +175,10 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
       body: html(h("p", null, `[ ${theme.claim ?? theme.wordmark} ]`)),
     }),
   };
-  mkdirSync(join(out, theme.id), { recursive: true });
+  mkdirSync(join(out, theme.id, "panel"), { recursive: true });
   for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, theme.id, `${file}.html`), content);
+  const brand = html(h("template", { id: "brand", dangerouslySetInnerHTML: { __html: logo(theme) } }));
+  writeFileSync(join(out, theme.id, "panel", "panel.html"), read(panel, "panel.html").replace("<!-- brand -->", () => brand));
+  copyFileSync(join(panel, "panel.js"), join(out, theme.id, "panel", "panel.js"));
+  writeFileSync(join(out, theme.id, "panel", "panel.css"), [...base, read(panel, "panel.css")].join("\n"));
 }

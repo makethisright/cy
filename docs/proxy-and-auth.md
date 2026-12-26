@@ -7,7 +7,7 @@
 - **Daemon flags**:
   - `--endpoint <name>=https://<domain>[:<port>]`: serve exposed ports there (repeatable; the first is the default). Without one, boxes run, but no port can be exposed.
   - `--link-group <endpoint>=<group>`: the group that can use the endpoint's socket, `/run/cradle/links/<endpoint>.sock` (root only without it).
-  - `--pages <endpoint>`: the endpoint with the [page for approving access requests](networking-and-services.md#access-requests). Without it, there is no page.
+  - `--pages <endpoint>`: the endpoint with the [page for approving access requests](networking-and-services.md#access-requests) and the [admin panel](admin-panel.md). Without it, there is neither.
   - `--group`: the API socket's group.
 - **CLI commands** talk to `$CRADLE_SOCKET` (default `/run/cradle/cradle.sock`).
 - `cradle start` and `cradle stop` call `systemctl start|stop cradle-box@<name>`. `cradle kill` ends the VM first, and then calls `systemctl stop`.
@@ -49,14 +49,14 @@ cradle unexpose web                     # remove all ports
 - Images may declare default ports with `cyac.nullvoid.space/expose.<name>=<port>` labels, read at seed time. CLI ports override matching labels.
 - `--public` opens the specified ports to anyone. The proxy still strips its own credentials there. Running `expose` again without `--public` makes a port private.
 - `/__cradle/` belongs to the proxy on every host, public ones included: nothing under it reaches a box. A private host answers its login handoff there and **404** for the rest.
-- The root domain serves a splash page at `/`, login at `/__cradle/login`, [access requests](networking-and-services.md#access-requests) at `/__cradle/requests` if it is the endpoint of `--pages`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
+- The root domain serves a splash page at `/`, login at `/__cradle/login`, [access requests](networking-and-services.md#access-requests) at `/__cradle/requests` and the [admin panel](admin-panel.md) at `/__cradle/panel` if it is the endpoint of `--pages`, `/ca.crt` on port **80** in local-CA mode, and **404** elsewhere.
 
 ### Timeouts, Security Headers, and Error Pages
 
 - Server limits: `ReadHeaderTimeout` **10s**, `ReadTimeout` **30s**, `WriteTimeout` **30s**, `IdleTimeout` **2m**, `MaxHeaderBytes` **64 KiB**.
 - Backend dial limits: **5s** vsock connect plus **10s** guest TCP dial; **30s** for the daemon's answer. `ResponseHeaderTimeout` is unset (unlimited for long polls).
 - Requests that a grant lets through clear read and write deadlines to support uploads, streams, and WebSockets. Public hosts remain subject to the **30s** read and write timeouts.
-- Unavailable boxes return **502 Bad Gateway** with an HTML page (auto-retrying every **10s** on `GET`) for browsers and plain text for scripts. Pages are self-contained, with inlined styles and fonts and no scripts (`internal/pages/web`, see [Nix and NixOS](installation.md#nix-and-nixos)).
+- Unavailable boxes return **502 Bad Gateway** with an HTML page (auto-retrying every **10s** on `GET`) for browsers and plain text for scripts. Pages are self-contained, with inlined styles and fonts and no scripts, except for the admin panel, which has a stylesheet and a script on the same host (`internal/pages/web` and `internal/panel/web`, see [Nix and NixOS](installation.md#nix-and-nixos)).
 - The proxy strips `X-Cradle-*`, `X-Exedev-Authorization`, its own cookies, and every `Authorization` header with a token that starts with `cradle_`, also a wrong or expired one.
 - The proxy sets `Origin-Agent-Cluster: ?1` and `Vary: Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest`, and strips `Domain` from box `Set-Cookie` headers.
 - Cross-origin requests authenticated by session or HTTP Basic return **403**.
@@ -70,6 +70,7 @@ cradle token create web --note laptop                  # for a box, default 90d 
 cradle token create web app --expires 12h              # for one port (also supports 30d, never)
 cradle token create --tenant default                   # for every box of a tenant
 cradle token create --allow approve                    # approves access requests, opens no hosts
+cradle token create --allow admin                      # opens the admin panel, and no hosts
 cradle token ls [web [app]]
 cradle token expire <id> [<in>]
 cradle token rm <id>
@@ -80,7 +81,7 @@ cradle grant rm <id>
 ```
 
 - `cradle token create` makes a token with one grant for each `--endpoint`. Without it, that is the daemon's first, or for `--allow approve` and `--allow admin` that of `--pages`. `cradle grant add` gives it more. These end with the token at the latest.
-- A grant with `--allow admin` is for a tenant's [admin panel](specs/admin-panel.md). It does nothing yet, because the panel is still to come.
+- A grant with `--allow admin` is for a tenant's [admin panel](admin-panel.md). It opens no hosts and approves no requests.
 - `cradle grant add <method>:<who>` takes any identity, for login methods that are added to the proxy.
 - A grant for a port needs the port to be exposed at that endpoint. `unexpose` deletes it, and so does an `expose` that moves the port to another endpoint. Exposing the port again doesn't bring the grant back. Grants for a box stay until `cradle rm --purge`, and a tenant with grants can't be removed.
 - A token is deleted with its last grant.

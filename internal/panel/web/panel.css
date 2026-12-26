@@ -1,0 +1,81 @@
+/* What cy's components and page classes don't have: the frame of the app, the
+   nodes and edges of the graph, and tighter tables. */
+html, body { height: 100%; }
+body.cy-page { margin: 0; font-size: 14px; line-height: 20px; }
+#panel { display: flex; flex-direction: column; height: 100%; }
+#panel :is(h1, h2, h3, p, ul) { margin: 0; padding: 0; }
+#panel ul { list-style: none; }
+.cy-icon { flex: none; }
+code { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+.words { white-space: pre-wrap; overflow-wrap: anywhere; }
+.link { padding: 0; border: 0; background: none; color: var(--info-text); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+a { color: var(--info-text); }
+.link:focus-visible, .node:focus-visible, summary:focus-visible { outline: var(--stroke-rule) solid var(--focus); outline-offset: 2px; }
+
+.bar { padding: var(--space-3) var(--space-6); }
+.bar h1 { line-height: 1; }
+.bar h1 a { display: inline-flex; align-items: center; gap: var(--space-2); font: 700 24px/1 var(--font-sans); letter-spacing: -0.04em; color: var(--ink); text-decoration: none; }
+.bar h1 svg { display: block; width: auto; height: 24px; }
+.bar > :last-child { margin-left: auto; }
+.failed { padding: var(--space-3) var(--space-6); }
+.empty { padding: var(--space-8) var(--space-6); }
+.cy-tablewrap { max-width: none; }
+.cy-table .cy-table__code { white-space: normal; overflow-wrap: anywhere; }
+
+#panel .cy-table :is(td, th) { vertical-align: top; }
+#panel :is(.problems, .details) .cy-table :is(td, th) { padding-top: var(--space-1); padding-bottom: var(--space-1); }
+
+.problems { flex: none; max-height: 28vh; overflow: auto; padding: var(--space-3) var(--space-6); border-bottom: var(--stroke-hair) solid var(--hairline); }
+.problems summary { color: var(--alert-text); cursor: pointer; }
+.problems summary .cy-icon, .list h2 .cy-icon { vertical-align: -3px; }
+
+.split { flex: 1; min-height: 0; display: flex; }
+.split main { flex: 1; min-width: 0; overflow: auto; }
+.graph > div { height: 100%; }
+.details { box-sizing: border-box; flex: none; width: 400px; overflow: auto; padding: var(--space-4); border-left: var(--stroke-hair) solid var(--hairline); }
+.details:focus { outline: none; }
+.details .cy-panel__body > * + * { margin-top: var(--space-4); }
+.details .cy-panel__title { text-transform: none; overflow-wrap: anywhere; }
+.details h3.cy-mark { margin-bottom: var(--space-1); }
+
+.node { box-sizing: border-box; display: grid; align-content: space-between; width: 100%; height: 92px; padding: var(--space-2) var(--space-3) var(--space-3); border: var(--stroke-hair) solid var(--line-strong); background: var(--surface); color: var(--ink); text-align: left; cursor: pointer; }
+.node > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node__kind { display: flex; align-items: center; gap: var(--space-2); height: 20px; }
+.node__kind .cy-badge { margin-left: auto; }
+.node__name { font: 700 16px/24px var(--font-sans); }
+.node__detail { font: 400 12px/16px var(--font-mono); color: var(--ink-muted); }
+.node--network { background: var(--surface-raised); }
+.node--missing { border-style: dashed; border-color: var(--alert); background: none; }
+.node--problem { border-color: var(--alert); box-shadow: inset var(--stroke-heavy) 0 0 var(--alert); }
+.node--selected { outline: var(--stroke-rule) solid var(--focus); outline-offset: 1px; }
+.node--dim { opacity: 0.25; }
+
+.react-flow { --xy-background-color: var(--bg); --xy-edge-stroke: var(--line-strong); }
+.react-flow__handle { width: 1px; height: 1px; min-width: 0; min-height: 0; border: 0; background: none; }
+.react-flow__edge { cursor: pointer; }
+.react-flow__edge-text { font: 400 11px var(--font-mono); fill: var(--ink); }
+.react-flow__edge-textbg { fill: var(--bg); }
+.edge--default .react-flow__edge-path { stroke-width: 3; }
+.edge--member .react-flow__edge-path { stroke-dasharray: 2 4; }
+.edge--public .react-flow__edge-path { stroke: var(--caution); stroke-width: 2; }
+.edge--missing .react-flow__edge-path, .edge--problem .react-flow__edge-path { stroke: var(--alert); stroke-dasharray: 6 4; }
+.edge--selected .react-flow__edge-path { stroke: var(--focus); stroke-width: 3; }
+.edge--dim { opacity: 0.2; }
+.react-flow__controls button { background: var(--surface); color: var(--ink); border: var(--stroke-hair) solid var(--hairline); }
+.react-flow__controls svg { fill: currentColor; }
+.react-flow__attribution, .react-flow__attribution a { background: none; color: var(--ink-muted); }
+
+.list { display: grid; gap: var(--space-8); padding: var(--space-6); }
+.list h2 { margin-bottom: var(--space-2) !important; }
+.problem { display: block; margin-top: var(--space-1); }
+.names { padding-left: 0; }
+
+@media (max-width: 800px) {
+  #panel { height: auto; min-height: 100%; }
+  .bar > :last-child { margin-left: 0; }
+  .problems { max-height: none; }
+  .split { flex-direction: column-reverse; }
+  .split main { flex: none; min-height: 60vh; }
+  .split .graph { height: 60vh; }
+  .details { width: 100%; overflow: visible; border-left: 0; border-bottom: var(--stroke-hair) solid var(--hairline); }
+}

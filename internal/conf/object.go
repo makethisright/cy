@@ -5,12 +5,26 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Setting is one key of an object. Some keys can repeat, such as Env=.
 type Setting struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
+}
+
+// WithoutSecret is s as messages and the admin panel show it. Of Env= that is
+// only the variable's name, because its value can be a secret.
+func (s Setting) WithoutSecret() Setting {
+	if s.Key == "Env" {
+		name, _, ok := strings.Cut(s.Value, "=")
+		if !ok || name == "" || strings.ContainsFunc(name, unicode.IsSpace) {
+			name = "(not shown)"
+		}
+		s.Value = name
+	}
+	return s
 }
 
 // Object is a network, service or box as it was declared: its settings,

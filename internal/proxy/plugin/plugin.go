@@ -44,7 +44,9 @@ type Options struct {
 	// Pages is the endpoint that has the plugins' pages on its root domain, or
 	// empty for none.
 	Pages string
-	Home  string // the path of the page that the login link of an approver leads to
+	// Homes are the paths that login links lead to, by the action of a grant for
+	// the pages.
+	Homes map[string]string
 }
 
 // Plugin is a core.Plugin. Rules and grants for endpoints that it doesn't have
@@ -52,7 +54,7 @@ type Options struct {
 type Plugin struct {
 	endpoints []Endpoint
 	pages     *Endpoint // nil: there are none
-	home      string
+	homes     map[string]string
 
 	objects  core.Objects
 	firewall core.Firewall
@@ -61,7 +63,7 @@ type Plugin struct {
 }
 
 func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Boxes, grants *grants.Store) (*Plugin, error) {
-	p := &Plugin{endpoints: o.Endpoints, home: o.Home, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
+	p := &Plugin{endpoints: o.Endpoints, homes: o.Homes, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
 	var sites []link.Site
 	for i, e := range p.endpoints {
 		if p.endpoint(e.Name) != &p.endpoints[i] {

@@ -320,7 +320,9 @@ func parseWorkload(f *fields) Workload {
 	return w
 }
 
-func bad(key, value, why string) error { return fmt.Errorf("%s=%s: %s", key, value, why) }
+func bad(key, value, why string) error {
+	return fmt.Errorf("%s=%s: %s", key, Setting{key, value}.WithoutSecret().Value, why)
+}
 
 // splitWords splits a command line on spaces, honouring single and double
 // quotes and backslash escapes inside double quotes. No variables, no

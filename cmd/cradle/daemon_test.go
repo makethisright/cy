@@ -28,7 +28,7 @@ func TestDaemonParts(t *testing.T) {
 // The same is true for service types.
 func TestImports(t *testing.T) {
 	const internal = "github.com/makethisright/cradle/internal/"
-	plugins := []string{"credential", "export", "mcp", "metrics", "proxy/plugin", "secret", "servicetype/inject"}
+	plugins := []string{"credential", "export", "mcp", "metrics", "panel", "proxy/plugin", "secret", "servicetype/inject"}
 	for _, pkg := range append([]string{"core/...", "server"}, plugins...) {
 		out, err := exec.Command("go", "list", "-deps", internal+pkg).Output()
 		if err != nil {

@@ -202,13 +202,13 @@ in
 
       theme = lib.mkOption {
         type = lib.types.enum (lib.attrNames self.inputs.cy-design-system.themes);
-        default = "cyberacme";
-        example = "cy";
+        default = "cy";
+        example = "cyberacme";
         description = ''
           Look of the proxy's own pages (login, box unavailable, root
-          domain): any theme of cy-design-system, of which "cy" is the
-          neutral one. It is built into the default package, so it does
-          nothing if you set package.
+          domain) and of the admin panel: any theme of cy-design-system. It is
+          built into the default package, so it does nothing if you set
+          package.
         '';
       };
 
@@ -353,10 +353,11 @@ in
       defaultText = lib.literalExpression ''if proxy.domain != null then "local" else null'';
       example = "public";
       description = ''
-        Endpoint that has the page for approving access requests on its root
-        domain: "local", which is that of proxy.domain, or the name of one of
-        relays. The proxy of that endpoint can approve requests. Without one,
-        only `cradle request` approves.
+        Endpoint that has the page for approving access requests and the admin
+        panel on its root domain: "local", which is that of proxy.domain, or
+        the name of one of relays. The proxy of that endpoint can approve
+        requests and see what the panel shows. Without one, there is no panel,
+        and only `cradle request` approves.
       '';
     };
   };

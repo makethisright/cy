@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/makethisright/cradle/internal/pages"
 	"github.com/makethisright/cradle/internal/proxy/auth"
 	"github.com/makethisright/cradle/internal/proxy/auth/token"
 	"github.com/makethisright/cradle/internal/proxy/link"
@@ -140,7 +141,7 @@ func TestSplash(t *testing.T) {
 		if w.Code != c.code {
 			t.Errorf("%s%s: %d, want %d", c.host, c.path, w.Code, c.code)
 		}
-		if c.code == 200 && !strings.Contains(w.Body.String(), "Everything runs on CyberAcme") {
+		if c.code == 200 && w.Body.String() != string(pages.Splash) {
 			t.Errorf("%s: no splash", c.host)
 		}
 	}
@@ -432,7 +433,7 @@ func TestUnavailablePage(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		body := w.Body.String()
-		if w.Code != 502 || strings.Contains(body, "Neural link severed") != c.page || strings.Contains(body, `http-equiv="refresh"`) != c.retry {
+		if w.Code != 502 || strings.Contains(body, ">Bad Gateway<") != c.page || strings.Contains(body, `http-equiv="refresh"`) != c.retry {
 			t.Errorf("%s %s: %d\n%s", c.method, c.dest, w.Code, body)
 		}
 	}

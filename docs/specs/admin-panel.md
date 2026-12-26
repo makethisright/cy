@@ -32,7 +32,7 @@ flowchart LR
 
 | Node | Shows |
 | :--- | :--- |
-| Endpoint | Its name and URL. |
+| Endpoint | Its name. The URLs are on its edges. |
 | Box | Its state, what it is doing, its error, and if it doesn't respond. |
 | Network | Whether it is sealed, and `Egress=`. |
 | Service | Its type or units, its interface if it is an exit, and whether its units run. |
@@ -57,9 +57,10 @@ A problem is shown on its node or edge, and in a list at the top.
 | An object can't be used. | `State.Problems` |
 | A box failed or doesn't respond. | `api.State`, `api.Box` |
 | A unit of a service that something is attached to doesn't run. | systemd, through the core |
+| A port is exposed at an endpoint that the daemon doesn't have. | `api.Box`, which has no URL for it |
 | A prefab has no route to a host that it needs. | `conf`, see below |
 
-The last one is new, and isn't only for the panel. A type says which hosts its process connects to:
+The last one isn't only for the panel. A type says which hosts its process connects to:
 
 ```go
 type Process struct {
@@ -164,7 +165,7 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 
 ### New risks
 
-- The page needs a script. The other pages have none, and approvals and the login are on the same origin. A script that someone injects could use the visitor's session on all of them. Only the panel's page also gets `script-src 'self'; connect-src 'self'`, and `'self'` in `style-src` for its stylesheet. Inline scripts stay forbidden, and so does showing the page in a frame. What boxes control, such as errors, is only ever shown as text.
+- The page needs a script. The other pages have none, and approvals and the login are on the same origin. A script that someone injects could use the visitor's session on all of them. Only the panel's page gets `script-src 'self'; connect-src 'self'`, and `'self'` in `style-src` for its stylesheet. Inline scripts and styles are forbidden there, and so is showing the page in a frame. What boxes control, such as errors, is only ever shown as text.
 - The daemon believes the proxy about who the visitor is. A proxy that is taken over can already approve requests. With the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new ones as they are entered.
 
 ## Parts
@@ -175,6 +176,8 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 | `internal/secret` | Another plugin: the store, `cradle secret`, and the checks for services and tenants. |
 | `internal/panel/web` | The page: React, which the design system already uses, with `@xyflow/react` for the graph and `@dagrejs/dagre` for the layout. |
 | `nix/pages.nix` | Builds the page into one script and one stylesheet, which the daemon embeds. Nothing is loaded from other hosts. |
+
+`core.Boxes` gets `List`, which has all that the other plugins say about a box: the URLs of its ports, and if it doesn't respond.
 
 The panel defines what it needs from the two other plugins, as `mcp` does with `Approvers`. The chain in `cmd/cradle` connects them:
 

@@ -1,10 +1,12 @@
 # The HTML pages (internal/pages/web), rendered with cy-design-system's
-# components into Go templates for go:embed: one directory for each theme the
-# design system has. package.nix picks one.
+# components into Go templates for go:embed, and the admin panel
+# (internal/panel/web): one directory for each theme the design system has.
+# package.nix picks one.
 {
   lib,
   stdenvNoCC,
   importNpmLock,
+  esbuild,
   nodejs,
   python3,
   writeText,
@@ -18,12 +20,23 @@ let
     npmRoot = cy-design-system.outPath;
     inherit nodejs;
   };
+  panelModules = importNpmLock.buildNodeModules {
+    npmRoot = ../internal/panel/web;
+    inherit nodejs;
+  };
 in
 stdenvNoCC.mkDerivation {
   name = "cradle-pages";
-  src = ../internal/pages/web;
+  src = lib.fileset.toSource {
+    root = ../internal;
+    fileset = lib.fileset.unions [
+      ../internal/pages/web
+      ../internal/panel/web
+    ];
+  };
 
   nativeBuildInputs = [
+    esbuild
     nodejs
     (python3.withPackages (ps: [
       ps.fonttools
@@ -32,8 +45,20 @@ stdenvNoCC.mkDerivation {
   ];
 
   # The pages show ASCII only, so woff2 fonts are cut down to that. Others may
-  # not be changed. The licences have to travel with the binary.
+  # not be changed. Their licences, and those of the panel's packages, have to
+  # travel with the binary.
   buildPhase = ''
+    ln -s ${panelModules}/node_modules panel/web/
+    esbuild panel/web/panel.jsx --bundle --minify --jsx=automatic --outdir=bundled \
+      --define:process.env.NODE_ENV='"production"' --alias:cy=${cy-design-system}/packages/cy/components/bundle.js
+    cp panel/web/panel.html bundled/
+    mkdir -p $out/panel-licenses
+    for license in ${panelModules}/node_modules/{,@*/}*/LICENSE*; do
+      package=''${license%/*}
+      package=''${package#*/node_modules/}
+      cp "$license" "$out/panel-licenses/''${package//\//-}.txt"
+    done
+    cd pages/web
     ln -s ${nodeModules}/node_modules .
   ''
   + lib.concatMapStrings (theme: ''
@@ -48,7 +73,7 @@ stdenvNoCC.mkDerivation {
     done
   '') (lib.filter (theme: theme.fonts != null) (lib.attrValues themes))
   + ''
-    node build.mjs ${cy-design-system} ${writeText "themes.json" (builtins.toJSON themes)} fonts $out
+    node build.mjs ${cy-design-system} ${writeText "themes.json" (builtins.toJSON themes)} fonts ../../bundled $out
   '';
   dontInstall = true;
 }
