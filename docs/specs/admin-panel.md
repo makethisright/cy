@@ -44,6 +44,7 @@ flowchart LR
 | Network or service to service | A `Route=`. All routes between the same two are one edge, with the names in a list. `default` looks different. |
 
 - Selecting a node or an edge highlights everything that it reaches and that reaches it, and opens a side panel with its settings and actions.
+- The service `direct` is always there, so that a route can be drawn to it.
 - The layout is automatic, and the same for the same objects. You can pan, zoom and search. A node that you drag goes back on a reload.
 - The page asks for the graph every **5 seconds** while it is visible.
 - State is never shown by color alone. A list with the same content is there for keyboards, screen readers and phones.

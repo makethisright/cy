@@ -15,6 +15,7 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/boxes"
+	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/state"
@@ -99,7 +100,7 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 	}
 	bx.Report("web", api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "<b>boom</b>"})
 	mux := http.NewServeMux()
-	New(objs, objs, bx, who).Routes(nil, mux)
+	New(objs, &firewall.Firewall{Objects: objs}, objs, bx, who).Routes(nil, mux)
 	return objs, bx, mux
 }
 
@@ -124,8 +125,9 @@ func TestGraph(t *testing.T) {
 	want := Graph{
 		Tenants: []string{"acme", "default"}, Tenant: "acme",
 		Nodes: []*Node{
-			{ID: "box:other.acme", Kind: "box", Name: "other", Status: "stopped", Detail: got.Nodes[0].Detail, Settings: []api.Setting{{Key: "Image", Value: "i"}, {Key: "Network", Value: "dev"}}},
-			{ID: "network:dev.acme", Kind: "network", Name: "dev", Detail: "sealed"},
+			{ID: "box:other.acme", Kind: "box", Name: "other", Status: "stopped", Detail: got.Nodes[0].Detail, Settings: []api.Setting{{Key: "Image", Value: "i"}, {Key: "Network", Value: "dev"}}, Actions: []string{"start"}},
+			{ID: "network:dev.acme", Kind: "network", Name: "dev", Detail: "sealed", Actions: []string{"route"}},
+			{ID: "service:direct.acme", Kind: "service", Name: "direct", Detail: "internet", Route: "default"},
 		},
 		Edges: []*Edge{{From: "box:other.acme", To: "network:dev.acme", Kind: edgeMember}},
 	}

@@ -41,6 +41,23 @@ export function connected({ edges }, id) {
   return found;
 }
 
+// boxesBehind has the names of the boxes that a route from id is for: those of a
+// network, or of all networks that reach a service.
+export function boxesBehind({ nodes, edges }, id) {
+  const seen = new Set([id]);
+  for (const at of seen) for (const edge of edges) if (edge.to === at) seen.add(edge.from);
+  return nodes.filter((node) => node.kind === "box" && seen.has(node.id)).map((node) => node.name);
+}
+
+// routeOf is the name of the service that from leads to by name, or "".
+export function routeOf({ nodes, edges }, from, name) {
+  const edge = edges.find((e) => e.kind === "route" && e.from === from && e.names.some((n) => n.name === name));
+  return edge ? nodes.find((node) => node.id === edge.to).name : "";
+}
+
+// namesIn are the DNS names that someone typed, as a route has them.
+export const namesIn = (text) => [...new Set(text.toLowerCase().split(/[\s,]+/).map((name) => name.replace(/\.$/, "")).filter(Boolean))];
+
 // matches has the ids of the nodes that a search finds: by their own text, or by
 // a name on one of their edges.
 export function matches({ nodes, edges }, search) {

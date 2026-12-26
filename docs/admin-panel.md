@@ -1,6 +1,6 @@
 # Admin Panel
 
-A page that shows a tenant's endpoints, boxes, networks and services as a graph, with the routes between them, and what is wrong with them. It changes nothing: use `cradle` for that.
+A page that shows a tenant's endpoints, boxes, networks and services as a graph, with the routes between them, and what is wrong with them. You can change routes there, and start, stop and restart things. For the rest, use `cradle`.
 
 It is at `https://<root domain>/__cradle/panel`, on the endpoint of the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli). The NixOS module sets that to the endpoint of `proxy.domain`.
 
@@ -14,6 +14,23 @@ Open the printed login link once in each browser that uses the panel. The token 
 - Select a node or a line to see its settings, and all that it reaches and that reaches it.
 - **List** has the same content as text. Phones start with it.
 - The page asks for the graph every **5 seconds** while it is visible. A node that you drag goes back on a reload.
+
+## Actions
+
+| To | Do this |
+| :--- | :--- |
+| Add a route, or move one to another service | Drag from the square of a network or service to a service. Or select it, and then **Add route**. |
+| Remove a route | Select its line, network or service, and then **Remove** next to the name. |
+| Start, stop or restart a box | Select it. |
+| Restart a service with `Type=` or `Unit=` | Select it. |
+
+- These do the same as `cradle attach`, `detach`, `start`, `stop`, `restart` and `service restart`. The daemon logs each with the token or person that did it.
+- Before a route changes, the page shows which boxes that affects. Changing or removing a `default` route needs a second confirmation.
+- If a route has changed since you opened the dialog, nothing is saved, and you see the new graph.
+- A start, stop or restart goes on after the page has answered. The graph shows how it went.
+- The page can't expose ports.
+
+## Problems
 
 These are problems:
 

@@ -52,6 +52,9 @@ a { color: var(--info-text); }
 
 .react-flow { --xy-background-color: var(--bg); --xy-edge-stroke: var(--line-strong); }
 .react-flow__handle { width: 1px; height: 1px; min-width: 0; min-height: 0; border: 0; background: none; }
+.react-flow__handle.handle { width: 12px; height: 12px; border: var(--stroke-hair) solid var(--line-strong); background: var(--bg); }
+.react-flow__handle.handle:hover, .react-flow__handle.connectingfrom { border-color: var(--focus); background: var(--accent); }
+.react-flow__connection-path { stroke: var(--focus); stroke-width: 2; }
 .react-flow__edge { cursor: pointer; }
 .react-flow__edge-text { font: 400 11px var(--font-mono); fill: var(--ink); }
 .react-flow__edge-textbg { fill: var(--bg); }
@@ -64,6 +67,11 @@ a { color: var(--info-text); }
 .react-flow__controls button { background: var(--surface); color: var(--ink); border: var(--stroke-hair) solid var(--hairline); }
 .react-flow__controls svg { fill: currentColor; }
 .react-flow__attribution, .react-flow__attribution a { background: none; color: var(--ink-muted); }
+
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.names .cy-btn { vertical-align: baseline; }
+.form { display: grid; gap: var(--space-4); }
+.form :is(p, ul) { margin: 0; padding: 0; list-style: none; }
 
 .list { display: grid; gap: var(--space-8); padding: var(--space-6); }
 .list h2 { margin-bottom: var(--space-2) !important; }

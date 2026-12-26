@@ -36,14 +36,15 @@ type Admins interface {
 // Plugin is a core.Plugin.
 type Plugin struct {
 	objects  core.Objects
+	firewall core.Firewall
 	services core.Services
 	boxes    core.Boxes
 	admins   Admins
 }
 
 // New returns the plugin. admins use the panel; nil: there is none.
-func New(objects core.Objects, services core.Services, boxes core.Boxes, admins Admins) *Plugin {
-	return &Plugin{objects: objects, services: services, boxes: boxes, admins: admins}
+func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins) *Plugin {
+	return &Plugin{objects: objects, firewall: firewall, services: services, boxes: boxes, admins: admins}
 }
 
 func (p *Plugin) Routes(_, pages *http.ServeMux) {
@@ -58,6 +59,9 @@ func (p *Plugin) Routes(_, pages *http.ServeMux) {
 		pages.HandleFunc("GET "+Path+"/"+name, func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, name) })
 	}
 	pages.HandleFunc("GET "+Path+"/graph", p.admin(p.showGraph))
+	pages.HandleFunc("POST "+Path+"/routes", p.action(p.setRoutes))
+	pages.HandleFunc("POST "+Path+"/boxes/{name}/{action}", p.action(p.runBox))
+	pages.HandleFunc("POST "+Path+"/services/{name}/restart", p.action(p.restartService))
 }
 
 func (p *Plugin) Run(context.Context) error { return nil }

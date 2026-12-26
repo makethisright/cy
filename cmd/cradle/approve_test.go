@@ -88,7 +88,7 @@ func TestApproveInBrowser(t *testing.T) {
 		}
 		return out
 	}
-	daemonAPI, pages := (&server.Server{Objects: objs, Boxes: bx, Run: rn, Plugins: []core.Plugin{px, requests, panel.New(objs, objs, bx, px)}}).Handlers()
+	daemonAPI, pages := (&server.Server{Objects: objs, Boxes: bx, Run: rn, Plugins: []core.Plugin{px, requests, panel.New(objs, fw, objs, bx, px)}}).Handlers()
 	go requests.Run(t.Context())
 	ln := must(net.Listen("unix", filepath.Join(dir, "link")))
 	t.Cleanup(func() { ln.Close() })
@@ -139,10 +139,11 @@ func TestApproveInBrowser(t *testing.T) {
 	}))
 	srv := proxy.New(cache, must(auth.NewSessions(make([]byte, 32))), token.New(cache.Token))
 	var cookies []*http.Cookie
+	from := "same-origin"
 	open := func(method, link, form string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, link, strings.NewReader(form))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Sec-Fetch-Site", from)
 		req.Header.Set("Sec-Fetch-Dest", "document")
 		for _, c := range cookies {
 			req.AddCookie(c)
@@ -179,6 +180,15 @@ func TestApproveInBrowser(t *testing.T) {
 	cookies = w.Result().Cookies()
 	if to := w.Header().Get("Location"); to != panel.Path || open("GET", page, "").Code != 200 || open("GET", page+"/graph", "").Code != 200 {
 		t.Errorf("the admin gets to %q", to)
+	}
+	const change = `{"from":"network:dev","changes":[{"name":"panel.com","to":"direct"}]}`
+	from = "same-site" // a box's page
+	if w := open("POST", page+"/routes", change); w.Code != http.StatusForbidden || len(routes()) != 1 {
+		t.Errorf("a box's page changes routes: %d %s", w.Code, w.Body)
+	}
+	from = "same-origin"
+	if w := open("POST", page+"/routes", change); w.Code != 200 || !slices.Contains(routes(), "panel.com") {
+		t.Errorf("the admin adds a route: %d %s", w.Code, w.Body)
 	}
 	if w := open("GET", "https://x.test"+mcp.RequestsPath, ""); w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
 		t.Errorf("the admin sees the requests: %d %s", w.Code, w.Body)
