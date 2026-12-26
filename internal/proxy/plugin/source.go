@@ -55,7 +55,7 @@ func (s *source) State(context.Context) (link.State, error) {
 	}
 	used := map[string]bool{} // the identities with a grant here
 	for _, g := range gs {
-		if g.Endpoint != s.endpoint.Name || !auth.Live(g.Expires) || g.Action == auth.Approve && s.pages == nil {
+		if g.Endpoint != s.endpoint.Name || !auth.Live(g.Expires) || g.Action != auth.Open && s.pages == nil {
 			continue
 		}
 		used[g.To] = true
@@ -114,9 +114,18 @@ type whoKey struct{}
 // Approver returns who sent r, a request to the pages, by each tenant that they
 // have a grant to approve for.
 func (p *Plugin) Approver(r *http.Request) (map[string]string, error) {
-	if p.pages == nil {
-		return nil, nil
-	}
+	return p.allowed(r, auth.Approve)
+}
+
+// Admin returns who sent r, a request to the pages, by each tenant that they
+// have an admin grant for.
+func (p *Plugin) Admin(r *http.Request) (map[string]string, error) {
+	return p.allowed(r, auth.Admin)
+}
+
+// allowed returns who sent r, by each tenant that they have a live grant for
+// action for.
+func (p *Plugin) allowed(r *http.Request, action string) (map[string]string, error) {
 	ids, _ := r.Context().Value(whoKey{}).([]auth.Identity)
 	toks, gs, err := p.grants.List()
 	if err != nil {
@@ -125,7 +134,7 @@ func (p *Plugin) Approver(r *http.Request) (map[string]string, error) {
 	by := map[string]string{}
 	for _, g := range gs {
 		who, ok := g.Holder(ids)
-		if ok && g.Action == auth.Approve && g.Endpoint == p.pages.Name && auth.Live(g.Expires) {
+		if ok && g.Action == action && p.forPages(g) && auth.Live(g.Expires) {
 			by[g.Tenant] = holder(who.ID, toks)
 		}
 	}

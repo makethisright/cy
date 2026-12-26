@@ -92,7 +92,7 @@ type systemd struct {
 
 func fakeSystemctl(s *Server) *systemd {
 	f := &systemd{}
-	s.Systemctl = func(args ...string) error {
+	s.Objects.Systemctl = func(args ...string) error {
 		if args[0] == "is-active" {
 			if slices.ContainsFunc(args, func(a string) bool { return slices.Contains(f.active, a) }) {
 				return nil
@@ -106,7 +106,7 @@ func fakeSystemctl(s *Server) *systemd {
 		}
 		return nil
 	}
-	s.Objects.Systemctl = s.Systemctl
+	s.Boxes.Systemctl = s.Objects.Systemctl
 	return f
 }
 

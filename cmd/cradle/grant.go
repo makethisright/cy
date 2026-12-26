@@ -21,11 +21,11 @@ type allow struct {
 
 func (a *allow) flags(cmd *cobra.Command, expires string) {
 	f := cmd.Flags()
-	f.StringVar(&a.action, "allow", api.Open, "open: open exposed hosts; approve: approve access requests of the tenant's boxes")
+	f.StringVar(&a.action, "allow", api.Open, "open: open exposed hosts; approve: approve access requests of the tenant's boxes; admin: use the tenant's admin panel, which is still to come")
 	f.StringVar(&a.tenant, "tenant", "", "for every box of this tenant")
-	f.StringSliceVar(&a.endpoints, "endpoint", nil, "at this endpoint (repeatable; default: the daemon's first, or for --allow approve that of its --pages)")
+	f.StringSliceVar(&a.endpoints, "endpoint", nil, "at this endpoint (repeatable; default: the daemon's first, or for approve and admin that of its --pages)")
 	f.StringVar(&a.expires, "expires", expires, "how long it works: <n>d, <n>h (any Go duration), or never")
-	cmd.RegisterFlagCompletionFunc("allow", cobra.FixedCompletions([]string{api.Open, api.Approve}, cobra.ShellCompDirectiveNoFileComp))
+	cmd.RegisterFlagCompletionFunc("allow", cobra.FixedCompletions([]string{api.Open, api.Approve, api.Admin}, cobra.ShellCompDirectiveNoFileComp))
 	cmd.RegisterFlagCompletionFunc("tenant", completeTenant)
 	cmd.RegisterFlagCompletionFunc("expires", cobra.FixedCompletions([]string{"1d", "7d", "30d", defaultExpiry, "never"}, cobra.ShellCompDirectiveNoFileComp))
 }
@@ -36,14 +36,15 @@ func (a *allow) on(target []string) (out api.Allow, err error) {
 	if a.action != api.Open {
 		out.Action = a.action
 	}
+	forPages := a.action == api.Approve || a.action == api.Admin
 	switch {
-	case a.action == api.Approve && len(target) > 0:
-		return out, errors.New("--allow approve is for a tenant, not a box")
-	case a.action == api.Approve && a.tenant == "":
+	case forPages && len(target) > 0:
+		return out, fmt.Errorf("--allow %s is for a tenant, not a box", a.action)
+	case forPages && a.tenant == "":
 		if out.Tenant, _, err = currentTenant(); err != nil {
 			return out, err
 		}
-	case a.action != api.Approve && ((a.tenant != "") == (len(target) > 0) || len(target) > 2):
+	case !forPages && ((a.tenant != "") == (len(target) > 0) || len(target) > 2):
 		return out, errors.New("give --tenant, or a box and maybe a port")
 	}
 	if len(target) > 0 {
@@ -75,8 +76,8 @@ func grantCmd() *cobra.Command {
 		GroupID: "access",
 		Short:   "Manage who may open exposed hosts, or approve requests",
 		Long: `A grant lets an identity open the exposed hosts of a tenant, a box or one
-named port of it, or approve the access that boxes of a tenant request.
-cradle token create makes a token together with its grants.`,
+named port of it, approve the access that boxes of a tenant request, or use
+its admin panel. cradle token create makes a token together with its grants.`,
 	}
 
 	ls := &cobra.Command{
@@ -100,7 +101,7 @@ cradle token create makes a token together with its grants.`,
 
 	var a allow
 	add := &cobra.Command{
-		Use:   "add <identity> (--tenant <tenant> | <box> [<pname>] | --allow approve [--tenant <tenant>])",
+		Use:   "add <identity> (--tenant <tenant> | <box> [<pname>] | --allow approve|admin [--tenant <tenant>])",
 		Short: "Let someone open every box of a tenant, a box, or one named port of it, or approve requests",
 		Long: `Lets <identity> open the exposed hosts of every box of the tenant, a box, or
 one named port of it. <identity> is token:<id>, or <method>:<who> as a login
@@ -108,7 +109,8 @@ method of cradle-proxy has it. If the grant is there already, it gets the new
 expiry. Grants to a token end with the token at the latest.
 
 With --allow approve, <identity> can approve and revoke the access that
-boxes of the tenant (default: the context's) request.`,
+boxes of the tenant (default: the context's) request. With --allow admin, they
+can use the tenant's admin panel.`,
 		Args:              cobra.RangeArgs(1, 3),
 		ValidArgsFunction: completeGrantee,
 		RunE: func(_ *cobra.Command, args []string) error {

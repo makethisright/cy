@@ -117,7 +117,7 @@ func (p *Plugin) Set(name string, value []byte) error {
 		var errs []error
 		for _, s := range users(st, name) {
 			if st.Problem(conf.KindService, s) == nil {
-				errs = append(errs, p.services.RestartService(s, true))
+				errs = append(errs, p.services.RestartService(s, true, true))
 			}
 		}
 		if err := errors.Join(errs...); err != nil {

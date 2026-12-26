@@ -269,7 +269,7 @@ func (s *Server) detach(r *http.Request) (any, error) {
 
 // restartService restarts the units of a service, or starts them.
 func (s *Server) restartService(r *http.Request) (any, error) {
-	return nil, s.Objects.RestartService(r.PathValue("name"), false)
+	return nil, s.Objects.RestartService(r.PathValue("name"), false, true)
 }
 
 // unitConfig answers `cradle run`, which starts unit kind/name, with every

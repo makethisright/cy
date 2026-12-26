@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -258,6 +259,49 @@ func TestRestartService(t *testing.T) {
 		if got := refused(t, s, "POST", "/v1/objects/service/"+name+"/restart", nil); !strings.Contains(got, want) {
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestServiceUnits(t *testing.T) {
+	s := testServer(t)
+	save(t, s, core.Change{AddTenants: []string{"acme"}})
+	add(t, s, conf.KindService, "prefab", "Type=echo")
+	add(t, s, conf.KindService, "own", "Unit=a.service", "Unit=b.service")
+	add(t, s, conf.KindService, "lan", "Kind=direct")
+	add(t, s, conf.KindService, "other.acme", "Type=echo")
+	s.Objects.States = func(units ...string) (out []string, err error) {
+		for _, u := range units {
+			out = append(out, "is "+u)
+		}
+		return out, nil
+	}
+	got, err := s.Objects.ServiceUnits(conf.DefaultTenant)
+	want := map[string][]core.Unit{
+		"prefab": {{Name: "cradle-service@prefab.service", State: "is cradle-service@prefab.service"}},
+		"own":    {{Name: "a.service", State: "is a.service"}, {Name: "b.service", State: "is b.service"}},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%v, %v; want %v", got, err, want)
+	}
+}
+
+// Without wait, systemd does it in the background.
+func TestBoxUnits(t *testing.T) {
+	s := testServer(t)
+	f := fakeSystemctl(s)
+	for _, path := range []string{"start", "stop", "restart"} {
+		mustCall(t, handler(s), "POST", "/v1/boxes/a/"+path, nil, nil)
+	}
+	if err := errors.Join(s.Boxes.Start("a", false), s.Boxes.Stop("a", false), s.Boxes.Restart("a", false)); err != nil {
+		t.Error(err)
+	}
+	const unit = " cradle-box@a.service"
+	want := []string{"start" + unit, "stop" + unit, "restart" + unit, "start --no-block" + unit, "stop --no-block" + unit, "restart --no-block" + unit}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("systemctl %q, want %q", f.calls, want)
+	}
+	if err := s.Boxes.Start("nope", false); err == nil || len(f.calls) != len(want) {
+		t.Errorf("started a box that isn't there: %v, %q", err, f.calls)
 	}
 }
 

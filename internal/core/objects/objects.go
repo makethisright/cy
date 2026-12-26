@@ -31,6 +31,7 @@ type Objects struct {
 	Zones     string      // where the resolvers' zones go: dns.Dir
 	Cradle    string      // the binary that the units run
 	Systemctl units.Systemctl
+	States    func(units ...string) ([]string, error) // units.States
 
 	observers []core.Observer
 
@@ -315,7 +316,7 @@ func (o *Objects) updateService(before []*conf.Config, after *conf.Config, name 
 
 // RestartService is core.Services.RestartService. It can run while a change
 // does, or in View.
-func (o *Objects) RestartService(name string, onlyRunning bool) error {
+func (o *Objects) RestartService(name string, onlyRunning, wait bool) error {
 	st, err := o.State.Load()
 	if err != nil {
 		return err
@@ -334,7 +335,33 @@ func (o *Objects) RestartService(name string, onlyRunning bool) error {
 	if onlyRunning {
 		verb = "try-restart"
 	}
-	return o.Systemctl(append([]string{verb}, units.OfService(s)...)...)
+	return o.Systemctl.Do(verb, wait, units.OfService(s)...)
+}
+
+// ServiceUnits is core.Services.ServiceUnits.
+func (o *Objects) ServiceUnits(tenant string) (map[string][]core.Unit, error) {
+	st, err := o.State.Load()
+	if err != nil {
+		return nil, err
+	}
+	var services, names []string // of each unit
+	for name, s := range st.Config.Services {
+		if conf.TenantOf(name) != tenant {
+			continue
+		}
+		for _, u := range units.OfService(s) {
+			services, names = append(services, name), append(names, u)
+		}
+	}
+	states, err := o.States(names...)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]core.Unit{}
+	for i, s := range services {
+		out[s] = append(out[s], core.Unit{Name: names[i], State: states[i]})
+	}
+	return out, nil
 }
 
 var (

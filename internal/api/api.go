@@ -243,12 +243,13 @@ type Host struct {
 const (
 	Open    = "open"    // open exposed ports
 	Approve = "approve" // approve the access requests of Tenant's boxes
+	Admin   = "admin"   // use Tenant's admin panel
 )
 
 // Allow is what someone may do: for every box of Tenant, or for Box (a full
 // name, which says the tenant), or for one named port of it, which is exposed
-// at each of Endpoints. Approve is only for a tenant, and at the endpoint of
-// the daemon's pages.
+// at each of Endpoints. Approve and Admin are only for a tenant, and at the
+// endpoint of the daemon's pages.
 type Allow struct {
 	Action    string    `json:"action,omitempty"` // empty: Open
 	Tenant    string    `json:"tenant,omitempty"`

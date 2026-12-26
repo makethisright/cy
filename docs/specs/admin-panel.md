@@ -208,8 +208,8 @@ Without `Secrets`, the panel makes no services.
 
 The core has to grow, because only `internal/server` can start and stop units now, and nothing reports the state of a service:
 
-- `core.Boxes` gets `Start`, `Stop` and `Restart`.
-- A new `core.Services` restarts a service, and has the state of its units.
+- `core.Boxes` gets `Start`, `Stop` and `Restart`, which can also return without waiting for systemd.
+- A new `core.Services` restarts a service, and has the state of the units of a tenant's services. It asks systemd for all of them at once.
 - `conf` accepts `secret:<name>` where a type takes a file, and turns it into the path in the tenant's directory. Whether the secret exists is checked by the plugin, as an observer.
 
 `internal/server` then uses these as well.

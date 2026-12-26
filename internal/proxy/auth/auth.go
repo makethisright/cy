@@ -54,6 +54,7 @@ type Identity struct {
 const (
 	Open    = "open"    // open exposed ports
 	Approve = "approve" // approve the access requests of the tenant's boxes
+	Admin   = "admin"   // use the tenant's admin panel
 )
 
 // Grant lets an identity do something at an endpoint: for every box of the
