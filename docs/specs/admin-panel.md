@@ -2,7 +2,7 @@
 
 Status: **implemented**. See [Admin Panel](../admin-panel.md) for usage.
 
-A page on the root domain shows a tenant's endpoints, boxes, networks, services, and routes as a graph. It shows broken objects and missing routes, and lets an admin change routes, manage prefab services and secrets, and start, stop, or restart boxes and services.
+A page on the root domain shows a tenant's endpoints, boxes, networks, services, and routes as a graph. It shows broken objects and missing routes, and lets an admin change routes, manage boxes, prefab services and secrets, and start, stop, or restart boxes and services.
 
 ## Goals
 
@@ -12,7 +12,7 @@ A page on the root domain shows a tenant's endpoints, boxes, networks, services,
 - An admin makes a prefab service in one form, and types its secret into it. They need no shell on the host, and can't reach any other file there.
 - The panel is a plugin. The core doesn't import it, and it works without other plugins except the proxy plugin for authentication.
 
-Not in v1: making, changing or removing boxes, networks, and services with `Unit=` or `Exit=`, exposing ports, logs, a terminal, live traffic, and a layout that you arrange and save.
+Not in v1: making, changing or removing networks, and services with `Unit=` or `Exit=`, exposing ports, logs, a terminal, live traffic, and a layout that you arrange and save.
 
 ## The graph
 
@@ -86,6 +86,7 @@ This is a warning rather than an error because the service must exist before it 
 | Remove a name from an edge | `cradle detach` |
 | Start, stop or restart a box | `cradle start`, `stop`, `restart` |
 | Restart a service | `cradle service restart` |
+| Make, change or remove a box | `cradle new`, `set`, `rm` |
 | Make, change or remove a service with `Type=` | `cradle service new`, `set`, `rm` |
 | Set or remove a secret | `cradle secret set`, `rm` |
 
@@ -105,6 +106,19 @@ The form is generated from `ServiceType.Settings`, like the CLI flags, so new ty
 - the networks that can use it.
 
 The daemon saves the secret first, then applies the service and its routes in one change. The form only adds new secrets and never replaces existing ones. If the change fails, the daemon deletes the new secret. Because the service and its routes are saved together, it starts with its upstream route in place.
+
+### Making a box
+
+The form has a name, a network, and the settings of `cradle new`. It can also start the box. The network has to exist.
+
+- A change contains only the settings that were edited, so it keeps what the CLI changed meanwhile. A running box gets its new settings when it restarts, and the page says so.
+- The page never gets the value of an `Env=` variable. A change has only the variables that were edited or removed.
+- If the root disk is from another image than `Image=`, the next start replaces it, unless `Root=` or the image's label is `keep`. The page shows this before it saves a new `Image=` or `Root=`.
+- Only a stopped box can be removed, because a stop can take longer than the proxy waits. Its disks, credentials and grants stay, unless the visitor chooses to destroy them, as with `cradle rm --purge`. If this fails, the disks may be destroyed already, so the answer contains that, and the box can be removed again.
+
+### Routes as a list
+
+**Routes** has the exposed ports with their URLs, as `cradle routes` prints them, and all routes between networks and services. The details of a box also have the routes of its network.
 
 ## Secrets
 
@@ -161,11 +175,15 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 
 - For services, the panel accepts only `Type=` and that type's settings, and only `secret:<name>` for file settings. The daemon enforces this on the server side.
 - Services with `Unit=`, `Exit=`, or a host file path are read-only.
+- For boxes, the panel accepts only settings that stay inside the box, and no path of the host for `Image=`. A box that has one keeps it until its image is changed.
 - The panel rejects changes to endpoint rules, which expose ports.
 - It shows the names of `Env=` variables without their values, and `ValueFile=` as `secret:<name>` or a path, never the content.
 
 ### New risks
 
+- An admin can run any image in a box of the tenant. Such an image can read the [credentials](../boxes-and-runtimes.md#credentials) of the tenant, and use as many CPUs and as much memory and disk as the admin gives it. There are no limits for a tenant.
+- All tenants share the unpacked images, by image ID. `cradle` compares each layer with the digests in the image's config, so that an image can't have the ID of another one with different files.
+- The host downloads the image, so an admin can make it send `GET` requests to any address that it reaches, also in its local network and on the host itself, with an image reference or with redirects from a registry of their own. The error has the status of the answer and the code of a registry's error, but no other content. That is only in the box's log on the host. If root on the host is logged in to a registry, the admin can use the private images there.
 - Unlike the other pages on the same origin (login and approvals), the panel runs JavaScript. An injected script could use the user's session across all of them. Only the panel sets `script-src 'self'`, `connect-src 'self'`, and `style-src 'self'`. Inline scripts, inline styles, and framing are disallowed, and box-controlled strings such as errors are rendered as plain text.
 - The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new secrets as they are submitted.
 
@@ -207,6 +225,7 @@ Without `Secrets`, the panel makes no services.
 | `GET /graph?tenant=<t>` | The nodes, edges and problems. |
 | `POST /routes` | Adds and removes routes with `Firewall.Set`. |
 | `POST /services`, `POST /services/{name}`, `POST /services/{name}/remove` | Makes, changes or removes a prefab. |
+| `POST /boxes`, `POST /boxes/{name}`, `POST /boxes/{name}/remove` | Makes, changes or removes a box. |
 | `POST /secrets`, `POST /secrets/{name}`, `POST /secrets/{name}/remove` | Adds, replaces or removes a secret. The value is in the body, never in a URL. |
 | `POST /boxes/{name}/{action}`, `POST /services/{name}/restart` | The other actions. |
 
@@ -228,6 +247,7 @@ Each step was one PR, and works on its own:
 4. The panel with the graph and the problems, without actions.
 5. The actions for routes, boxes and restarts.
 6. Making services and setting secrets in the panel.
+7. Making, changing and removing boxes, and the list of routes.
 
 ## Acceptance tests
 
@@ -246,3 +266,6 @@ Each step was one PR, and works on its own:
 13. A service can't use a secret of another tenant.
 14. No response, log line, unit file or command line contains the value of a secret.
 15. After replacing a secret, the upstream receives the new value.
+16. A box made in the panel starts, and `cradle show` prints its settings.
+17. The panel API rejects a path for a box's `Image=`, and removing a box that isn't stopped.
+18. Changing a box keeps the values of the `Env=` variables that weren't edited, and no response contains them.

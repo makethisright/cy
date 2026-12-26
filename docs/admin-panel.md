@@ -1,6 +1,6 @@
 # Admin Panel
 
-The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can change routes, manage prefab services and secrets, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
+The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, routes, prefab services and secrets, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
 
 The panel is served at `https://<root domain>/__cradle/panel` on the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli) endpoint. The NixOS module sets `--pages` to the endpoint of `proxy.domain`.
 
@@ -13,6 +13,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 - Traffic flows from left to right. A dashed red line marks a missing route or an unserved port. A thick line is a `default` route, and an orange line is a public port.
 - Select a node or line to see its settings and highlight everything upstream and downstream of it.
 - **List** shows the same information as text. Phones open in **List** view by default.
+- **Routes** lists the exposed ports with their URLs, and all routes of networks and services. The details of a box also show the routes of its network.
 - The page refreshes the graph every **5 seconds** while visible. Dragged nodes reset their position on reload.
 
 ## Actions
@@ -20,7 +21,9 @@ Open the printed login link once in each browser that uses the panel. The token 
 | To | Do this |
 | :--- | :--- |
 | Add a route, or move one to another service | Drag from the square on a network or service to a service, or select the node and click **Add route**. |
-| Remove a route | Select the line, network, or service, then click **Remove** next to the name. |
+| Remove a route | Open **Routes**, or select the line, network, or service. Then click **Remove** next to the name. |
+| Make a box | Click **New box**. |
+| Change or remove a box | Select the box. |
 | Start, stop or restart a box | Select the box. |
 | Restart a service with `Type=` or `Unit=` | Select the service. |
 | Make a service with `Type=` | Click **New service**. |
@@ -33,6 +36,17 @@ Open the printed login link once in each browser that uses the panel. The token 
 - If a route has changed since you opened the dialog, nothing is saved, and you see the new graph.
 - Start, stop, and restart actions run in the background after the request returns. The graph shows the resulting state.
 - The page can't expose ports.
+
+### Boxes
+
+**New box** takes the [settings](configuration.md#configuration-keys) of `cradle new`. The network has to exist: make one with `cradle network new`.
+
+- A running box gets changed settings when it restarts.
+- If the root disk is from another image than `Image=`, the next start replaces it, unless `Root=` or the image's label is `keep`. See [Reseeding](boxes-and-runtimes.md#reseeding).
+- The page never receives the values of `Env=` variables. A variable keeps its value unless you enter a new one.
+- `Image=` has to be from a registry. Only `cradle` can use an image file on the host.
+- Only a stopped box can be removed. Its disks, credentials and the grants for the whole box stay, unless you choose to destroy them, as with `cradle rm --purge`.
+- Whoever has the `admin` grant can run any image, with as many CPUs and as much memory and disk as they enter. The box can use the tenant's [credentials](boxes-and-runtimes.md#credentials). The host downloads the image with root's registry logins, so they can make the host send requests to any address.
 
 ### Services
 

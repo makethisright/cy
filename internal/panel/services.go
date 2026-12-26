@@ -63,8 +63,9 @@ func (p *Plugin) addService(r *http.Request, by map[string]string) error {
 		return err
 	}
 	err = p.save(req.Tenant, req.Secrets, func(st *core.State) (core.Change, error) {
-		if _, err := st.Object(o.Kind, o.Name); err == nil {
-			return core.Change{}, fmt.Errorf("%s already exists", conf.Label(o.Kind, o.Name))
+		c, err := addNew(st, o)
+		if err != nil {
+			return c, err
 		}
 		via := conf.FullName(req.Via, req.Tenant)
 		exit, err := st.Object(conf.KindService, via)
@@ -72,7 +73,7 @@ func (p *Plugin) addService(r *http.Request, by map[string]string) error {
 			return core.Change{}, err
 		}
 		exit.Name = via
-		c := core.Change{Put: []conf.Object{o}, AddRules: []core.Rule{route(o.Kind, o.Name, exit)}}
+		c.AddRules = []core.Rule{route(o.Kind, o.Name, exit)}
 		for _, n := range req.Networks {
 			c.AddRules = append(c.AddRules, route(conf.KindNetwork, conf.FullName(n, req.Tenant), o))
 		}

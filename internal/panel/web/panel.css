@@ -78,6 +78,9 @@ a { color: var(--info-text); }
 .form :is(p, ul) { margin: 0; padding: 0; list-style: none; }
 .form fieldset { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
 .form legend { padding: 0 0 var(--space-2); }
+.form summary { cursor: pointer; }
+.form details[open] summary { margin-bottom: var(--space-4); }
+.variable { display: grid; grid-template-columns: 1fr 1fr auto; align-items: center; gap: var(--space-3); }
 
 .list { display: grid; gap: var(--space-8); padding: var(--space-6); }
 .list h2 { margin-bottom: var(--space-2) !important; }

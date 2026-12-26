@@ -129,7 +129,7 @@ func TestGraph(t *testing.T) {
 	want := Graph{
 		Tenants: []string{"acme", "default"}, Tenant: "acme",
 		Nodes: []*Node{
-			{ID: "box:other.acme", Kind: "box", Name: "other", Status: "stopped", Detail: got.Nodes[0].Detail, Settings: []api.Setting{{Key: "Image", Value: "i"}, {Key: "Network", Value: "dev"}}, Actions: []string{"start"}},
+			{ID: "box:other.acme", Kind: "box", Name: "other", Status: "stopped", Detail: got.Nodes[0].Detail, Settings: []api.Setting{{Key: "Image", Value: "i"}, {Key: "Network", Value: "dev"}}, Actions: []string{"start", "edit", "remove"}},
 			{ID: "network:dev.acme", Kind: "network", Name: "dev", Detail: "sealed", Actions: []string{"route"}},
 			{ID: "service:direct.acme", Kind: "service", Name: "direct", Detail: "internet", Route: "default", Direct: true},
 		},

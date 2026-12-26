@@ -176,7 +176,10 @@ func TestServiceWithPath(t *testing.T) {
 		}
 	}
 	for _, n := range graphOf(t, h, "default").Nodes {
-		if got := slices.Contains(n.Actions, actionEdit); got != (n.Name == "api" && n.Kind == conf.KindService) {
+		if n.Kind != conf.KindService {
+			continue
+		}
+		if got := slices.Contains(n.Actions, actionEdit); got != (n.Name == "api") {
 			t.Errorf("%s: %q", n.ID, n.Actions)
 		}
 	}
