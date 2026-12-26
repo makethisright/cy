@@ -43,6 +43,8 @@ a { color: var(--info-text); }
 .details__summary { color: var(--ink-muted); font: 400 13px/18px var(--font-mono); min-width: 0; }
 .details__section { padding-top: var(--space-4); border-top: var(--stroke-hair) solid var(--hairline); }
 .details h3.cy-mark { margin-bottom: var(--space-2); }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+.section-head h3.cy-mark { margin-bottom: 0; }
 .edge-list { display: grid; gap: var(--space-3); }
 .edge-item { display: grid; gap: var(--space-1); }
 .edge-item__head { display: flex; align-items: center; gap: var(--space-2); }
@@ -136,10 +138,60 @@ a { color: var(--info-text); }
 .list { display: grid; gap: var(--space-8); padding: var(--space-6); }
 .list section { display: grid; gap: var(--space-3); }
 .list .actions { margin: 0; }
+.subhead { color: var(--ink-muted); font-size: 13px; }
+.empty-state { padding: var(--space-4); border: var(--stroke-hair) dashed var(--hairline); color: var(--ink-muted); font: 400 13px/20px var(--font-mono); }
 .leads-list { display: grid; gap: var(--space-2); }
 .leads-item { display: flex; align-items: baseline; gap: var(--space-2); }
 .leads-item .cy-icon { align-self: center; color: var(--ink-muted); }
 .problem { display: block; margin-top: var(--space-1); }
+
+/* Docked box shell (adapted from pi-web-cyac) */
+.tty {
+  position: relative; flex: 0 1 auto;
+  display: flex; flex-direction: column; min-height: 120px; max-height: calc(100vh - 160px);
+  border-top: var(--stroke-rule) solid var(--line-strong);
+  background: var(--bg);
+}
+.split:has(+ .tty) { min-height: 120px; }
+.tty:focus-within { border-top-color: var(--accent); }
+.tty__grip {
+  position: absolute; top: -6px; left: 0; right: 0; height: 10px; z-index: 2;
+  cursor: row-resize; touch-action: none;
+}
+.tty__head {
+  flex: none; display: flex; align-items: center; gap: var(--space-3);
+  min-height: 32px; padding: 0 var(--space-2) 0 var(--space-6);
+  border-bottom: var(--stroke-hair) solid var(--hairline);
+  background: var(--surface);
+}
+.tty__code, .tty__cwd {
+  font-family: var(--font-mono); font-size: 11px; line-height: 14px; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.tty__code { color: var(--ink); font-weight: 500; }
+.tty__cwd { color: var(--ink-muted); text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+.tty__actions { flex: none; display: flex; gap: var(--space-1); }
+.tty__error {
+  flex: none; display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-1) var(--space-6);
+  border-bottom: var(--stroke-hair) solid var(--hairline);
+  color: var(--alert-text); font: 400 12px/16px var(--font-mono);
+}
+.tty__screen { flex: 1 1 auto; min-height: 0; padding: var(--space-2) 0 0 var(--space-6); overflow: hidden; }
+.tty__screen .xterm { height: 100%; }
+.tty__screen .xterm-viewport { background: transparent !important; }
+.tty__keys { display: none; }
+@media (any-pointer: coarse) {
+  .tty__keys {
+    flex: none; display: flex; gap: var(--space-1); overflow-x: auto;
+    padding: var(--space-1) var(--space-2); border-top: var(--stroke-hair) solid var(--hairline);
+    background: var(--surface);
+  }
+  .tty__key {
+    flex: none; min-width: 40px; height: 32px; padding: 0 var(--space-2);
+    border: var(--stroke-hair) solid var(--line-strong); background: var(--bg); color: var(--ink);
+    font: 400 12px/1 var(--font-mono); cursor: pointer;
+  }
+}
 
 @media (max-width: 800px) {
   #panel { height: auto; min-height: 100%; }

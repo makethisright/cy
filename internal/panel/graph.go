@@ -28,6 +28,8 @@ type Graph struct {
 	Secrets []api.Secret       `json:"secrets"`
 	// Credentials are those of the tenant and its boxes, or nil if unavailable.
 	Credentials []api.Credential `json:"credentials"`
+	// Endpoints are the proxy endpoint names available for exposing ports.
+	Endpoints []string `json:"endpoints,omitempty"`
 }
 
 // The kinds of a Node are those of a core.Ref, and:
@@ -51,6 +53,8 @@ type Node struct {
 	Credentials []api.CredentialSlot `json:"credentials,omitzero"`
 	// Metrics is the latest sample from a running box's guest agent.
 	Metrics *api.Metrics `json:"metrics,omitempty"`
+	// ImagePorts are ports declared by the box's image (latent until exposed).
+	ImagePorts map[string]int `json:"imagePorts,omitempty"`
 }
 
 // The kinds of an Edge.
@@ -85,7 +89,7 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Graph{Tenant: tenant, DefaultImage: conf.DefaultImage, Nodes: []*Node{}, Edges: []*Edge{}}
+	g := &Graph{Tenant: tenant, DefaultImage: conf.DefaultImage, Nodes: []*Node{}, Edges: []*Edge{}, Endpoints: p.endpoints()}
 	boxes, err := p.boxes.List(tenant)
 	if err != nil {
 		slog.Error("the admin panel: listing the boxes", "error", err)
@@ -144,6 +148,9 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 		case conf.KindBox:
 			if i := slices.IndexFunc(boxes, func(b api.Box) bool { return b.Name == o.Name }); i >= 0 {
 				describeBox(n, boxes[i])
+			}
+			if img := p.boxes.Image(o.Name); img != nil && len(img.Expose) > 0 {
+				n.ImagePorts = img.Expose
 			}
 			n.Actions = append(n.Actions, actionEdit, actionRemove)
 			if p.creds != nil {

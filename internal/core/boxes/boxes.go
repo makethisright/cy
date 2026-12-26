@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os/exec"
 	"slices"
 	"sync"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/sh"
 	"github.com/makethisright/cradle/internal/units"
 )
 
@@ -183,6 +185,20 @@ func (b *Boxes) Metrics(name string) (m api.Metrics, err error) {
 		return err
 	})
 	return m, err
+}
+
+func (b *Boxes) Command(name string, args []string, root bool, term string) (cmd *exec.Cmd, err error) {
+	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {
+		if img := b.Run.Image(name); img != nil && img.User != "" && !root {
+			args = []string{"runuser", "--pty", "-l", img.User, "-c", sh.Quote(args)}
+		}
+		if term != "" {
+			args = append([]string{"env", "TERM=" + term}, args...)
+		}
+		cmd, err = rt.Command(vm, args)
+		return err
+	})
+	return cmd, err
 }
 
 func (b *Boxes) BalloonInfo(name string) (info driver.BalloonInfo, err error) {

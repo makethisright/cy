@@ -123,6 +123,15 @@ func (p *Plugin) Admin(r *http.Request) (map[string]string, error) {
 	return p.allowed(r, auth.Admin)
 }
 
+// Endpoints returns the configured endpoint names in priority order.
+func (p *Plugin) Endpoints() []string {
+	out := make([]string, len(p.endpoints))
+	for i, e := range p.endpoints {
+		out[i] = e.Name
+	}
+	return out
+}
+
 // allowed returns the caller identity for each tenant where they hold a live
 // grant for action.
 func (p *Plugin) allowed(r *http.Request, action string) (map[string]string, error) {

@@ -81,7 +81,7 @@ cradle grant rm <id>
 ```
 
 - `cradle token create` makes a token with one grant for each `--endpoint`. Without `--endpoint`, it uses the daemon's first endpoint, or the `--pages` endpoint for `--allow approve` and `--allow admin`. `cradle grant add` gives it more. These end with the token at the latest.
-- A grant with `--allow admin` is for a tenant's [admin panel](admin-panel.md). It opens no hosts and approves no requests.
+- A grant with `--allow admin` is for a tenant's [admin panel](admin-panel.md). It opens no hosts and approves no requests by itself, but the panel has a shell in each box and can make ports public.
 - `cradle grant add <method>:<who>` takes any identity, for login methods that are added to the proxy.
 - A grant for a port needs the port to be exposed at that endpoint. `unexpose` deletes it, and so does an `expose` that moves the port to another endpoint. Exposing the port again doesn't bring the grant back. Grants for a box stay until `cradle rm --purge`, and a tenant with grants can't be removed.
 - A token is deleted with its last grant.
