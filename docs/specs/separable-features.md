@@ -134,7 +134,7 @@ type Services interface {
 	// onlyRunning, it leaves those that don't run. wait is as for Boxes.Start.
 	RestartService(service string, onlyRunning, wait bool) error
 	// ServiceUnits returns the units of the tenant's services, by service. One
-	// without units isn't in it.
+	// that has no units or can't be used isn't in it.
 	ServiceUnits(tenant string) (map[string][]Unit, error)
 }
 
@@ -502,7 +502,7 @@ cradle daemon --endpoint local=https://boxes.internal --endpoint public=https://
 
 No code compares an endpoint's name:
 
-- The first `--endpoint` is the default of `cradle expose` and `cradle token create`. With `--allow approve`, the default is the endpoint of `--pages`.
+- The first `--endpoint` is the default of `cradle expose` and `cradle token create`. With `--allow approve` or `admin`, the default is the endpoint of `--pages`.
 - `--pages <endpoint>` is where plugins serve their pages. The links of the others refuse `Pages`. Without `--pages`, there are none. The approval page is therefore not on the internet unless you say so. The NixOS module uses the endpoint of `proxy.domain`, if that is set.
 
 This removes `MultiBackend`, `TunnelBackend`, `Connector`, `/v1/endpoints`, the attach and detach calls, and every `Edge` and `Peer` field.

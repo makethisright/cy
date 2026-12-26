@@ -30,7 +30,7 @@ func States(units ...string) ([]string, error) {
 	if len(units) == 0 {
 		return nil, nil
 	}
-	out, err := sh.Output("systemctl", append([]string{"show", "--property=ActiveState", "--value", "--"}, units...)...)
+	out, err := sh.Output("systemctl", append([]string{"show", "--property=ActiveState", "--value"}, units...)...)
 	if err != nil {
 		return nil, err
 	}

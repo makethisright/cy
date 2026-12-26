@@ -98,7 +98,7 @@ type Services interface {
 	// onlyRunning, it leaves those that don't run. wait is as for Boxes.Start.
 	RestartService(service string, onlyRunning, wait bool) error
 	// ServiceUnits returns the units of the tenant's services, by service. One
-	// without units isn't in it.
+	// that has no units or can't be used isn't in it.
 	ServiceUnits(tenant string) (map[string][]Unit, error)
 }
 

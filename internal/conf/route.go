@@ -58,8 +58,11 @@ func VIPAddr(index int) netip.Addr {
 var (
 	ifname   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 	hostname = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\-]+(@[A-Za-z0-9:_.\\-]+)?\.service$`)
+	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\][A-Za-z0-9:_.\\-]*(@[A-Za-z0-9:_.\\-]+)?\.service$`)
 )
+
+// maxUnitName is the length up to which systemd accepts a unit's name.
+const maxUnitName = 255
 
 // DefaultRoute is what a Route= for everything else has as its name.
 const DefaultRoute = "default"
@@ -230,7 +233,7 @@ func (c *Config) parseService(name string, ref func(string) string, f *fields, t
 		return bad("Kind", kind, "want direct, or no Kind=")
 	}
 	for i, u := range s.Units {
-		if !unitName.MatchString(u) {
+		if !unitName.MatchString(u) || len(u) > maxUnitName {
 			return bad("Unit", u, "want a .service unit; a template needs an instance")
 		}
 		if strings.HasPrefix(u, "cradle-service@") {

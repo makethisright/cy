@@ -46,15 +46,15 @@ func tokenCmd() *cobra.Command {
 	var note string
 	create := &cobra.Command{
 		Use:   "create (--tenant <tenant> | <box> [<pname>] | --allow approve|admin [--tenant <tenant>])",
-		Short: "Make a token for every box of a tenant, a box, or one named port of it, or for approving requests",
+		Short: "Make a token for every box of a tenant, a box, or one named port of it, or for approving requests or the admin panel",
 		Long: `Makes a token for every box of the tenant, a box, or one named port of it.
 It expires in ` + defaultExpiry + ` unless --expires says otherwise. cradle grant add
 gives it more grants.
 
 With --allow approve, the token opens no hosts. Whoever has it can approve and
 revoke the access that boxes of the tenant (default: the context's)
-request. With --allow admin, they can use the tenant's admin panel instead.
-Don't store either in a box.`,
+request. With --allow admin, they can use the tenant's admin panel instead,
+which is still to come. Don't store either in a box.`,
 		Args:              cobra.MaximumNArgs(2),
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
