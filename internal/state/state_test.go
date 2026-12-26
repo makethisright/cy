@@ -2,6 +2,7 @@ package state
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
-	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func none(string, string) bool { return false }
@@ -105,12 +105,19 @@ func TestReopen(t *testing.T) {
 	if got := load(t, s).Tenants; !slices.Equal(got, []string{"default", "lab"}) {
 		t.Errorf("tenants %v", got)
 	}
-	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
-		t.Fatal(err)
-	}
 	s.Close()
-	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "newer cradle") {
-		t.Errorf("opened a newer version: %v", err)
+	for version, want := range map[int]string{schemaVersion - 1: "older cradle", schemaVersion + 1: "newer cradle"} {
+		db, err := sql.Open("sqlite", "file:"+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if _, err := Open(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("opened version %d: %v", version, err)
+		}
 	}
 }
 
@@ -191,19 +198,44 @@ func TestTenants(t *testing.T) {
 	}
 }
 
-func TestSaveExposed(t *testing.T) {
-	s := open(t, nil)
-	r := proxy.Route{Ports: map[string]int{"web": 80}}
-	if err := s.SaveExposed("a", &r); err != nil {
-		t.Fatal(err)
+func TestRules(t *testing.T) {
+	s := open(t, append(slices.Clone(objs), conf.Object{Kind: conf.KindService, Name: "vpn", Settings: []conf.Setting{{Key: "Driver", Value: "wireguard"}}}))
+	route := func(name, service string) core.Rule {
+		return core.Rule{From: core.Ref{Kind: conf.KindNetwork, Name: "dev"}, Name: name, To: core.Ref{Kind: conf.KindService, Name: service}}
 	}
-	if got, _ := s.Exposed(); !reflect.DeepEqual(got, map[string]proxy.Route{"a": r}) {
-		t.Errorf("got %v", got)
+	web := func(port int) core.Rule { return core.Expose("local", "web", "web", port, false) }
+	direct := route(conf.DefaultRoute, "direct")
+
+	for _, tc := range []struct {
+		name        string
+		add, remove []core.Rule
+		err         string
+		want        []core.Rule
+	}{
+		{"add", []core.Rule{web(80), route("a.com", "direct")}, nil, "", []core.Rule{direct, route("a.com", "direct"), web(80)}},
+		{"add again", []core.Rule{web(80), direct}, nil, "", []core.Rule{direct, route("a.com", "direct"), web(80)}},
+		{"another port", []core.Rule{web(81)}, nil, "already has a rule for web", nil},
+		{"another service", []core.Rule{route("a.com", "vpn")}, nil, "already has a rule for a.com, to service:direct", nil},
+		{"another spelling", []core.Rule{route("A.com", "vpn")}, nil, "can't have a rule", nil},
+		{"no box", []core.Rule{core.Expose("local", "nope", "web", 80, false)}, nil, `no box "nope"`, nil},
+		{"no port", []core.Rule{web(0)}, []core.Rule{web(80)}, "need a port", nil},
+		{"no service", []core.Rule{route("b.com", "nope")}, nil, "nope", nil},
+		{"replace", []core.Rule{web(81)}, []core.Rule{web(80), route("a.com", "direct")}, "", []core.Rule{direct, web(81)}},
+		{"remove what isn't there", nil, []core.Rule{web(80), route("a.com", "vpn")}, "", []core.Rule{direct, web(81)}},
+	} {
+		_, err := s.Change(none, core.Change{AddRules: tc.add, RemoveRules: tc.remove})
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%s: %v, want %q", tc.name, err, tc.err)
+			}
+			continue
+		}
+		if got := load(t, s).Rules; err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %+v, %v, want %+v", tc.name, got, err, tc.want)
+		}
 	}
-	if err := s.SaveExposed("a", nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Exposed(); len(got) != 0 {
-		t.Errorf("left %v", got)
+
+	if ev := change(t, s, remove(conf.KindBox, "web")); !slices.Equal(ev.After.Rules, []core.Rule{direct}) || !reflect.DeepEqual(ev.After, load(t, s)) {
+		t.Errorf("after removing the box: %+v", ev.After.Rules)
 	}
 }

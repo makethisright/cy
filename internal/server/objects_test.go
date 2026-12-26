@@ -302,7 +302,7 @@ func TestRemoveBox(t *testing.T) {
 	setUp("a")
 	setUp("b")
 	mustCall(t, h, "DELETE", "/v1/objects/box/b", nil, nil)
-	if _, ok := exposed(t, s)["b"]; ok {
+	if len(exposed(t, s, "b")) > 0 {
 		t.Error("b is still exposed")
 	}
 	if toks, creds := left(); toks != 2 || creds != 2 {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/proxy"
 )
 
@@ -104,8 +105,7 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 		t.Errorf("edge token: %+v", edgeTok)
 	}
 
-	routes := exposed(t, s)
-	info := boxInfoForEndpoints("a", s.Domain, s.activeEndpoints(), routes["a"])
+	info := boxInfoForEndpoints("a", s.Domain, s.activeEndpoints(), exposed(t, s, "a"))
 	if info.Ports["web"].Host != "web.a.perimeter.test" || !reflect.DeepEqual(info.Ports["web"].Hosts, []string{"web.a.perimeter.test", "web.a.x.test"}) {
 		t.Errorf("boxInfo web: %+v", info.Ports["web"])
 	}
@@ -118,14 +118,13 @@ func TestEdgeExposeUnexposeAndTokens(t *testing.T) {
 	}
 
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=web&edge=perimeter", nil, nil)
-	routes = exposed(t, s)
-	if !routes["a"].OnEdge("web", "local") || routes["a"].OnEdge("web", "perimeter") {
-		t.Errorf("web edges after unexpose --edge perimeter: %+v", routes["a"].Edges)
+	web := core.Expose(proxy.LocalEdge, "a", "web", 80, false)
+	if got, want := exposed(t, s, "a"), []core.Rule{core.Expose("perimeter", "a", "api", 3000, false), web}; !slices.Equal(got, want) {
+		t.Errorf("after unexposing web on perimeter: %+v, want %+v", got, want)
 	}
 	mustCall(t, h, "DELETE", "/v1/boxes/a/route?port=api&edge=perimeter", nil, nil)
-	routes = exposed(t, s)
-	if _, ok := routes["a"].Ports["api"]; ok {
-		t.Errorf("perimeter-only api still present: %+v", routes["a"])
+	if got, want := exposed(t, s, "a"), []core.Rule{web}; !slices.Equal(got, want) {
+		t.Errorf("after unexposing api: %+v, want %+v", got, want)
 	}
 
 	mustCall(t, h, "DELETE", "/v1/endpoints/perimeter", nil, nil)
@@ -177,7 +176,7 @@ func TestEdgeValidationLoginAndPortNames(t *testing.T) {
 }
 
 func TestBoxInfoPreferredHost(t *testing.T) {
-	route := proxy.Route{Ports: map[string]int{"web": 8000}, Edges: map[string][]string{"web": {"local", "perimeter"}}}
+	rules := []core.Rule{core.Expose(proxy.LocalEdge, "a", "web", 8000, false), core.Expose("perimeter", "a", "web", 8000, false)}
 	for _, tc := range []struct {
 		name, localDomain, edgeDomain, wantHost string
 		wantHosts                               []string
@@ -193,7 +192,7 @@ func TestBoxInfoPreferredHost(t *testing.T) {
 			{EndpointStatus: api.EndpointStatus{Name: proxy.LocalEdge, Domain: tc.localDomain, Active: true}},
 			{EndpointStatus: api.EndpointStatus{Name: "perimeter", Domain: tc.edgeDomain, Active: true}},
 		}
-		got := boxInfoForEndpoints("a", tc.localDomain, eps, route).Ports["web"]
+		got := boxInfoForEndpoints("a", tc.localDomain, eps, rules).Ports["web"]
 		if got.Host != tc.wantHost || !reflect.DeepEqual(got.Hosts, tc.wantHosts) {
 			t.Errorf("%s: got %+v", tc.name, got)
 		}

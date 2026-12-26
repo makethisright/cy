@@ -134,8 +134,8 @@ func serviceFor(c *conf.Config, n *conf.Network, names []string, service string)
 	return exits[0], nil
 }
 
-// grant is the change of the objects that approving r makes. It fails if r's
-// box has another network now, or if a name got a route.
+// grant is the change that approving r makes. It fails if r's box has another
+// network now, or if a name got a rule.
 func grant(st *core.State, r api.Request) (c core.Change, err error) {
 	box, err := st.Object(conf.KindBox, r.Box)
 	if err != nil {
@@ -144,17 +144,27 @@ func grant(st *core.State, r api.Request) (c core.Change, err error) {
 	if n := box.Get("Network"); len(n) != 1 || conf.FullName(n[0], conf.TenantOf(r.Box)) != r.Network {
 		return c, fmt.Errorf("box %s is no longer in network %s", r.Box, r.Network)
 	}
-	return edit(conf.KindNetwork, r.Network, func(_ *core.State, network *conf.Object) error {
-		if len(network.Get("Route")) == 0 {
-			return fmt.Errorf("network %s is sealed", r.Network)
+	network, err := st.Object(conf.KindNetwork, r.Network)
+	if err != nil {
+		return c, err
+	}
+	rules := core.RouteRules(network)
+	if len(rules) == 0 {
+		return c, fmt.Errorf("network %s is sealed", r.Network)
+	}
+	for _, rule := range rules {
+		if slices.Contains(r.Names, rule.Name) {
+			return c, fmt.Errorf("network %s already has a route for %s, to %s", r.Network, rule.Name, rule.To)
 		}
-		for _, name := range r.Names {
-			if to, ok := network.RouteTo(name); ok {
-				return fmt.Errorf("network %s already has a route for %s, to service %s", r.Network, name, to)
-			}
-		}
-		return network.Attach(conf.NameOf(r.Service), r.Names, false)
-	})(st)
+	}
+	for _, name := range r.Names {
+		c.AddRules = append(c.AddRules, routeRule(r.Network, name, r.Service))
+	}
+	return c, nil
+}
+
+func routeRule(network, name, service string) core.Rule {
+	return core.Rule{From: core.Ref{Kind: conf.KindNetwork, Name: network}, Name: name, To: core.Ref{Kind: conf.KindService, Name: service}}
 }
 
 // question is what the decision model gets.
@@ -176,7 +186,7 @@ type routeTo struct {
 func routesOf(n *conf.Network) []routeTo {
 	out := []routeTo{}
 	for _, r := range n.Routes {
-		out = append(out, routeTo{cmp.Or(r.Name, "default"), conf.NameOf(r.Service)})
+		out = append(out, routeTo{cmp.Or(r.Name, conf.DefaultRoute), conf.NameOf(r.Service)})
 	}
 	return out
 }
@@ -389,7 +399,7 @@ func (s *Server) Page(_ context.Context, tokens []string, id int64) (api.AccessP
 			continue
 		}
 		for _, r := range c.Networks[name].Routes {
-			a := api.Access{Network: name, Service: r.Service, Name: cmp.Or(r.Name, "default")}
+			a := api.Access{Network: name, Service: r.Service, Name: cmp.Or(r.Name, conf.DefaultRoute)}
 			if i := slices.IndexFunc(approvals, func(v api.Access) bool { return sameRoute(v, a) }); i >= 0 {
 				a = approvals[i]
 			}
@@ -435,19 +445,17 @@ func (s *Server) Revoke(_ context.Context, tokens []string, route api.Access) er
 		return err
 	}
 	who := by[conf.TenantOf(route.Network)]
-	_, after, err := core.Update(s.Objects, func(st *core.State) (core.Change, error) {
+	err = core.UpdateRules(s.Firewall, conf.TenantOf(route.Network), func([]core.Rule) (add, remove []core.Rule, err error) {
 		approvals, err := s.State.Approvals()
 		if err != nil {
-			return core.Change{}, err
+			return nil, nil, err
 		}
 		if who == "" || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
-			return core.Change{}, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
+			return nil, nil, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
 		}
-		return edit(conf.KindNetwork, route.Network, func(_ *core.State, network *conf.Object) error {
-			return network.Detach(conf.NameOf(route.Service), []string{route.Name})
-		})(st)
+		return nil, []core.Rule{routeRule(route.Network, route.Name, route.Service)}, nil
 	})
-	if after != nil {
+	if err == nil || errors.Is(err, core.ErrNotApplied) {
 		slog.Info("access revoked", "network", route.Network, "service", route.Service, "name", route.Name, "by", who)
 	}
 	return err

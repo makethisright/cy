@@ -15,6 +15,22 @@ type State struct {
 	Objects  []conf.Object  // by kind and name
 	Config   *conf.Config   // the objects that can be used, with their leases
 	Problems []conf.Problem // why the others can't be
+	Rules    []Rule         // of the objects' routes, and then from endpoints by box and name
+}
+
+// Exposed are the rules from endpoints, to box, or to every box if it is empty.
+func (s *State) Exposed(box string) []Rule { return Exposed(s.Rules, box) }
+
+// Exposed are those of rules that are from an endpoint, to box, or to every box
+// if it is empty.
+func Exposed(rules []Rule, box string) []Rule {
+	var out []Rule
+	for _, r := range rules {
+		if r.From.Kind == KindEndpoint && (box == "" || r.To.Name == box) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Object returns object kind/name as it was declared.

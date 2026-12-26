@@ -60,37 +60,11 @@ const (
 	loginPath = ownPrefix + "login"
 )
 
-// Endpoint names used in Route.Edges and token.Scope.Edges.
+// Endpoint names used in rules (see core.Expose) and token.Scope.Edges.
 const (
 	LocalEdge  = token.DefaultEdge
 	RemoteEdge = "edge"
 )
-
-// Route exposes a box's named ports. Nothing is reachable without one.
-type Route struct {
-	// Ports maps names to ports in the box; see Hosts.
-	Ports map[string]int `json:"ports,omitempty"`
-	// Public names take no token: anyone may use them.
-	Public map[string]bool `json:"public_ports,omitempty"`
-	// Edges maps port names to endpoints ("local", "edge"); absent means ["local"].
-	Edges map[string][]string `json:"edges,omitempty"`
-}
-
-// PortEdges returns the endpoints serving port name, defaulting to ["local"].
-func (r Route) PortEdges(name string) []string {
-	if edges := r.Edges[name]; len(edges) > 0 {
-		return edges
-	}
-	return []string{LocalEdge}
-}
-
-// OnEdge reports whether port name is exposed on edge.
-func (r Route) OnEdge(name, edge string) bool {
-	if edge == "" {
-		edge = LocalEdge
-	}
-	return slices.Contains(r.PortEdges(name), edge)
-}
 
 // Host is where port name of box answers: <name>.<box>.<domain>.
 func Host(name, box, domain string) string {
@@ -106,12 +80,10 @@ type Target struct {
 	Public bool // takes no token
 }
 
-// Source is the daemon's state (see state.Store).
+// Source is the daemon's state (see state.Store): the exposed ports, and the
+// addresses of the boxes.
 type Source interface {
-	// Load returns the objects that can be used, with their addresses.
 	Load() (*core.State, error)
-	// Exposed returns the exposed ports of each box.
-	Exposed() (map[string]Route, error)
 }
 
 // Table is the daemon's list of exposed hosts. The proxy only ever sees
@@ -158,26 +130,14 @@ func (t *Table) Reload() error {
 	if err != nil {
 		return err
 	}
-	exposed, err := t.Source.Exposed()
-	if err != nil {
-		return err
-	}
-	edge := t.edge()
 	hosts := map[string]Target{}
-	for name, r := range exposed {
-		b := st.Config.Boxes[name]
-		if b == nil || !b.Address.IsValid() {
+	for _, r := range st.Exposed("") {
+		b := st.Config.Boxes[r.To.Name]
+		if r.From.Name != t.edge() || b == nil || !b.Address.IsValid() {
 			continue
 		}
-		for pname, port := range r.Ports {
-			if !r.OnEdge(pname, edge) {
-				continue
-			}
-			h, ok := t.hostFor(name, pname)
-			if !ok {
-				continue
-			}
-			hosts[h] = Target{Box: name, Name: pname, Addr: netip.AddrPortFrom(b.Address, uint16(port)), Public: r.Public[pname]}
+		if h, ok := t.hostFor(b.Name, r.Name); ok {
+			hosts[h] = Target{Box: b.Name, Name: r.Name, Addr: netip.AddrPortFrom(b.Address, uint16(r.To.Port)), Public: r.Public}
 		}
 	}
 	t.mu.Lock()

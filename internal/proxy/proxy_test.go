@@ -37,8 +37,8 @@ func dialTestServer(srv *httptest.Server) func(context.Context, string, uint16) 
 
 // source is a Source with boxes at 10.44.0.3 and up.
 type source struct {
-	boxes   []string
-	exposed map[string]Route
+	boxes []string
+	rules []core.Rule
 }
 
 func (s *source) Load() (*core.State, error) {
@@ -46,10 +46,8 @@ func (s *source) Load() (*core.State, error) {
 	for i, b := range s.boxes {
 		c.Boxes[b] = &conf.Box{Name: b, Address: netip.AddrFrom4([4]byte{10, 44, 0, byte(3 + i)})}
 	}
-	return &core.State{Config: c}, nil
+	return &core.State{Config: c, Rules: s.rules}, nil
 }
-
-func (s *source) Exposed() (map[string]Route, error) { return s.exposed, nil }
 
 func startTestBroker(t *testing.T, table *Table, dial func(Target) (net.Conn, error)) string {
 	t.Helper()
@@ -90,12 +88,13 @@ func testGrants() map[string][]Grant {
 // The ports of a box that doesn't exist aren't served. Each named port
 // gets its own host, and the bare box host gets nothing.
 func TestTable(t *testing.T) {
-	src := &source{boxes: []string{"a", "b"}, exposed: map[string]Route{
-		"a":    {Ports: map[string]int{"web": 8080}},
-		"b":    {Ports: map[string]int{"ui": 80, "api": 3000}, Public: map[string]bool{"ui": true}},
-		"gone": {Ports: map[string]int{"web": 80}},
+	src := &source{boxes: []string{"a", "b"}, rules: []core.Rule{
+		core.Expose(LocalEdge, "a", "web", 8080, false),
+		core.Expose(LocalEdge, "b", "ui", 80, true),
+		core.Expose(LocalEdge, "b", "api", 3000, false),
+		core.Expose(LocalEdge, "gone", "web", 80, false),
 	}}
-	s := &Table{Source: src, Domain: "Boxes.Example.com"}
+	s := &Table{Source: src, Domain: "Boxes.Example.com", Edge: LocalEdge}
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +113,7 @@ func TestTable(t *testing.T) {
 		}
 	}
 
-	delete(src.exposed, "a")
+	src.rules = src.rules[1:]
 	s.Reload()
 	if _, ok := s.Lookup("web.a.boxes.example.com"); ok {
 		t.Error("removed route still served")
@@ -753,10 +752,12 @@ func TestLogin(t *testing.T) {
 }
 
 func TestTableEdgeFilter(t *testing.T) {
-	src := &source{boxes: []string{"b"}, exposed: map[string]Route{"b": {
-		Ports: map[string]int{"localonly": 8080, "both": 8081, "edgeonly": 8082},
-		Edges: map[string][]string{"both": {LocalEdge, RemoteEdge}, "edgeonly": {RemoteEdge}},
-	}}}
+	src := &source{boxes: []string{"b"}, rules: []core.Rule{
+		core.Expose(LocalEdge, "b", "localonly", 8080, false),
+		core.Expose(LocalEdge, "b", "both", 8081, false),
+		core.Expose(RemoteEdge, "b", "both", 8081, false),
+		core.Expose(RemoteEdge, "b", "edgeonly", 8082, false),
+	}}
 	store, err := token.Open(filepath.Join(t.TempDir(), "tokens.db"))
 	if err != nil {
 		t.Fatal(err)
