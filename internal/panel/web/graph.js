@@ -74,7 +74,7 @@ export function effects({ nodes, edges }, from, changes) {
       return n.direct && (before > 0) !== (before + added((to) => to === n.id) > 0);
     }),
     cut: members.length > 0 && own > 0 && own + more === 0,
-    restart: own === 0 && more > 0 ? members.filter((n) => n.status && n.status !== "stopped").map((n) => n.name) : [],
+    restart: own === 0 && more > 0 ? members.filter((n) => n.actions?.includes("restart")).map((n) => n.name) : [],
   };
 }
 
