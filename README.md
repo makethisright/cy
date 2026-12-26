@@ -43,7 +43,7 @@ Run `cradle help <command>` for full CLI options, or `cradle completion bash|zsh
 - [Boxes, Disks, and VMs](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, `cradle-init`, shell/console, `box.json`, and credentials.
 - [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, access requests, egress audit, services, the `inject` prefab, WireGuard, and DNS.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, grants and tokens, browser login, ACME, and local CA.
-- [Admin Panel](docs/admin-panel.md) — view a tenant's graph, manage boxes, routes, prefab services, and secrets.
+- [Admin Panel](docs/admin-panel.md) — view a tenant's graph, manage boxes, routes, prefab services, secrets, and credentials.
 - [A Proxy on Another Host](docs/remote-proxy.md) — endpoints, relays, keys, and the cryptographic policy of the tunnel.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 

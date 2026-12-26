@@ -132,15 +132,8 @@ func (p *Plugin) files(box string) ([]core.File, error) {
 	return out, nil
 }
 
-func (p *Plugin) list(r *http.Request) (any, error) {
-	tenant := cmp.Or(r.URL.Query().Get("tenant"), conf.DefaultTenant)
-	st, err := p.objects.Load()
-	if err != nil {
-		return nil, err
-	}
-	if err := st.HasTenant(tenant); err != nil {
-		return nil, err
-	}
+// List describes every credential of tenant and its boxes, without contents.
+func (p *Plugin) List(tenant string) ([]api.Credential, error) {
 	infos, err := p.store.List(tenant)
 	out := []api.Credential{}
 	for _, i := range infos {
@@ -149,24 +142,16 @@ func (p *Plugin) list(r *http.Request) (any, error) {
 	return out, err
 }
 
-// slots lists the credentials box {name}'s image asks for, as its disk was
-// last seeded, and whose each one gets.
-func (p *Plugin) slots(r *http.Request) (any, error) {
-	name := r.PathValue("name")
-	st, err := p.objects.Load()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := st.Box(name); err != nil {
-		return nil, err
-	}
-	img := p.boxes.Image(name)
+// Slots lists the credentials that box's image declares, as its disk was last
+// seeded, and whose each one is. It returns nil if the box has no disk yet.
+func (p *Plugin) Slots(box string) ([]api.CredentialSlot, error) {
+	img := p.boxes.Image(box)
 	if img == nil {
-		return nil, fmt.Errorf("box %s isn't seeded yet: its image's credentials are read on its first start", name)
+		return nil, nil
 	}
 	out := []api.CredentialSlot{}
 	for _, c := range img.Credentials {
-		sc, ok, err := p.store.Which(conf.TenantOf(name), name, c)
+		sc, ok, err := p.store.Which(conf.TenantOf(box), box, c)
 		if err != nil {
 			return nil, err
 		}
@@ -182,12 +167,54 @@ func (p *Plugin) slots(r *http.Request) (any, error) {
 	return out, nil
 }
 
+// Set stores a credential of box, or of every box of tenant if box is empty.
+// It fails if there is one already, unless replace is set.
+func (p *Plugin) Set(tenant, box, name string, value []byte, replace bool) error {
+	return p.change(tenant, box, func(sc Scope) error {
+		if _, err := p.store.Get(sc, name); err == nil && !replace {
+			return fmt.Errorf("%s already has credential %s", sc, name)
+		}
+		return p.store.Set(sc, name, value)
+	})
+}
+
+// Remove deletes a credential of box, or of tenant if box is empty.
+func (p *Plugin) Remove(tenant, box, name string) error {
+	return p.change(tenant, box, func(sc Scope) error { return p.store.Remove(sc, name) })
+}
+
+func (p *Plugin) list(r *http.Request) (any, error) {
+	tenant := cmp.Or(r.URL.Query().Get("tenant"), conf.DefaultTenant)
+	st, err := p.objects.Load()
+	if err != nil {
+		return nil, err
+	}
+	if err := st.HasTenant(tenant); err != nil {
+		return nil, err
+	}
+	return p.List(tenant)
+}
+
+func (p *Plugin) slots(r *http.Request) (any, error) {
+	name := r.PathValue("name")
+	st, err := p.objects.Load()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := st.Box(name); err != nil {
+		return nil, err
+	}
+	out, err := p.Slots(name)
+	if err == nil && out == nil {
+		err = fmt.Errorf("box %s isn't seeded yet: its image's credentials are read on its first start", name)
+	}
+	return out, err
+}
+
 func (p *Plugin) set(w http.ResponseWriter, r *http.Request) {
 	req, err := httpapi.Decode[api.SetCredential](http.MaxBytesReader(w, r.Body, 2*MaxSize))
 	if err == nil {
-		err = p.change(req.Tenant, req.Box, func(sc Scope) error {
-			return p.store.Set(sc, r.PathValue("name"), req.Data)
-		})
+		err = p.Set(req.Tenant, req.Box, r.PathValue("name"), req.Data, true)
 	}
 	if err == nil {
 		slog.Info("set credential", "name", r.PathValue("name"), "tenant", req.Tenant, "box", req.Box, "size", len(req.Data))
@@ -197,7 +224,7 @@ func (p *Plugin) set(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) delete(r *http.Request) (any, error) {
 	name, q := r.PathValue("name"), r.URL.Query()
-	if err := p.change(q.Get("tenant"), q.Get("box"), func(sc Scope) error { return p.store.Remove(sc, name) }); err != nil {
+	if err := p.Remove(q.Get("tenant"), q.Get("box"), name); err != nil {
 		return nil, err
 	}
 	slog.Info("removed credential", "name", name, "tenant", q.Get("tenant"), "box", q.Get("box"))

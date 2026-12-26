@@ -89,6 +89,7 @@ This is a warning rather than an error because the service must exist before it 
 | Make, change or remove a box | `cradle new`, `set`, `rm` |
 | Make, change or remove a service with `Type=` | `cradle service new`, `set`, `rm` |
 | Set or remove a secret | `cradle secret set`, `rm` |
+| Set or remove a credential of a box, or of all boxes | `cradle credential set`, `rm` |
 
 - Before a route changes, the panel shows which boxes this affects. A route applies to every box of its network.
 - Replacing or removing a `default` route needs a second confirmation, because it moves or stops all other traffic.
@@ -115,6 +116,13 @@ The form has a name, a network, and the settings of `cradle new`. It can also st
 - The page never gets the value of an `Env=` variable. A change has only the variables that were edited or removed.
 - If the root disk is from another image than `Image=`, the next start replaces it, unless `Root=` or the image's label is `keep`. The page shows this before it saves a new `Image=` or `Root=`.
 - Only a stopped box can be removed, because a stop can take longer than the proxy waits. Its disks, credentials and grants stay, unless the visitor chooses to destroy them, as with `cradle rm --purge`. If this fails, the disks may be destroyed already, so the answer contains that, and the box can be removed again.
+
+### Credentials of a box
+
+The details of a box have what `cradle credential ls <box>` prints: each credential that the image declares, and whether it is set for the box, for all boxes, or not at all. **Secrets** lists all credentials of the tenant below its secrets.
+
+- The page never gets a value. Setting a credential that exists already needs **Replace**, so that a new one can't overwrite another by mistake.
+- A value can have several lines, such as an SSH key.
 
 ### Routes as a list
 
@@ -185,7 +193,7 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 - All tenants share the unpacked images, by image ID. `cradle` compares each layer with the digests in the image's config, so that an image can't have the ID of another one with different files.
 - The host downloads the image, so an admin can make it send `GET` requests to any address that it reaches, also in its local network and on the host itself, with an image reference or with redirects from a registry of their own. The error has the status of the answer and the code of a registry's error, but no other content. That is only in the box's log on the host. If root on the host is logged in to a registry, the admin can use the private images there.
 - Unlike the other pages on the same origin (login and approvals), the panel runs JavaScript. An injected script could use the user's session across all of them. Only the panel sets `script-src 'self'`, `connect-src 'self'`, and `style-src 'self'`. Inline scripts, inline styles, and framing are disallowed, and box-controlled strings such as errors are rendered as plain text.
-- The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new secrets as they are submitted.
+- The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, set credentials such as `ssh-authorized-keys`, and read new secrets and credentials as they are submitted.
 
 ## Parts
 
@@ -198,7 +206,7 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 
 `core.Boxes` gets `List`, which includes plugin-added box details such as port URLs and whether the box is unresponsive.
 
-The panel defines interfaces for the two other plugins it uses, like `mcp` does with `Approvers`. `cmd/cradle` wires them together:
+The panel defines interfaces for the three other plugins it uses, like `mcp` does with `Approvers`. `cmd/cradle` wires them together:
 
 ```go
 package panel
@@ -215,9 +223,17 @@ type Secrets interface {
 	Replace(name string, value []byte) error // fails if there is none; doesn't wait for the restarts
 	Remove(name string) error
 }
+
+// An empty box stands for every box of the tenant.
+type Credentials interface {
+	List(tenant string) ([]api.Credential, error)   // without the values
+	Slots(box string) ([]api.CredentialSlot, error) // what the box's image declares; nil if it has no disk yet
+	Set(tenant, box, name string, value []byte, replace bool) error
+	Remove(tenant, box, name string) error
+}
 ```
 
-Without `Secrets`, the panel makes no services.
+Without `Secrets`, the panel makes no services. Without `Credentials`, it shows none.
 
 | Path below `/__cradle/panel` | Does |
 | :--- | :--- |
@@ -227,6 +243,7 @@ Without `Secrets`, the panel makes no services.
 | `POST /services`, `POST /services/{name}`, `POST /services/{name}/remove` | Makes, changes or removes a prefab. |
 | `POST /boxes`, `POST /boxes/{name}`, `POST /boxes/{name}/remove` | Makes, changes or removes a box. |
 | `POST /secrets`, `POST /secrets/{name}`, `POST /secrets/{name}/remove` | Adds, replaces or removes a secret. The value is in the body, never in a URL. |
+| `POST /credentials`, `POST /credentials/remove` | Sets or removes a credential. Its tenant, box, name and value are in the body. |
 | `POST /boxes/{name}/{action}`, `POST /services/{name}/restart` | The other actions. |
 
 The core adds unit management and service status because only `internal/server` previously controlled units:
@@ -248,6 +265,7 @@ Each step was one PR, and works on its own:
 5. The actions for routes, boxes and restarts.
 6. Making services and setting secrets in the panel.
 7. Making, changing and removing boxes, and the list of routes.
+8. The credentials of boxes.
 
 ## Acceptance tests
 
@@ -269,3 +287,4 @@ Each step was one PR, and works on its own:
 16. A box made in the panel starts, and `cradle show` prints its settings.
 17. The panel API rejects a path for a box's `Image=`, and removing a box that isn't stopped.
 18. Changing a box keeps the values of the `Env=` variables that weren't edited, and no response contains them.
+19. A credential set in the panel is in a running box whose image declares it, without a restart. A user without the `admin` grant for its tenant gets `404`, and no response or log line contains its value.

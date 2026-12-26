@@ -68,8 +68,8 @@ func daemonCore() fx.Option {
 func daemonPlugins() []fx.Option {
 	return []fx.Option{
 		fx.Options(
-			fx.Provide(func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} }),
-			plugin(credential.New, fx.As(new(export.Part))),
+			fx.Provide(func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} }, credential.New, func(p *credential.Plugin) panel.Credentials { return p }),
+			plugin(func(p *credential.Plugin) *credential.Plugin { return p }, fx.As(new(export.Part))),
 		),
 		fx.Options(
 			fx.Provide(func() secret.Store { return secret.Store{Dir: conf.SecretsDir} }, secret.New, func(p *secret.Plugin) panel.Secrets { return p }),
@@ -239,12 +239,13 @@ type panelIn struct {
 	Firewall core.Firewall
 	Services core.Services
 	Boxes    core.Boxes
-	Admins   panel.Admins  `optional:"true"`
-	Secrets  panel.Secrets `optional:"true"`
+	Admins   panel.Admins      `optional:"true"`
+	Secrets  panel.Secrets     `optional:"true"`
+	Creds    panel.Credentials `optional:"true"`
 }
 
 func newPanel(in panelIn) *panel.Plugin {
-	return panel.New(in.Objects, in.Firewall, in.Services, in.Boxes, in.Admins, in.Secrets, serviceTypes...)
+	return panel.New(in.Objects, in.Firewall, in.Services, in.Boxes, in.Admins, in.Secrets, in.Creds, serviceTypes...)
 }
 
 type exportIn struct {
