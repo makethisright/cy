@@ -7,7 +7,7 @@ import "@xyflow/react/dist/base.css";
 import "./panel.css";
 import { NODE, boxesBehind, connected, edgeID, effects, fullName, matches, namesIn, ownName, place, problems, routeOf } from "./graph.js";
 
-const { Addon, Badge, Button, Checkbox, Field, Icon, Input, InputGroup, Loader, Metric, Modal, Notice, Panel: Box, Select, StatusBar, Table, Tabs } = window.Cy;
+const { Addon, Badge, Button, Checkbox, Field, Icon, Input, InputGroup, Loader, Menu, Metric, Modal, Notice, Panel: Box, Select, StatusBar, Table, Tabs } = window.Cy;
 
 const PATH = "/__cradle/panel";
 const POLL = 5000;
@@ -118,9 +118,65 @@ function GraphNode({ data: node }) {
 }
 const nodeTypes = { cradle: GraphNode };
 
+const actionLabel = (action) => (action === "route" ? "Add route" : `${action[0].toUpperCase()}${action.slice(1)}`);
+
+// ActionIcon renders a cy Icon or a matching 16x16 geometric stroke glyph.
+function ActionIcon({ name }) {
+  if (name === "remove") return <Icon name="trash" size={14} />;
+  if (name === "route") return <Icon name="plus" size={14} />;
+  const paths = {
+    start: <polygon points="6,4 18,12 6,20" />,
+    stop: <rect x="6" y="6" width="12" height="12" />,
+    restart: <><path d="M20 12a8 8 0 1 1-2.3-5.6" /><polyline points="20,4 20,9 15,9" /></>,
+    edit: <><path d="M16.5 3.5l4 4L8 20H4v-4L16.5 3.5z" /></>,
+  };
+  return (
+    <svg className="cy-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+      {paths[name]}
+    </svg>
+  );
+}
+
+function ContextMenu({ menu, close }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e) => { if (!ref.current?.contains(e.target)) close(); };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [menu, close]);
+  if (!menu) return null;
+  const x = Math.min(menu.x, window.innerWidth - 220);
+  const y = Math.min(menu.y, window.innerHeight - Math.max(120, menu.items.length * 36 + 16));
+  return (
+    <div ref={ref} className="context-menu" role="menu" style={{ left: Math.max(8, x), top: Math.max(8, y) }}>
+      {menu.title ? <div className="context-menu__title cy-mark">{menu.title}</div> : null}
+      {menu.items.map((item, i) => (
+        item.divider ? <div key={`d-${i}`} className="context-menu__divider" role="separator" /> : (
+          <button
+            key={item.label} type="button" role="menuitem"
+            className={`context-menu__item${item.danger ? " context-menu__item--danger" : ""}`}
+            onClick={() => { close(); item.onSelect(); }}
+          >
+            {item.label}
+          </button>
+        )
+      ))}
+    </div>
+  );
+}
+
 function Flow() {
-  const { graph, selected, lit, select, open } = useContext(View);
+  const { graph, selected, lit, select, open, runAction, name } = useContext(View);
   const [nodes, setNodes] = useState([]);
+  const [menu, setMenu] = useState(null);
+  const flowRef = useRef(null);
+
   useEffect(() => {
     const at = place(graph);
     setNodes((old) => graph.nodes.map((node) => {
@@ -131,6 +187,75 @@ function Flow() {
       };
     }));
   }, [graph]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = document.activeElement?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.querySelector("[role=dialog]")) return;
+        e.preventDefault();
+        flowRef.current?.fitView({ padding: "40px", maxZoom: 1, duration: 200 });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const resetLayout = () => {
+    const at = place(graph);
+    setNodes((old) => old.map((n) => ({ ...n, moved: false, position: at.get(n.id) ?? n.position })));
+    requestAnimationFrame(() => flowRef.current?.fitView({ padding: "40px", maxZoom: 1, duration: 200 }));
+  };
+
+  const onNodeContextMenu = (event, rfNode) => {
+    event.preventDefault();
+    const node = rfNode.data;
+    select(node.id);
+    const items = [];
+    const actions = node.actions ?? [];
+    for (const action of actions.filter((a) => a !== "remove")) {
+      items.push({ label: actionLabel(action), onSelect: () => runAction(node, action) });
+    }
+    if (actions.includes("remove")) {
+      if (items.length) items.push({ divider: true });
+      items.push({ label: "Remove", danger: true, onSelect: () => runAction(node, "remove") });
+    }
+    if (items.length === 0) items.push({ label: "Inspect", onSelect: () => select(node.id) });
+    setMenu({ x: event.clientX, y: event.clientY, title: `${node.kind} ${node.name}`, items });
+  };
+
+  const onEdgeContextMenu = (event, rfEdge) => {
+    event.preventDefault();
+    const edge = graph.edges.find((e) => edgeID(e) === rfEdge.id);
+    if (!edge) return;
+    select(rfEdge.id);
+    const items = [];
+    if (edge.kind === "route") {
+      items.push({ label: "Add route", onSelect: () => open(RouteDialog, { from: edge.from, to: edge.to }) });
+      if (edge.names?.length) {
+        items.push({ divider: true });
+        for (const n of edge.names) {
+          items.push({ label: `Remove ${n.name}`, danger: true, onSelect: () => open(RouteDialog, { from: edge.from, remove: n.name }) });
+        }
+      }
+    } else {
+      items.push({ label: "Inspect", onSelect: () => select(rfEdge.id) });
+    }
+    setMenu({ x: event.clientX, y: event.clientY, title: `${name(edge.from)} to ${name(edge.to)}`, items });
+  };
+
+  const onPaneContextMenu = (event) => {
+    event.preventDefault();
+    const items = [
+      { label: "New box", onSelect: () => open(BoxDialog, {}) },
+      ...(graph.types ? [{ label: "New service", onSelect: () => open(ServiceDialog, {}) }] : []),
+      { divider: true },
+      { label: "Fit view", onSelect: () => flowRef.current?.fitView({ padding: "40px", maxZoom: 1, duration: 200 }) },
+      { label: "Reset layout", onSelect: resetLayout },
+    ];
+    setMenu({ x: event.clientX, y: event.clientY, title: "Graph", items });
+  };
+
   const edges = graph.edges.map((edge) => {
     const id = edgeID(edge);
     return {
@@ -145,18 +270,27 @@ function Flow() {
   });
   if (nodes.length === 0) return null; // or it would fit an empty view
   return (
-    <ReactFlow
-      nodes={nodes} edges={edges} nodeTypes={nodeTypes}
-      onNodesChange={(changes) => setNodes((old) => changes.applyTo(old))}
-      onNodeDragStop={(_, dragged) => setNodes((old) => old.map((n) => (n.id === dragged.id ? { ...n, moved: true } : n)))}
-      onEdgeClick={(_, edge) => select(edge.id)} onPaneClick={() => select(null)}
-      onConnect={({ source, target }) => open(RouteDialog, { from: source, to: target })} isValidConnection={({ source, target }) => source !== target}
-      connectionRadius={40} connectOnClick={false}
-      nodesFocusable={false} edgesFocusable={false} elementsSelectable={false} deleteKeyCode={null}
-      fitView fitViewOptions={{ padding: "40px", maxZoom: 1 }} minZoom={0.1} maxZoom={2}
-    >
-      <Controls showInteractive={false} />
-    </ReactFlow>
+    <>
+      <ReactFlow
+        onInit={(instance) => { flowRef.current = instance; }}
+        nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+        onNodesChange={(changes) => setNodes((old) => changes.applyTo(old))}
+        onNodeDragStop={(_, dragged) => setNodes((old) => old.map((n) => (n.id === dragged.id ? { ...n, moved: true } : n)))}
+        onEdgeClick={(_, edge) => { setMenu(null); select(edge.id); }}
+        onPaneClick={() => { setMenu(null); select(null); }}
+        onMoveStart={() => setMenu(null)}
+        onNodeContextMenu={onNodeContextMenu}
+        onEdgeContextMenu={onEdgeContextMenu}
+        onPaneContextMenu={onPaneContextMenu}
+        onConnect={({ source, target }) => open(RouteDialog, { from: source, to: target })} isValidConnection={({ source, target }) => source !== target}
+        connectionRadius={40} connectOnClick={false}
+        nodesFocusable={false} edgesFocusable={false} elementsSelectable={false} deleteKeyCode={null}
+        fitView fitViewOptions={{ padding: "40px", maxZoom: 1 }} minZoom={0.1} maxZoom={2}
+      >
+        <Controls showInteractive={false} />
+      </ReactFlow>
+      <ContextMenu menu={menu} close={() => setMenu(null)} />
+    </>
   );
 }
 
@@ -167,37 +301,45 @@ const Link = ({ id, children }) => {
 
 const Names = ({ edge }) => {
   const { open } = useContext(View);
+  if (!edge.names?.length) return null;
   return (
     <ul className="names">
-      {(edge.names ?? []).map((n) => (
+      {edge.names.map((n) => (
         <li key={n.name}>
-          <code>{n.url ? <a href={n.url} target="_blank" rel="noreferrer">{n.url}</a> : n.name}</code>
-          {n.port ? ` ${n.name}, port ${n.port}` : null} {n.public ? <Badge tone="caution">Public</Badge> : null}
-          {edge.kind === "route" ? <Button size="xs" className="remove" aria-label={`Remove ${n.name}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button> : null}
+          <span className="names__label">
+            <code>{n.url ? <a href={n.url} target="_blank" rel="noreferrer">{n.url}</a> : n.name}</code>
+            {n.port ? ` ${n.name}, port ${n.port}` : null}
+            {n.public ? <> <Badge tone="caution">Public</Badge></> : null}
+          </span>
+          {edge.kind === "route" ? (
+            <Button size="xs" variant="ghost" className="icon-btn remove" title={`Remove ${n.name}`} aria-label={`Remove ${n.name}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>
+              <ActionIcon name="remove" />
+            </Button>
+          ) : null}
         </li>
       ))}
     </ul>
   );
 };
 
-// Actions renders the available action buttons for a node.
+// Actions renders the available action icon buttons for a node.
 function Actions({ node }) {
-  const { run, open } = useContext(View);
-  const [kind, name] = node.id.split(":");
-  const box = kind === "box";
-  const path = box ? "boxes" : "services";
-  const dialogs = {
-    route: () => open(RouteDialog, { from: node.id }),
-    edit: () => open(box ? BoxDialog : ServiceDialog, { node }),
-    remove: () => open(box ? RemoveBox : RemoveService, { node, remove: true }),
-  };
+  const { runAction } = useContext(View);
   return node.actions ? (
     <div className="actions">
-      {node.actions.map((action) => (
-        <Button key={action} size="s" className={action === "remove" ? "remove" : undefined} onClick={dialogs[action] ?? (() => run(`/${path}/${name}/${action}`, `${node.name}: ${action} requested.`))}>
-          {action === "route" ? "Add route" : action}
-        </Button>
-      ))}
+      {node.actions.map((action) => {
+        const label = actionLabel(action);
+        return (
+          <Button
+            key={action} size="s" variant="secondary"
+            className={`icon-btn${action === "remove" ? " remove" : ""}`}
+            title={label} aria-label={label}
+            onClick={() => runAction(node, action)}
+          >
+            <ActionIcon name={action} />
+          </Button>
+        );
+      })}
     </div>
   ) : null;
 }
@@ -283,7 +425,7 @@ function RouteDialog({ graph, from, to: target, remove, ...dialog }) {
           <Select label="To service" value={to} onChange={(id) => { setTo(id); setSure(false); }} options={services.map(serviceOption)} />
           <Field
             label="Names" value={typed} onChange={(e) => { setText(e.target.value); setSure(false); }} data-autofocus="" {...plain}
-            hint="DNS names with spaces between them, or default for everything without a route of its own."
+            placeholder="example.com, default"
           />
         </>
       )}
@@ -368,7 +510,7 @@ function ServiceDialog({ graph, node, ...dialog }) {
     <Dialog {...dialog} send={send} title={node ? "Edit service" : "New service"} code={node ? `Service ${name}` : `Tenant ${tenant}`} disabled={!complete}>
       {types.length > 1 && !node ? <Select label="Type" value={type.name} onChange={(t) => set("Type", t)} options={types.map((t) => ({ value: t.name, label: t.name }))} /> : null}
       <p><code>{type.name}</code> is {type.about}.</p>
-      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
+      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" placeholder="api" />}
       {type.settings.map((s) => {
         const props = { label: s.key.replace(/([a-z])([A-Z])/g, "$1 $2"), value: valueOf(s), hint: sentence(s.usage), code: s.required ? "Required" : undefined };
         if (!s.file) return <Field key={s.key} {...props} {...plain} onChange={(e) => set(s.key, e.target.value)} />;
@@ -426,17 +568,17 @@ function RemoveService({ graph, node, remove, ...dialog }) {
 }
 
 const BOX_FIELDS = [
-  { key: "CPU", label: "CPUs", hint: "Default 1." },
-  { key: "Memory", label: "Memory", hint: "Default 1G." },
-  { key: "DiskSize", label: "Disk", hint: "Default 50G. A disk can grow, but not shrink." },
+  { key: "CPU", label: "CPUs", placeholder: "1" },
+  { key: "Memory", label: "Memory", placeholder: "1G" },
+  { key: "DiskSize", label: "Disk", placeholder: "50G" },
 ];
 const MORE_BOX_FIELDS = [
-  { key: "Exec", label: "Command", hint: "Replaces the image's command." },
-  { key: "User", label: "User", hint: "The user that the command runs as." },
-  { key: "WorkingDirectory", label: "Working directory", hint: "The directory that the command runs in." },
-  { key: "Volume", label: "Volumes", multiline: true, rows: 3, hint: "Paths in the box to keep when the image changes, one per line." },
-  { key: "DataSize", label: "Data disk", hint: "The size of the disk for volumes. Default: the same as Disk." },
-  { key: "MemoryMin", label: "Minimum memory", hint: "Memory that the host never takes back. Default: a quarter." },
+  { key: "Exec", label: "Command", placeholder: "Image default" },
+  { key: "User", label: "User", placeholder: "Image default" },
+  { key: "WorkingDirectory", label: "Working directory", placeholder: "/" },
+  { key: "Volume", label: "Volumes", multiline: true, rows: 3, placeholder: "/data" },
+  { key: "DataSize", label: "Data disk", placeholder: "Same as Disk" },
+  { key: "MemoryMin", label: "Minimum memory", placeholder: "25% of Memory" },
 ];
 
 const linesOf = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -489,10 +631,10 @@ function BoxDialog({ graph, node, ...dialog }) {
   const complete = name && form.Network && (!node || changed.length > 0 || envEdited) && names.every(Boolean) && !twice;
   return (
     <Dialog {...dialog} send={send} title={node ? "Edit box" : "New box"} code={node ? `Box ${name}` : `Tenant ${tenant}`} disabled={!complete}>
-      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
+      {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" placeholder="web" />}
       {options.length ? <Select label="Network" value={form.Network} onChange={(v) => set("Network", v)} options={options.map((n) => ({ value: n, label: n }))} />
         : <Notice tone="caution">This tenant has no networks yet. Create one with <code>cradle network new {fullName("dev", tenant)}</code>.</Notice>}
-      {field({ key: "Image", label: "Image", hint: node ? "From a registry." : `From a registry. Default: ${graph.defaultImage}, unless a removed box with this name left its disk.` })}
+      {field({ key: "Image", label: "Image", placeholder: graph.defaultImage })}
       {BOX_FIELDS.map(field)}
       <fieldset>
         <legend className="cy-mark">Environment variables</legend>
@@ -559,7 +701,7 @@ function SecretDialog({ graph, secret, ...dialog }) {
   };
   return (
     <Dialog {...dialog} send={send} title={secret ? "Replace secret" : "New secret"} code={secret ? `Secret ${name}` : `Tenant ${graph.tenant}`} disabled={!name || !value}>
-      {secret ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
+      {secret ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" placeholder="api-key" />}
       <SecretValue value={value} onChange={setValue} data-autofocus={secret ? "" : undefined} />
       {services.length ? <p>This restarts <code>{services.map(ownName).join(", ")}</code>, if running.</p> : null}
     </Dialog>
@@ -603,7 +745,8 @@ function CredentialDialog({ graph, name: fixed, box: fixedBox, replace = false, 
       {fixed ? null : (
         <Field
           label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required"
-          hint={known.length ? `The images of this tenant's boxes use ${known.join(", ")}.` : "The name in the image's label."}
+          placeholder={known[0] ?? "ssh-key"}
+          hint={known.length ? `Used by images: ${known.join(", ")}` : undefined}
         />
       )}
       {fixedBox === undefined ? (
@@ -628,9 +771,21 @@ function RemoveCredential({ graph, name, box, remove, ...dialog }) {
   );
 }
 
-const CredentialActions = ({ name, box }) => {
+const CredentialActions = ({ name, box, compact }) => {
   const { open } = useContext(View);
   const label = `${name} ${box === ALL ? "for all boxes" : `for ${box}`}`;
+  if (compact) {
+    return (
+      <div className="actions">
+        <Button size="xs" variant="ghost" className="icon-btn" title={`Replace ${label}`} aria-label={`Replace ${label}`} onClick={() => open(CredentialDialog, { name, box, replace: true })}>
+          <ActionIcon name="edit" />
+        </Button>
+        <Button size="xs" variant="ghost" className="icon-btn remove" title={`Remove ${label}`} aria-label={`Remove ${label}`} onClick={() => open(RemoveCredential, { name, box, remove: true })}>
+          <ActionIcon name="remove" />
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className="actions">
       <Button size="xs" aria-label={`Replace ${label}`} onClick={() => open(CredentialDialog, { name, box, replace: true })}>Replace</Button>
@@ -645,17 +800,29 @@ function Slots({ node }) {
   if (!graph.credentials || !node.settings) return null;
   const from = { box: "Set for this box", tenant: "Set for all boxes" };
   return (
-    <section>
+    <section className="details__section">
       <h3 className="cy-mark">Credentials</h3>
       {node.credentials?.length ? (
-        <Table
-          label="Credentials" columns={[{ key: "name", label: "Name" }, { key: "actions", label: "Actions" }]}
-          rows={node.credentials.map((slot) => ({
-            name: <><code>{slot.name}</code><div>{from[slot.from] ?? "Not set"}</div>{slot.about ? <div className="words">{slot.about}</div> : null}</>,
-            actions: !canChange(node) ? null : slot.from === "box" ? <CredentialActions name={slot.name} box={node.name} />
-              : <Button size="xs" aria-label={`${slot.from ? "Override" : "Set"} ${slot.name} for ${node.name}`} onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}>{slot.from ? "Override" : "Set"}</Button>,
-          }))}
-        />
+        <ul className="slot-list">
+          {node.credentials.map((slot) => (
+            <li key={slot.name} className="slot-item">
+              <div className="slot-item__info">
+                <code>{slot.name}</code>
+                <span className="slot-item__meta">{from[slot.from] ?? "Not set"}{slot.about ? ` - ${slot.about}` : ""}</span>
+              </div>
+              {!canChange(node) ? null : slot.from === "box" ? <CredentialActions name={slot.name} box={node.name} compact /> : (
+                <Button
+                  size="xs" variant="ghost" className="icon-btn"
+                  title={`${slot.from ? "Override" : "Set"} ${slot.name} for ${node.name}`}
+                  aria-label={`${slot.from ? "Override" : "Set"} ${slot.name} for ${node.name}`}
+                  onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}
+                >
+                  <ActionIcon name="edit" />
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
       ) : <p>{node.credentials ? "The image of this box declares none." : "Unknown. The box shows which ones its image declares after its first start."}</p>}
     </section>
   );
@@ -674,7 +841,6 @@ function Credentials() {
     <section>
       <h2 className="cy-mark">Credentials of boxes</h2>
       <p>A box gets a credential as a file in <code>/run/cyac/credentials</code> if its image declares it. Values are never shown.</p>
-      <div className="actions"><Button size="s" onClick={() => open(CredentialDialog, {})}>New credential</Button></div>
       {rows.length ? (
         <Table
           label="Credentials of boxes" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "box", label: "For" }, { key: "set", label: "Set" }, { key: "users", label: "Used by" }, { key: "actions", label: "Actions" }]}
@@ -704,7 +870,6 @@ function Secrets() {
     <section>
       <h2 className="cy-mark">Secrets of services</h2>
       <p>Secrets are available only to services. Values are never shown.</p>
-      <div className="actions"><Button size="s" onClick={() => open(SecretDialog, {})}>New secret</Button></div>
       {found.length ? (
         <Table
           label="Secrets" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "set", label: "Set" }, { key: "services", label: "Used by" }, { key: "actions", label: "Actions" }]}
@@ -775,14 +940,28 @@ const Problem = ({ texts }) => texts?.map((text) => (
 ));
 
 function List() {
-  const { graph, found, name } = useContext(View);
-  const leadsTo = (node) => graph.edges.filter((e) => e.from === node.id).map((edge) => (
-    <div key={edge.to}>
-      <Link id={edgeID(edge)}>{{ member: "in", missing: "no route to" }[edge.kind] ?? "to"} {name(edge.to)}</Link>
-      {edge.names ? <> <code>{edge.names.map(portText).join(", ")}</code></> : null}
-      <Problem texts={edge.problems} />
-    </div>
-  ));
+  const { graph, found, name, kindOf } = useContext(View);
+  const leadsTo = (node) => {
+    const outgoing = graph.edges.filter((e) => e.from === node.id);
+    if (outgoing.length === 0) return null;
+    return (
+      <div className="leads-list">
+        {outgoing.map((edge) => {
+          const targetKind = kindOf(edge.to);
+          return (
+            <div key={edge.to} className="leads-item">
+              {targetKind ? <Icon name={iconOf(targetKind)} /> : null}
+              <span>
+                <Link id={edgeID(edge)}>{{ member: "in", missing: "no route to" }[edge.kind] ?? "to"} {name(edge.to)}</Link>
+                {edge.names ? <> <code>{edge.names.map(portText).join(", ")}</code></> : null}
+                <Problem texts={edge.problems} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
   return (
     <div className="list">
       {KINDS.map(({ kind, title, icon }) => {
@@ -808,7 +987,7 @@ function List() {
 }
 
 const Rows = ({ title, rows }) => (rows?.length ? (
-  <section>
+  <section className="details__section">
     <h3 className="cy-mark">{title}</h3>
     <Table
       label={title} columns={[{ key: "key", label: "Name", code: true }, { key: "value", label: "Value", code: true }]}
@@ -818,13 +997,24 @@ const Rows = ({ title, rows }) => (rows?.length ? (
 ) : null);
 
 const Edges = ({ title, edges, end }) => {
-  const { name } = useContext(View);
+  const { name, kindOf } = useContext(View);
   return edges.length ? (
-    <section>
+    <section className="details__section">
       <h3 className="cy-mark">{title}</h3>
-      {edges.map((edge) => (
-        <div key={edgeID(edge)}><Link id={edgeID(edge)}>{name(edge[end])}</Link><Names edge={edge} /></div>
-      ))}
+      <div className="edge-list">
+        {edges.map((edge) => {
+          const targetKind = kindOf(edge[end]);
+          return (
+            <div key={edgeID(edge)} className="edge-item">
+              <div className="edge-item__head">
+                {targetKind ? <Icon name={iconOf(targetKind)} /> : null}
+                <Link id={edgeID(edge)}>{name(edge[end])}</Link>
+              </div>
+              <Names edge={edge} />
+            </div>
+          );
+        })}
+      </div>
     </section>
   ) : null;
 };
@@ -857,9 +1047,13 @@ function Details() {
         bar tone={problems ? "alert" : "neutral"} status={problems ? "Problem" : node?.status ?? ""} code={node?.kind ?? edge.kind}
         title={node ? node.name : `${name(edge.from)} to ${name(edge.to)}`} onClose={close}
       >
-        {node ? <p>{describe(node)}</p> : null}
+        {node ? (
+          <div className="details__head">
+            <p className="details__summary">{describe(node)}</p>
+            <Actions node={node} />
+          </div>
+        ) : null}
         {problems?.map((text) => <p key={text} className="words">{text}</p>)}
-        {node ? <Actions node={node} /> : null}
         {node ? (
           <>
             <Rows title="Units" rows={node.units} />
@@ -925,6 +1119,7 @@ function Panel() {
   const [note, setNote] = useState(null); // status banner for the last action
   const removed = useRef(false);
   const main = useRef(null);
+  const searchRef = useRef(null);
   const finish = (failure, text) => {
     removed.current = !!(dialog?.remove || dialog?.gone);
     setDialog(null);
@@ -941,13 +1136,66 @@ function Panel() {
   const shown = useMemo(() => {
     if (!graph) return null;
     const names = new Map(graph.nodes.map((n) => [n.id, n.name]));
+    const kinds = new Map(graph.nodes.map((n) => [n.id, n.kind]));
     const found = matches(graph, search);
     const exists = names.has(selected) || graph.edges.some((e) => edgeID(e) === selected);
     // Without a selection, an edge is lit if both of its ends are.
     const lit = exists ? connected(graph, selected)
       : new Set([...found, ...graph.edges.filter((e) => found.has(e.from) && found.has(e.to)).map(edgeID)]);
-    return { graph, search, found, lit, selected: exists ? selected : null, select, name: (id) => names.get(id), run, open: (Is, props) => setDialog({ Is, graph, ...props }) };
+    const open = (Is, props) => setDialog({ Is, graph, ...props });
+    const runAction = (node, action) => {
+      const [kind, name] = node.id.split(":");
+      const box = kind === "box";
+      const path = box ? "boxes" : "services";
+      const dialogs = {
+        route: () => open(RouteDialog, { from: node.id }),
+        edit: () => open(box ? BoxDialog : ServiceDialog, { node }),
+        remove: () => open(box ? RemoveBox : RemoveService, { node, remove: true }),
+      };
+      if (dialogs[action]) dialogs[action]();
+      else run(`/${path}/${name}/${action}`, `${node.name}: ${action} requested.`);
+    };
+    return {
+      graph, search, found, lit, selected: exists ? selected : null, select,
+      name: (id) => names.get(id), kindOf: (id) => kinds.get(id), run, open, runAction,
+    };
   }, [graph, search, selected]);
+
+  useEffect(() => {
+    if (!shown) return;
+    const onKey = (e) => {
+      if (dialog || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (e.key === "Escape") {
+        if (shown.selected) {
+          e.preventDefault();
+          select(null);
+        }
+        return;
+      }
+      if (typing) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      const node = shown.selected && graph.nodes.find((n) => n.id === shown.selected);
+      if (!node?.actions) return;
+      if (e.key === "e" && node.actions.includes("edit")) {
+        e.preventDefault();
+        shown.runAction(node, "edit");
+      } else if (e.key === "r" && node.actions.includes("route")) {
+        e.preventDefault();
+        shown.runAction(node, "route");
+      } else if ((e.key === "Delete" || e.key === "Backspace") && node.actions.includes("remove")) {
+        e.preventDefault();
+        shown.runAction(node, "remove");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shown, graph, dialog]);
 
   useEffect(() => {
     if (!shown || !selected || shown.selected) return;
@@ -956,6 +1204,21 @@ function Panel() {
   }, [shown, selected]);
 
   const all = graph ? problems(graph) : [];
+  const newItems = useMemo(() => {
+    if (!graph) return [];
+    const items = [{ value: "box", label: "Box" }];
+    if (graph.types) items.push({ value: "service", label: "Service" });
+    if (graph.secrets || graph.credentials) {
+      items.push({ divider: true });
+      if (graph.secrets) items.push({ value: "secret", label: "Secret" });
+      if (graph.credentials) items.push({ value: "credential", label: "Credential" });
+    }
+    return items;
+  }, [graph]);
+  const openNew = (kind) => {
+    const dialogs = { box: BoxDialog, service: ServiceDialog, secret: SecretDialog, credential: CredentialDialog };
+    if (dialogs[kind]) shown.open(dialogs[kind], {});
+  };
   const find = (text) => {
     select(null); // so that the graph shows what the search finds
     setSearch(text);
@@ -974,17 +1237,21 @@ function Panel() {
           <Select aria-label="Tenant" block={false} value={graph.tenant} onChange={show} options={graph.tenants.map((t) => ({ value: t, label: t }))} />
         ) : null}
         <Tabs label="View" indexed={false} value={view} onChange={setView} items={VIEWS.filter((v) => v.value !== "secrets" || graph?.secrets || graph?.credentials)} />
-        {graph ? <Button size="s" onClick={() => shown.open(BoxDialog, {})}>New box</Button> : null}
-        {graph?.types ? <Button size="s" onClick={() => shown.open(ServiceDialog, {})}>New service</Button> : null}
+        {graph ? <Menu label="New" size="s" variant="primary" items={newItems} onSelect={openNew} /> : null}
         <InputGroup>
           <Addon><Icon name="search" /></Addon>
-          <Input type="search" aria-label="Search" placeholder="Search" value={search} onChange={(e) => find(e.target.value)} />
+          <Input ref={searchRef} type="search" aria-label="Search" placeholder="Search (/)" value={search} onChange={(e) => find(e.target.value)} />
         </InputGroup>
       </header>
       {error ? <div className="failed" role="alert"><Notice tone="caution" label={graph ? "Out of date" : "Failed"}>{error}</Notice></div> : null}
       {note ? (
         <div className="failed" role="status">
-          <Notice tone={note.tone} label={note.label}><p>{note.text}</p><Button size="xs" variant="ghost" onClick={() => setNote(null)}>Close</Button></Notice>
+          <Notice tone={note.tone} label={note.label}>
+            <div className="notice-row">
+              <p>{note.text}</p>
+              <Button size="xs" variant="ghost" onClick={() => setNote(null)}>Close</Button>
+            </div>
+          </Notice>
         </div>
       ) : null}
       {shown ? (
