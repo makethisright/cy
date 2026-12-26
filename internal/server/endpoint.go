@@ -11,6 +11,7 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/proxy"
 )
 
@@ -74,7 +75,7 @@ func (s *Server) EndpointHost(edge, box, port string) (string, bool) {
 }
 
 func (s *Server) attachEndpoint(r *http.Request) (any, error) {
-	req, err := decodeJSON[api.EdgeAttach](r.Body)
+	req, err := httpapi.Decode[api.EdgeAttach](r.Body)
 	if err != nil {
 		return nil, err
 	}

@@ -17,9 +17,9 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/proxy"
-	"github.com/makethisright/cradle/internal/state"
 	"github.com/makethisright/cradle/internal/token"
 )
 
@@ -37,24 +37,32 @@ func requestServer(t *testing.T, routes ...string) *Server {
 // routeDev replaces the routes of the network dev.
 func routeDev(t *testing.T, s *Server, routes ...string) {
 	t.Helper()
-	if _, err := s.State.Change(s.Run.InUse, func(objs state.Objects) error {
-		o, err := objs.Get(conf.KindNetwork, "dev")
-		o.Set("Route", routes...)
-		objs.Put(o)
-		return err
-	}); err != nil {
+	setKey(t, s, conf.KindNetwork, "dev", "Route", routes...)
+}
+
+// setKey gives object kind/name values for key, without applying it.
+func setKey(t *testing.T, s *Server, kind, name, key string, values ...string) {
+	t.Helper()
+	st, err := s.State.Load()
+	if err != nil {
 		t.Fatal(err)
 	}
+	o, err := st.Object(kind, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Set(key, values...)
+	save(t, s, core.Change{Put: []conf.Object{o}})
 }
 
 func devRoutes(t *testing.T, s *Server) []string {
 	t.Helper()
-	c, _, err := s.State.Load()
+	st, err := s.State.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := []string{}
-	for _, r := range routesOf(c.Networks["dev"]) {
+	for _, r := range routesOf(st.Config.Networks["dev"]) {
 		out = append(out, r.Name+" "+r.Service)
 	}
 	return out
@@ -172,14 +180,7 @@ func TestDecide(t *testing.T) {
 	// What changed since the request can't be approved, and stays pending.
 	moved, routed := mustAsk(t, s, "b", "b.com"), mustAsk(t, s, "a", "late.com")
 	add(t, s, conf.KindNetwork, "lab", "Route=known.com service:direct")
-	if _, err := s.State.Change(s.Run.InUse, func(objs state.Objects) error {
-		o, err := objs.Get(conf.KindBox, "b")
-		o.Set("Network", "lab")
-		objs.Put(o)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	setKey(t, s, conf.KindBox, "b", "Network", "lab")
 	routeDev(t, s, "known.com service:direct", "late.com service:vpn")
 	for id, want := range map[int64]string{moved.ID: "no longer in network dev", routed.ID: "already has a route for late.com"} {
 		if err := refused(t, s, "POST", "/v1/requests/"+itoa(id)+"/approve", nil); !strings.Contains(err, want) {
@@ -201,7 +202,7 @@ func TestDecide(t *testing.T) {
 func TestDecideUnapplied(t *testing.T) {
 	s := requestServer(t, "known.com service:direct")
 	r := mustAsk(t, s, "a", "new.com")
-	f := fakeSystemctl(t)
+	f := fakeSystemctl(s)
 	f.fail = "daemon-reload"
 	if _, err := s.decide(r.ID, true, "me", ""); err == nil || !strings.Contains(err.Error(), "saved, but not applied") {
 		t.Errorf("%v", err)

@@ -23,7 +23,7 @@ func ask(path string, out any) {
 	_ = apiClient().WithTimeout(2*time.Second).Do("GET", path, nil, out)
 }
 
-func boxes() []api.Box {
+func askBoxes() []api.Box {
 	var bs []api.Box
 	ask("/v1/boxes", &bs)
 	return bs
@@ -36,7 +36,7 @@ func completeBox(_ *cobra.Command, args []string, _ string) ([]string, cobra.She
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	var out []string
-	for _, b := range boxes() {
+	for _, b := range askBoxes() {
 		out = append(out, cobra.CompletionWithDesc(shortName(b.Name), describe(b.State)))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
@@ -49,7 +49,7 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 		return completeBox(cmd, args, toComplete)
 	}
 	var out []string
-	for _, b := range boxes() {
+	for _, b := range askBoxes() {
 		if b.Name != boxName(args[0]) || b.Route == nil {
 			continue
 		}
@@ -62,7 +62,7 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-func objects(kind string) []api.Object {
+func askObjects(kind string) []api.Object {
 	var objs []api.Object
 	ask("/v1/objects/"+kind, &objs)
 	return objs
@@ -71,7 +71,7 @@ func objects(kind string) []api.Object {
 // objectNames lists the objects of kind, as the context names them.
 func objectNames(kind string) []string {
 	var out []string
-	for _, o := range objects(kind) {
+	for _, o := range askObjects(kind) {
 		out = append(out, shortName(o.Name))
 	}
 	return out
@@ -101,7 +101,7 @@ func completeRoute(existing bool) cobra.CompletionFunc {
 		}
 		kind, name := routeClient(args[0])
 		if existing {
-			for _, o := range objects(kind) {
+			for _, o := range askObjects(kind) {
 				if o.Name != boxName(name) {
 					continue
 				}
@@ -121,7 +121,7 @@ func completeRoute(existing bool) cobra.CompletionFunc {
 			return []string{"default"}, cobra.ShellCompDirectiveNoFileComp
 		}
 		out = append(out, conf.DirectService)
-		for _, o := range objects(conf.KindService) {
+		for _, o := range askObjects(conf.KindService) {
 			if s := conf.NameOf(o.Name); s != conf.DirectService && conf.TenantOf(o.Name) == conf.TenantOf(boxName(name)) {
 				out = append(out, s)
 			}

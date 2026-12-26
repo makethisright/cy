@@ -16,7 +16,9 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/decision"
+	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/state"
 	"github.com/makethisright/cradle/internal/token"
@@ -39,10 +41,15 @@ const (
 // ask saves a request of box for its network to reach names. Without service,
 // it is the one that the names or the network's routes lead to.
 func (s *Server) ask(box string, names []string, service, reason string) (api.Request, error) {
-	c, b, err := s.loadBox(box)
+	st, err := s.Objects.Load()
 	if err != nil {
 		return api.Request{}, err
 	}
+	b, err := st.Box(box)
+	if err != nil {
+		return api.Request{}, err
+	}
+	c := st.Config
 	r := api.Request{Box: box, Network: b.Network, Reason: strings.TrimSpace(reason)}
 	switch n := utf8.RuneCountInString(r.Reason); {
 	case n == 0:
@@ -68,7 +75,11 @@ func (s *Server) ask(box string, names []string, service, reason string) (api.Re
 		return r, err
 	}
 	r.Service = conf.FullName(service, conf.TenantOf(box))
-	if err := s.State.Check(s.Run.InUse, grant(r)); err != nil {
+	change, err := grant(st, r)
+	if err != nil {
+		return r, err
+	}
+	if _, err := s.State.Check(s.Run.InUse, change); err != nil {
 		return r, err
 	}
 
@@ -125,19 +136,15 @@ func serviceFor(c *conf.Config, n *conf.Network, names []string, service string)
 
 // grant is the change of the objects that approving r makes. It fails if r's
 // box has another network now, or if a name got a route.
-func grant(r api.Request) func(state.Objects) error {
-	return func(objs state.Objects) error {
-		box, err := objs.Get(conf.KindBox, r.Box)
-		if err != nil {
-			return err
-		}
-		if n := box.Get("Network"); len(n) != 1 || conf.FullName(n[0], conf.TenantOf(r.Box)) != r.Network {
-			return fmt.Errorf("box %s is no longer in network %s", r.Box, r.Network)
-		}
-		network, err := objs.Get(conf.KindNetwork, r.Network)
-		if err != nil {
-			return err
-		}
+func grant(st *core.State, r api.Request) (c core.Change, err error) {
+	box, err := st.Object(conf.KindBox, r.Box)
+	if err != nil {
+		return c, err
+	}
+	if n := box.Get("Network"); len(n) != 1 || conf.FullName(n[0], conf.TenantOf(r.Box)) != r.Network {
+		return c, fmt.Errorf("box %s is no longer in network %s", r.Box, r.Network)
+	}
+	return edit(conf.KindNetwork, r.Network, func(_ *core.State, network *conf.Object) error {
 		if len(network.Get("Route")) == 0 {
 			return fmt.Errorf("network %s is sealed", r.Network)
 		}
@@ -146,12 +153,8 @@ func grant(r api.Request) func(state.Objects) error {
 				return fmt.Errorf("network %s already has a route for %s, to service %s", r.Network, name, to)
 			}
 		}
-		if err := network.Attach(conf.NameOf(r.Service), r.Names, false); err != nil {
-			return err
-		}
-		objs.Put(network)
-		return nil
-	}
+		return network.Attach(conf.NameOf(r.Service), r.Names, false)
+	})(st)
 }
 
 // question is what the decision model gets.
@@ -204,10 +207,11 @@ func (s *Server) judge(r api.Request, p api.Policy) {
 }
 
 func (s *Server) askModel(ctx context.Context, r api.Request, p api.Policy) (decision.Answer, error) {
-	c, _, err := s.State.Load()
+	st, err := s.Objects.Load()
 	if err != nil {
 		return decision.Answer{}, err
 	}
+	c := st.Config
 	n := c.Networks[r.Network]
 	if n == nil {
 		return decision.Answer{}, fmt.Errorf("network %s can't be used", r.Network)
@@ -241,11 +245,19 @@ func (s *Server) decide(id int64, approve bool, by, note string) (api.Request, e
 		return r, fmt.Errorf("request %d is already %s by %s", id, r.Status, r.By)
 	}
 	if approve {
-		var ch *state.Change
-		ch, err = s.save(func() (*state.Change, error) {
-			return s.State.Approve(s.Run.InUse, id, by, note, grant(r))
+		var after *core.State
+		after, err = s.Objects.Save(func() (*core.Event, error) {
+			st, err := s.State.Load()
+			if err != nil {
+				return nil, err
+			}
+			change, err := grant(st, r)
+			if err != nil {
+				return nil, err
+			}
+			return s.State.Approve(s.Run.InUse, id, by, note, change)
 		})
-		if ch == nil {
+		if after == nil {
 			return r, err
 		}
 	} else if err := s.State.Deny(id, by, note); err != nil {
@@ -345,10 +357,11 @@ func (s *Server) Page(_ context.Context, tokens []string, id int64) (api.AccessP
 	if err != nil {
 		return p, err
 	}
-	c, _, err := s.State.Load()
+	st, err := s.Objects.Load()
 	if err != nil {
 		return p, err
 	}
+	c := st.Config
 	requests, err := s.State.Requests()
 	if err != nil {
 		return p, err
@@ -422,27 +435,19 @@ func (s *Server) Revoke(_ context.Context, tokens []string, route api.Access) er
 		return err
 	}
 	who := by[conf.TenantOf(route.Network)]
-	ch, err := s.save(func() (*state.Change, error) {
+	_, after, err := core.Update(s.Objects, func(st *core.State) (core.Change, error) {
 		approvals, err := s.State.Approvals()
 		if err != nil {
-			return nil, err
+			return core.Change{}, err
 		}
 		if who == "" || !slices.ContainsFunc(approvals, func(a api.Access) bool { return sameRoute(a, route) }) {
-			return nil, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
+			return core.Change{}, fmt.Errorf("network %s has no approved route for %s", route.Network, route.Name)
 		}
-		return s.State.Change(s.Run.InUse, func(objs state.Objects) error {
-			network, err := objs.Get(conf.KindNetwork, route.Network)
-			if err != nil {
-				return err
-			}
-			if err := network.Detach(conf.NameOf(route.Service), []string{route.Name}); err != nil {
-				return err
-			}
-			objs.Put(network)
-			return nil
-		})
+		return edit(conf.KindNetwork, route.Network, func(_ *core.State, network *conf.Object) error {
+			return network.Detach(conf.NameOf(route.Service), []string{route.Name})
+		})(st)
 	})
-	if ch != nil {
+	if after != nil {
 		slog.Info("access revoked", "network", route.Network, "service", route.Service, "name", route.Name, "by", who)
 	}
 	return err
@@ -496,7 +501,7 @@ func (s *Server) setPolicy(r *http.Request) (any, error) {
 	}
 	var p *api.Policy
 	if r.Method == http.MethodPut {
-		v, err := decodeJSON[api.Policy](http.MaxBytesReader(nil, r.Body, 2*maxPrompt))
+		v, err := httpapi.Decode[api.Policy](http.MaxBytesReader(nil, r.Body, 2*maxPrompt))
 		switch {
 		case err != nil:
 			return nil, err

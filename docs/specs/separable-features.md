@@ -16,8 +16,9 @@ Each layer imports only the ones below it:
 cmd/cradle     the fx chain, the only place that knows every part
 plugins        proxy   mcp   credential   metrics   export
 core           server   firewall ──► objects ◄── boxes
+database       state
 interfaces     core (the ones below)
-engine         state   units   run   render   dns   driver   conf
+engine         units   run   render   dns   driver   conf
 ```
 
 `cmd/cradle-proxy` imports only the proxy module, and nothing of the core. A test checks with `go list -deps` that no core package imports a plugin. It covers `internal/core/...` from step 2 on, and `internal/server` from step 7 on.

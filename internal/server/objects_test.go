@@ -3,7 +3,6 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/state"
 	"github.com/makethisright/cradle/internal/token"
@@ -57,17 +58,17 @@ func exists(path string) bool {
 func TestSync(t *testing.T) {
 	s := testServer(t)
 	add(t, s, conf.KindNetwork, "out", "Route=default service:direct")
-	f := fakeSystemctl(t)
+	f := fakeSystemctl(s)
 	for _, want := range [][]string{{"daemon-reload", "start --no-block cradle.target"}, {"daemon-reload"}} {
 		f.calls = nil
-		if err := s.Sync(); err != nil {
+		if err := s.Objects.Sync(); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(f.calls, want) {
 			t.Errorf("systemctl %q, want %q", f.calls, want)
 		}
 	}
-	for _, path := range []string{filepath.Join(s.Units, "cradle-box@a.service"), filepath.Join(s.Zones, "default.json")} {
+	for _, path := range []string{filepath.Join(s.Objects.Units, "cradle-box@a.service"), filepath.Join(s.Objects.Zones, "default.json")} {
 		if !exists(path) {
 			t.Errorf("no %s", path)
 		}
@@ -163,11 +164,11 @@ func TestApply(t *testing.T) {
 			if c.routes != "" {
 				mustCall(t, s.Handler(), "PATCH", object+"network/dev", api.Patch{"Route": strings.Split(c.routes, ",")}, nil)
 			}
-			if err := s.Sync(); err != nil {
+			if err := s.Objects.Sync(); err != nil {
 				t.Fatal(err)
 			}
 			started(t, s, c.started...)
-			f := fakeSystemctl(t)
+			f := fakeSystemctl(s)
 			f.active = c.active
 			mustCall(t, s.Handler(), c.method, c.path, c.body, nil)
 			got := slices.DeleteFunc(f.calls, func(c string) bool { return c == "daemon-reload" })
@@ -243,7 +244,7 @@ func TestAttachDetach(t *testing.T) {
 func TestRestartNeeded(t *testing.T) {
 	s := testServer(t)
 	add(t, s, conf.KindNetwork, "lab")
-	s.setState(conf.KindBox, "a", api.State{Phase: api.Running}, true)
+	s.Boxes.Report("a", api.State{Phase: api.Running})
 	for _, c := range []struct {
 		path  string
 		patch api.Patch
@@ -361,12 +362,10 @@ func TestUnitConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	if _, err := st.Change(func(string, string) bool { return false }, func(objs state.Objects) error {
-		return errors.Join(
-			objs.Add(conf.Object{Kind: conf.KindNetwork, Name: "dev"}),
-			objs.Add(conf.Object{Kind: conf.KindBox, Name: "a", Settings: []conf.Setting{{Key: "Network", Value: "dev"}}}),
-		)
-	}); err != nil {
+	if _, err := st.Change(func(string, string) bool { return false }, core.Change{Put: []conf.Object{
+		{Kind: conf.KindNetwork, Name: "dev"},
+		{Kind: conf.KindBox, Name: "a", Settings: []conf.Setting{{Key: "Network", Value: "dev"}}},
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	// Change refuses an object that can't be used.
@@ -378,7 +377,7 @@ func TestUnitConfig(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO objects (kind, name, tenant) VALUES ('service', 'api', 'default')`); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{State: st}
+	s := &Server{Objects: &objects.Objects{State: st}}
 	var c conf.Config
 	mustCall(t, s.Handler(), "GET", "/v1/units/box/a", nil, &c)
 	if b := c.Boxes["a"]; b == nil || !b.Address.IsValid() || c.Networks["dev"] == nil {
@@ -399,8 +398,9 @@ func TestApplyBehind(t *testing.T) {
 		s := testServer(t)
 		mustCall(t, s.Handler(), "PUT", routes, api.Attach{Service: "direct"}, nil)
 		started(t, s, "network/dev", "router/default")
-		f := fakeSystemctl(t)
-		f.fail, s.reloadDue = fail, true
+		f := fakeSystemctl(s)
+		f.fail = fail
+		s.Objects.Sync() // if daemon-reload fails, it stays due
 		if err := refused(t, s, "PUT", routes, api.Attach{Service: "direct", Names: []string{"a.com"}}); !strings.Contains(err, "saved, but not applied") {
 			t.Errorf("%s: %s", fail, err)
 		}

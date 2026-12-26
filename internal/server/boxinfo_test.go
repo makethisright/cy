@@ -84,14 +84,14 @@ func TestSyncBoxFiles(t *testing.T) {
 		}
 	}
 	setCred("secret-value")
-	s.setState(conf.KindBox, "a", api.State{Phase: api.Running}, true)
+	s.Boxes.Report("a", api.State{Phase: api.Running})
 
 	// Unacknowledged first write: removing credential still sends RemoveFile.
 	rt.writeErr = errors.New("timeout")
-	s.SyncBoxFiles()
+	s.Boxes.SyncFiles()
 	rt.writeErr = nil
 	rmCred()
-	s.SyncBoxFiles()
+	s.Boxes.SyncFiles()
 	if _, ok := rt.files["/run/cyac/credentials/api-key"]; ok || !reflect.DeepEqual(rt.removed, []string{"/run/cyac/credentials/api-key"}) {
 		t.Fatalf("after unacknowledged write: files=%v removed=%v", rt.files, rt.removed)
 	}
@@ -99,7 +99,7 @@ func TestSyncBoxFiles(t *testing.T) {
 	// Normal write and subsequent removal.
 	rt.removed = nil
 	setCred("secret-value")
-	s.SyncBoxFiles()
+	s.Boxes.SyncFiles()
 	if got := string(rt.files["/run/cyac/credentials/api-key"]); got != "secret-value" {
 		t.Fatalf("credential = %q, want %q", got, "secret-value")
 	}
@@ -113,16 +113,16 @@ func TestSyncBoxFiles(t *testing.T) {
 	// Failed replacement invalidates cache so reverting to prior value still rewrites.
 	setCred("replacement")
 	rt.writeErr = errors.New("timeout")
-	s.SyncBoxFiles()
+	s.Boxes.SyncFiles()
 	rt.writeErr = nil
 	setCred("secret-value")
-	s.SyncBoxFiles()
+	s.Boxes.SyncFiles()
 	if got := string(rt.files["/run/cyac/credentials/api-key"]); got != "secret-value" {
 		t.Fatalf("reverted credential = %q, want %q", got, "secret-value")
 	}
 
 	rmCred()
-	s.SyncBoxFiles()
+	s.Boxes.SyncFiles()
 	if _, ok := rt.files["/run/cyac/credentials/api-key"]; ok || !reflect.DeepEqual(rt.removed, []string{"/run/cyac/credentials/api-key"}) {
 		t.Fatalf("after remove: files=%v removed=%v", rt.files, rt.removed)
 	}

@@ -59,7 +59,9 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and choosing address leases. |
 | `internal/dns`, `internal/mapping`, `internal/egress` | Per-tenant `cradle dns` resolver (`cradle-dns@`) and its helpers (`cradle-map@`, `cradle-egress@`). |
 | `internal/proxy`, `internal/token`, `internal/localca` | HTTPS reverse proxy, SQLite token store, and local CA. |
-| `internal/server`, `internal/api`, `internal/client`, `internal/credential` | Daemon Unix socket API, the boxes' MCP servers, client, and credentials. |
+| `internal/core` | What plugins use of the daemon: objects and boxes. `core/objects` changes objects and updates the host, `core/boxes` reports on running boxes. |
+| `internal/credential`, `internal/metrics` | Plugins: credentials for boxes, and box metrics. |
+| `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, the boxes' MCP servers, and client. |
 | `internal/decision` | Asks a decision model about an access request. |
 | `internal/agent`, `cmd/cradle-init` | Static VM PID 1, initramfs builder, and vsock exec/proxy agent. |
 | `cmd/cradle`, `cmd/cradle-inject`, `cmd/cradle-wg` | Main CLI/daemon/proxy binary, and what a service's units can run: a header-injecting proxy and WireGuard setup. |
