@@ -16,18 +16,20 @@ The guest kernel requires ext4, `virtio-pci` with `virtio-blk` and `virtio-net`,
 
 ## Nix and NixOS
 
-- `nix build` produces `cradle` (wrapped with all host tools except `zfs`, which must match the host kernel), `cradle-inject`, `cradle-wg`, static `cradle-init` in `libexec/cradle`, and shell completions.
+- `nix build` produces `cradle` (wrapped with all host tools except `zfs`, which must match the host kernel), `cradle-proxy`, `cradle-inject`, `cradle-wg`, static `cradle-init` in `libexec/cradle`, and shell completions.
 - `flake.nix` also provides `guest-kernel`.
 - `nix develop` provides Go and the same toolset.
-- The proxy's HTML pages are not in git. `nix build` renders them from `internal/proxy/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in every theme it has: `cyberacme` (default), the neutral `cy`, and any added later. A new theme gets the neutral wording unless `internal/proxy/web/build.mjs` has its own for it. The binary embeds one theme: `services.cradle.proxy.theme = "cy"` on NixOS, or `cradle.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
+- The HTML pages are not in git. `nix build` renders them from `internal/pages/web` with the components of [cy-design-system](https://github.com/makethisright/cy-design-system), pinned in `flake.nix`, in every theme it has: `cyberacme` (default), the neutral `cy`, and any added later. A new theme gets the neutral wording unless `internal/pages/web/build.mjs` has its own for it. The binaries embed one theme: `services.cradle.proxy.theme = "cy"` on NixOS, or `cradle.override { theme = "cy"; }`. Before running `go build` or `go test` by hand, run `nix run .#pages` in the repository root; the flake's `vet`, `test`, `staticcheck`, and `deadcode` apps do it themselves.
 
 ### NixOS Module
 
 The module configures the host for `cradle`:
 
 - Sets `CRADLE_ZFS`, ZFS, `tun`/`bridge` modules, and IP forwarding.
-- Creates the `cradle` group.
-- Installs `cradle.service`, `cradle-proxy.service` (user `cradle-proxy`, `CAP_NET_BIND_SERVICE` only, state in `/var/lib/cradle-proxy`), and the guest kernel.
+- Creates the `cradle` group, and a group `cradle-link-<endpoint>` for each endpoint's socket.
+- Installs `cradle.service` and the guest kernel.
+- With `proxy.domain` or `proxy.sites`, installs `cradle-proxy.service` (user `cradle-proxy`, `CAP_NET_BIND_SERVICE` only, state in `/var/lib/cradle-proxy`). `proxy.domain` is the endpoint `local`.
+- For each of `relays`, installs `cradle-relay-<name>.service`, which connects the endpoint of that name to [a proxy on another host](remote-proxy.md).
 - Adds a systemd drop-in for `cradle-box@` to add host `zfs` to `PATH` and order after `zfs.target`.
 - Exposes `services.cradle.package` to override the package.
 
@@ -136,6 +138,7 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 - Routes with VMs. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
 - Exec over vsock and agent-driven stop under Cloud Hypervisor.
 - [Access requests](networking-and-services.md#access-requests) from a VM, and with a real decision model. `go test` runs the MCP server over a Unix socket, and the model's client against a fake API.
+- [A proxy on another host](remote-proxy.md). `go test` runs the tunnel between two ends in one process.
 - Online disk growth in a VM.
 - `exeuntu` `/etc/fstab` compatibility with a bare ext4 `/dev/vda`.
 - Real ACME issuance and non-root `cradle` group socket access.

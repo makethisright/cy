@@ -18,7 +18,6 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/httpapi"
-	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/run"
 )
 
@@ -82,36 +81,40 @@ type file struct {
 
 // route has the exposed ports of an exported box, by name.
 type route struct {
-	Ports  map[string]int      `json:"ports,omitempty"`
-	Public map[string]bool     `json:"public_ports,omitempty"`
-	Edges  map[string][]string `json:"edges,omitempty"` // the endpoints; absent: local
+	Ports  map[string]int  `json:"ports,omitempty"`
+	Public map[string]bool `json:"public_ports,omitempty"`
+	// Endpoints is absent for a port of the default endpoint in old exports.
+	Endpoints map[string][]string `json:"edges,omitempty"`
 }
 
 func routeOf(rules []core.Rule) route {
-	rt := route{Ports: map[string]int{}, Public: map[string]bool{}, Edges: map[string][]string{}}
+	rt := route{Ports: map[string]int{}, Public: map[string]bool{}, Endpoints: map[string][]string{}}
 	for _, r := range rules {
 		rt.Ports[r.Name] = r.To.Port
 		if r.Public {
 			rt.Public[r.Name] = true
 		}
-		rt.Edges[r.Name] = append(rt.Edges[r.Name], r.From.Name)
+		rt.Endpoints[r.Name] = append(rt.Endpoints[r.Name], r.From.Name)
 	}
 	return rt
 }
 
 // rules are the rules that expose rt's ports as those of box name.
-func (rt route) rules(name string) []core.Rule {
+func (rt route) rules(name, defaultEndpoint string) ([]core.Rule, error) {
 	var out []core.Rule
 	for n, port := range rt.Ports {
-		edges := rt.Edges[n]
-		if len(edges) == 0 {
-			edges = []string{proxy.LocalEdge}
+		endpoints := rt.Endpoints[n]
+		if len(endpoints) == 0 && defaultEndpoint == "" {
+			return nil, fmt.Errorf("port %q has no endpoint, and neither has the daemon", n)
 		}
-		for _, e := range edges {
+		if len(endpoints) == 0 {
+			endpoints = []string{defaultEndpoint}
+		}
+		for _, e := range endpoints {
 			out = append(out, core.Expose(e, name, n, port, rt.Public[n]))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // exportFiles are the files of box name's export, all but its dataset.
@@ -252,8 +255,7 @@ func (s *Server) readBox(name string, r io.Reader) (*conf.Object, error) {
 		return nil, err
 	}
 	o := conf.Object{Kind: conf.KindBox, Name: name, Settings: settings}
-	_, err = s.State.Check(s.Run.InUse, core.Change{Put: []conf.Object{o}})
-	return &o, err
+	return &o, s.Objects.Check(core.Change{Put: []conf.Object{o}})
 }
 
 // readRoute reads an export's route.json as the rules to box decl, and checks
@@ -275,14 +277,11 @@ func (s *Server) readRoute(decl conf.Object, r io.Reader) ([]core.Rule, error) {
 			return nil, fmt.Errorf("public port %q isn't exposed", n)
 		}
 	}
-	for n := range rt.Ports {
-		if err := s.checkHost(decl.Name, n); err != nil {
-			return nil, err
-		}
+	rules, err := rt.rules(decl.Name, s.DefaultEndpoint)
+	if err != nil {
+		return nil, err
 	}
-	rules := rt.rules(decl.Name)
-	_, err = s.State.Check(s.Run.InUse, core.Change{Put: []conf.Object{decl}, AddRules: rules})
-	return rules, err
+	return rules, s.Objects.Check(core.Change{Put: []conf.Object{decl}, AddRules: rules})
 }
 
 // importable fails unless a box can be imported as name: nothing on the

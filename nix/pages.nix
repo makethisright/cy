@@ -1,4 +1,4 @@
-# The proxy's pages (internal/proxy/web), rendered with cy-design-system's
+# The HTML pages (internal/pages/web), rendered with cy-design-system's
 # components into Go templates for go:embed: one directory for each theme the
 # design system has. package.nix picks one.
 {
@@ -21,7 +21,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   name = "cradle-pages";
-  src = ../internal/proxy/web;
+  src = ../internal/pages/web;
 
   nativeBuildInputs = [
     nodejs

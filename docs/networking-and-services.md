@@ -59,6 +59,8 @@ A box that was started by an older `cradle` needs `cradle restart` before it has
 
 ### Approving in a browser
 
+This needs the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli). The NixOS module sets it to the endpoint of `proxy.domain`. Without it, approve with `cradle request`.
+
 ```sh
 cradle token create --approve --note laptop
 ```

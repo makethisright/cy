@@ -76,7 +76,7 @@ func printRequest(r api.Request) {
 	if r.Note != "" {
 		fmt.Printf("  note: %q\n", line(r.Note))
 	}
-	if r.Status == api.Pending {
+	if r.Status == api.Pending && r.URL != "" {
 		fmt.Printf("  page: %s\n", r.URL)
 	}
 }

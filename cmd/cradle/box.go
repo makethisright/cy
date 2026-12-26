@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"net/url"
@@ -17,7 +16,6 @@ import (
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/client"
 	"github.com/makethisright/cradle/internal/conf"
-	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func apiClient() *client.Client { return client.New(env("CRADLE_SOCKET", api.DefaultSocket)) }
@@ -101,7 +99,7 @@ box's volumes, unless given --force --destructive, which discards it.`
 	reseed.Flags().BoolVar(&req.Destructive, "destructive", false, "with --force: discard data not yet copied to the volumes")
 
 	var public bool
-	var exposeEdges []string
+	var exposeAt []string
 	expose := &cobra.Command{
 		Use:     "expose <box> [<pname>=<port>...]",
 		GroupID: "access",
@@ -109,9 +107,8 @@ box's volumes, unless given --force --destructive, which discards it.`
 		Long: `Serves each <pname>=<port> at https://<pname>.<box>.<root domain>, along
 with the image's cyac.nullvoid.space/expose.<pname>=<port> labels; ports
 exposed before stay. A host takes any token that covers it; with --public,
-the ports given take none, without it they take one. With --edge <name>,
-the ports are served only on the named edge(s) (repeatable; include local
-to serve locally as well).`,
+the ports given take none, without it they take one. --endpoint <name>
+serves the ports given there instead of at the daemon's first endpoint.`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeBox,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -128,7 +125,7 @@ to serve locally as well).`,
 				ports[name] = port
 			}
 			var e api.Exposed
-			if err := apiClient().Do("PUT", boxPath(args[0], "/route"), api.Expose{Ports: ports, Public: public, Edges: exposeEdges}, &e); err != nil {
+			if err := apiClient().Do("PUT", boxPath(args[0], "/route"), api.Expose{Ports: ports, Public: public, Endpoints: exposeAt}, &e); err != nil {
 				return err
 			}
 			printExposed(e)
@@ -136,10 +133,9 @@ to serve locally as well).`,
 		},
 	}
 	expose.Flags().BoolVar(&public, "public", false, "the ports given take no token: anyone may use them")
-	expose.Flags().StringSliceVar(&exposeEdges, "edge", nil, "expose only on this named edge (repeatable)")
-	expose.RegisterFlagCompletionFunc("edge", completeEdge)
+	expose.Flags().StringSliceVar(&exposeAt, "endpoint", nil, "serve the ports given at this endpoint (repeatable; default: the daemon's first)")
 
-	var unexposeEdges []string
+	var unexposeAt []string
 	unexpose := &cobra.Command{
 		Use:               "unexpose <box> [<pname>...]",
 		GroupID:           "access",
@@ -147,12 +143,11 @@ to serve locally as well).`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeBoxPorts,
 		RunE: func(_ *cobra.Command, args []string) error {
-			q := url.Values{"port": args[1:], "edge": unexposeEdges}
+			q := url.Values{"port": args[1:], "endpoint": unexposeAt}
 			return apiClient().Do("DELETE", boxPath(args[0], "/route?")+q.Encode(), nil, nil)
 		},
 	}
-	unexpose.Flags().StringSliceVar(&unexposeEdges, "edge", nil, "remove only from this named edge (repeatable)")
-	unexpose.RegisterFlagCompletionFunc("edge", completeEdge)
+	unexpose.Flags().StringSliceVar(&unexposeAt, "endpoint", nil, "stop serving only at this endpoint (repeatable; default: all)")
 
 	var routesIn tenants
 	routes := &cobra.Command{
@@ -233,7 +228,7 @@ func listRoutes(q, box string) error {
 				access = "public"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
-				shortName(b.Name), b.Route.PortNames[h], b.Route.URLs[h], b.Route.Hosts[h], access, cmp.Or(b.Route.Endpoints[h], proxy.LocalEdge))
+				shortName(b.Name), b.Route.PortNames[h], b.Route.URLs[h], b.Route.Hosts[h], access, b.Route.Endpoints[h])
 		}
 	}
 	return w.Flush()

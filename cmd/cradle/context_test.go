@@ -91,7 +91,7 @@ func TestContextHostCommands(t *testing.T) {
 	}
 	root := rootCmd()
 	t.Setenv("CRADLE_TENANT", "Bad Tenant")
-	for _, args := range [][]string{{"daemon"}, {"proxy"}, {"run", "start", "box", "web"}, {"dns", "gw"}, {"agent-exec", "s", "c"}} {
+	for _, args := range [][]string{{"daemon"}, {"run", "start", "box", "web"}, {"dns", "gw"}, {"agent-exec", "s", "c"}} {
 		cmd, _, err := root.Find(args)
 		if err != nil {
 			t.Fatal(err)

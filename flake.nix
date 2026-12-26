@@ -38,9 +38,9 @@
           }
         );
       };
-      # Puts the built proxy pages into a checkout, where go:embed wants them.
+      # Puts the built HTML pages into a checkout, where go:embed wants them.
       installPages = pkgs: ''
-        install -Dm644 -t internal/proxy/pages ${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cyberacme/*.html
+        install -Dm644 -t internal/pages/html ${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cyberacme/*.html
       '';
     in
     {

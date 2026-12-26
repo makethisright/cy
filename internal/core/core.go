@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 
@@ -97,6 +98,7 @@ type Boxes interface {
 	// Image has the defaults of the image that the box's disk was made from. It
 	// is nil before the first start.
 	Image(box string) *box.Record
+	Dial(box string, port uint16) (net.Conn, error)
 	// AddFiles has fn say which files each running box should have. If fn
 	// fails, the box keeps the files it has. It must be called before the
 	// daemon serves anything, and so must Describe.

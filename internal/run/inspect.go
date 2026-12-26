@@ -1,10 +1,6 @@
 package run
 
 import (
-	"fmt"
-	"net"
-	"net/netip"
-
 	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/driver"
 )
@@ -20,16 +16,6 @@ func (r *Runner) Running(name string) (driver.Runtime, *driver.Machine) {
 		return nil, nil
 	}
 	return r.Runtime, m
-}
-
-// Dial connects to port on the running box name, from inside it (see
-// driver.Runtime.Dial); addr is its address.
-func (r *Runner) Dial(name string, addr netip.AddrPort) (net.Conn, error) {
-	rt, m := r.Running(name)
-	if rt == nil {
-		return nil, fmt.Errorf("box %s isn't running", name)
-	}
-	return rt.Dial(m, addr)
 }
 
 // Image returns the image defaults saved when name's disk was

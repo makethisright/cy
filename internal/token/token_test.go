@@ -1,38 +1,16 @@
 package token
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
-)
 
-func TestScope(t *testing.T) {
-	tenant, box, port := Scope{Tenant: "default"}, Scope{Tenant: "default", Box: "b"}, Scope{Tenant: "default", Box: "b", Port: "pi"}
-	for _, c := range []struct {
-		s             Scope
-		box, port     string
-		tenantX, want bool
-	}{
-		{tenant, "a", "web", false, true},
-		{tenant, "a", "web", true, false},
-		{box, "b", "web", false, true},
-		{box, "a", "web", false, false},
-		{port, "b", "pi", false, true},
-		{port, "b", "web", false, false},
-		{port, "a", "pi", false, false},
-		{Scope{Tenant: "default", Approve: true}, "a", "web", false, false},
-	} {
-		tn := "default"
-		if c.tenantX {
-			tn = "other"
-		}
-		if got := c.s.Covers(tn, c.box, c.port); got != c.want {
-			t.Errorf("%v covers %s/%s/%s: %v", c.s, tn, c.box, c.port, got)
-		}
-	}
-}
+	"github.com/makethisright/cradle/internal/proxy/auth"
+)
 
 func openTestStore(t *testing.T) (*Store, string) {
 	t.Helper()
@@ -52,23 +30,22 @@ func TestStore(t *testing.T) {
 		t.Errorf("store mode: %v %v", fi, err)
 	}
 	in := time.Now().Add(time.Hour)
-	tok, err := s.Create(Scope{Tenant: "default", Box: "b"}, "phone", in)
+	at := []string{"public", "local", "public"}
+	tok, err := s.Create(Token{Scope: auth.Scope{Tenant: "default", Box: "b"}, Endpoints: at, Note: "phone", Expires: in})
 	if err != nil || len(tok.Secret) < 20 || tok.ID == 0 {
 		t.Fatalf("create: %+v %v", tok, err)
 	}
-	if _, err := s.Add(Token{Scope: Scope{Tenant: "default", Box: "b", Port: "pi"}, Secret: "old"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Add(Token{Scope: Scope{Tenant: "default", Port: "pi"}, Secret: "x"}); err == nil {
-		t.Error("added a port without a box")
-	}
-	if _, err := s.Add(Token{Scope: Scope{Tenant: "default"}, Secret: "old"}); err == nil {
-		t.Error("added the same secret twice")
+	other, err := s.Create(Token{Scope: auth.Scope{Tenant: "default", Box: "b", Port: "pi"}, Endpoints: at[:1], Secret: "mine"})
+	if err != nil || other.Secret == "mine" {
+		t.Fatalf("create: %+v %v", other, err)
 	}
 
 	ts, err := s.List()
-	if err != nil || len(ts) != 2 || ts[0].Note != "phone" || ts[0].Secret != tok.Secret || ts[1].Secret != "old" || !ts[0].Expires.Equal(in.Truncate(time.Second)) || !ts[1].Expires.IsZero() || ts[1].Port != "pi" {
+	if err != nil || len(ts) != 2 || ts[0].Note != "phone" || ts[0].Secret != tok.Secret || ts[1].Secret != other.Secret || !ts[0].Expires.Equal(in.Truncate(time.Second)) || !ts[1].Expires.IsZero() || ts[1].Port != "pi" {
 		t.Fatalf("list: %+v %v", ts, err)
+	}
+	if !slices.Equal(ts[0].Endpoints, []string{"local", "public"}) || !slices.Equal(ts[1].Endpoints, []string{"public"}) {
+		t.Errorf("endpoints %q and %q", ts[0].Endpoints, ts[1].Endpoints)
 	}
 	if !ts[0].Live(time.Now()) || ts[0].Live(in.Add(time.Second)) || !ts[1].Live(time.Now().AddDate(100, 0, 0)) {
 		t.Error("live")
@@ -95,51 +72,46 @@ func TestStore(t *testing.T) {
 	}
 }
 
-func TestEdges(t *testing.T) {
+func TestCreate(t *testing.T) {
 	s, _ := openTestStore(t)
-	local, err := s.Create(Scope{Tenant: "default", Box: "b"}, "local", time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	local := []string{"local"}
+	for _, tk := range []Token{
+		{Endpoints: local},
+		{Scope: auth.Scope{Tenant: "default", Port: "pi"}, Endpoints: local},
+		{Scope: auth.Scope{Tenant: "default", Box: "b"}},
+		{Scope: auth.Scope{Tenant: "default", Box: "b", Approve: true}},
+		{Scope: auth.Scope{Tenant: "default", Approve: true}, Endpoints: local},
+	} {
+		if _, err := s.Create(tk); err == nil {
+			t.Errorf("made %+v", tk)
+		}
 	}
-	edge, err := s.Create(Scope{Tenant: "default", Box: "b", Edges: []string{"edge"}}, "edge", time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.Create(Token{Scope: auth.Scope{Tenant: "default", Approve: true}}); err != nil {
+		t.Error(err)
 	}
-	both, err := s.Create(Scope{Tenant: "default", Box: "b", Edges: []string{"local", "edge", "edge"}}, "both", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !local.ForEdge("local") || local.ForEdge("edge") {
-		t.Errorf("local token edges: %+v", local.Edges)
-	}
-	if edge.ForEdge("local") || !edge.ForEdge("edge") {
-		t.Errorf("edge token edges: %+v", edge.Edges)
-	}
-	if !both.ForEdge("local") || !both.ForEdge("edge") {
-		t.Errorf("both token edges: %+v", both.Edges)
-	}
-
-	ts, err := s.List()
-	if err != nil || len(ts) != 3 {
-		t.Fatalf("list: %+v %v", ts, err)
-	}
-	if len(ts[0].Edges) != 0 || len(ts[1].Edges) != 1 || ts[1].Edges[0] != "edge" || len(ts[2].Edges) != 2 {
-		t.Errorf("persisted edges: %+v %+v %+v", ts[0].Edges, ts[1].Edges, ts[2].Edges)
+	if ts, err := s.List(); err != nil || len(ts) != 1 || !ts[0].Approve || ts[0].Endpoints != nil {
+		t.Errorf("%+v, %v", ts, err)
 	}
 }
 
-func TestApprove(t *testing.T) {
-	s, _ := openTestStore(t)
-	if _, err := s.Create(Scope{Tenant: "default", Approve: true}, "", time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	for _, sc := range []Scope{{Tenant: "default", Box: "b", Approve: true}, {Tenant: "default", Edges: []string{"edge"}, Approve: true}} {
-		if _, err := s.Create(sc, "", time.Time{}); err == nil {
-			t.Errorf("made %+v", sc)
+// A database of another version is refused, and stays as it is.
+func TestOtherVersion(t *testing.T) {
+	for name, stmt := range map[string]string{
+		"older": `CREATE TABLE tokens (id INTEGER PRIMARY KEY, edges TEXT)`,
+		"newer": `CREATE TABLE tokens (id INTEGER PRIMARY KEY); PRAGMA user_version = 99`,
+	} {
+		path := filepath.Join(t.TempDir(), "tokens.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if ts, err := s.List(); err != nil || len(ts) != 1 || !ts[0].Approve || ts[0].String() != "approver of tenant default" {
-		t.Errorf("%+v, %v", ts, err)
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if s, err := Open(path); err == nil {
+			s.Close()
+			t.Errorf("opened an %s database", name)
+		}
 	}
 }

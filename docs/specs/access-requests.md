@@ -11,7 +11,7 @@ A network's routes say which DNS names its boxes reach, and through which servic
 - A person approves with one click on a page of the root domain. The page also shows what was approved before, and can revoke it.
 - An approval adds the same `Route=` that `cradle attach` adds. The firewall has no second list of permissions.
 
-Not in v1: requests for a `default` route, for IP addresses or wildcards, for exposed ports or credentials, approvals that expire, routes for a single box, notifications, and approval through a [remote edge](../edge.md).
+Not in v1: requests for a `default` route, for IP addresses or wildcards, for exposed ports or credentials, approvals that expire, routes for a single box, and notifications.
 
 ## The MCP server
 
@@ -80,9 +80,9 @@ A model can be persuaded. A box controls the reason and the names, and a name ca
 
 Approving needs an approver token, which `cradle token create --approve` makes for a tenant. It opens no hosts. The tokens that open hosts don't approve: they are shared to let someone use a box, and may be stored in one.
 
-- The proxy sends the approver tokens in the browser's cookie to the daemon with each request, and the daemon checks them. The proxy can't decide anything on its own.
+- The proxy checks the browser's tokens, and tells the daemon with each request which ones are valid. The daemon looks up whether one of them is an approver's, and believes the proxy that the browser has it.
 - A GET changes nothing. A POST must come from a page of the root domain itself (`Sec-Fetch-Site: same-origin`, or `Origin`). A box's page is on another origin.
-- Only the local proxy has the page. The edge broker refuses these operations.
+- One [endpoint](../remote-proxy.md#endpoints) has the page, that of the daemon's `--pages`. The daemon refuses pages to the proxies of all others.
 
 `cradle request ls`, `approve` and `deny` do the same from the host.
 

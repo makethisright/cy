@@ -1,6 +1,4 @@
-// Package edge implements the mTLS 1.3 + ML-KEM + ML-DSA-87 yamux backhaul
-// between an internal cradle host and a remote edge proxy.
-package edge
+package tunnel
 
 import (
 	"crypto"
@@ -28,8 +26,8 @@ import (
 	"time"
 )
 
-// ALPN is the application protocol used to demux edge tunnels on port 443.
-const ALPN = "cyac-edge/1"
+// ALPN is the application protocol of the tunnel.
+const ALPN = "cradle-link/1"
 
 // pqcCurves restricts TLS 1.3 key exchange to hybrid post-quantum ML-KEM groups.
 var pqcCurves = []tls.CurveID{
@@ -45,7 +43,7 @@ type Identity struct {
 	Hash [32]byte
 }
 
-// checkPublicKey enforces the edge key policy (NIST Level 3+ / 192-bit floor):
+// checkPublicKey enforces the tunnel's key policy (NIST Level 3+ / 192-bit floor):
 // allows ML-DSA-65/87, ECDSA P-384+, and unknown future crypto/x509 key types.
 func checkPublicKey(pub crypto.PublicKey) error {
 	switch k := pub.(type) {
@@ -85,7 +83,7 @@ func newIdentity(key crypto.Signer) (*Identity, error) {
 	now := time.Now().Add(-time.Hour)
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "cradle-edge"},
+		Subject:               pkix.Name{CommonName: "cradle-tunnel"},
 		NotBefore:             now,
 		NotAfter:              now.AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -226,23 +224,22 @@ func pqcTLSConfig(id *Identity, allowed [][32]byte) *tls.Config {
 	}
 }
 
-// ServerTLSConfig builds a PQC-only TLS 1.3 server config authenticating peers by SPKI pin.
-func ServerTLSConfig(id *Identity, peers map[string][32]byte) *tls.Config {
+// serverTLS builds a PQC-only TLS 1.3 server config authenticating peers by SPKI pin.
+func serverTLS(id *Identity, peers map[string][32]byte) *tls.Config {
 	cfg := pqcTLSConfig(id, slices.Collect(maps.Values(peers)))
 	cfg.ClientAuth = tls.RequireAnyClientCert
 	return cfg
 }
 
-// ClientTLSConfig builds a PQC-only TLS 1.3 client config pinned to serverPin.
-func ClientTLSConfig(id *Identity, serverName string, serverPin [32]byte) *tls.Config {
+// clientTLS builds a PQC-only TLS 1.3 client config pinned to serverPin.
+func clientTLS(id *Identity, serverPin [32]byte) *tls.Config {
 	cfg := pqcTLSConfig(id, [][32]byte{serverPin})
-	cfg.ServerName = serverName
 	cfg.InsecureSkipVerify = true // peer identity is pinned by SPKI SHA-256 above
 	return cfg
 }
 
-// PeerName identifies which configured peer authenticated conn.
-func PeerName(conn *tls.Conn, peers map[string][32]byte) (string, bool) {
+// peerName identifies which configured peer authenticated conn.
+func peerName(conn *tls.Conn, peers map[string][32]byte) (string, bool) {
 	st := conn.ConnectionState()
 	if len(st.PeerCertificates) == 0 {
 		return "", false

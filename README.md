@@ -10,7 +10,7 @@
 - **`network`**: An IPv4 `/24` bridge in `10.44.0.0/16`, with routes that send DNS names, or everything else, to services.
 - **`service`**: Where a route leads: systemd units in a network namespace, such as a WireGuard tunnel or a key-injecting proxy. `direct`, the exit through the host, is built in.
 
-The daemon writes a systemd unit for each object, serves the local API, and syncs box metadata and credentials. The `cradle` CLI changes objects through that API. `cradle proxy` terminates TLS and forwards exposed ports over file descriptors passed by the daemon.
+The daemon writes a systemd unit for each object, serves the local API, and syncs box metadata and credentials. The `cradle` CLI changes objects through that API. `cradle-proxy` terminates TLS and forwards to exposed ports over connections that the daemon passes to it. It can also run on another host.
 
 ## Quick Start
 
@@ -42,6 +42,7 @@ Run `cradle help <command>` for full CLI options, or `cradle completion bash|zsh
 - [Boxes, Disks, and VMs](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, `cradle-init`, shell/console, `box.json`, and credentials.
 - [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, access requests, egress audit, services, WireGuard, `cradle-inject`, and DNS.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, tokens, browser login, ACME, and local CA.
+- [A Proxy on Another Host](docs/remote-proxy.md) — endpoints, relays, keys, and the cryptographic policy of the tunnel.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
 
 ## Code Layout
@@ -58,13 +59,16 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/driver`, `internal/runtime/cloudhypervisor` | Runtime interface, and Cloud Hypervisor behind it. |
 | `internal/box`, `internal/lease` | Image unpacking, ZFS zvols, reseeding, volumes, and choosing address leases. |
 | `internal/dns`, `internal/mapping`, `internal/egress` | Per-tenant `cradle dns` resolver (`cradle-dns@`) and its helpers (`cradle-map@`, `cradle-egress@`). |
-| `internal/proxy`, `internal/token`, `internal/localca` | HTTPS reverse proxy, SQLite token store, and local CA. |
+| `internal/proxy`, `internal/localca` | HTTPS reverse proxy and local CA, in `cradle-proxy`. |
+| `internal/proxy/link`, `internal/proxy/tunnel`, `internal/proxy/auth` | What a proxy asks the daemon for, the connection between two hosts, and what tokens open. |
+| `internal/proxy/plugin`, `internal/token` | Plugin: endpoints, exposed ports, and the SQLite token store. |
+| `internal/pages` | HTML pages of the proxy and the daemon. |
 | `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
 | `internal/credential`, `internal/metrics` | Plugins: credentials for boxes, and box metrics. |
 | `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, the boxes' MCP servers, and client. |
 | `internal/decision` | Asks a decision model about an access request. |
 | `internal/agent`, `cmd/cradle-init` | Static VM PID 1, initramfs builder, and vsock exec/proxy agent. |
-| `cmd/cradle`, `cmd/cradle-inject`, `cmd/cradle-wg` | Main CLI/daemon/proxy binary, and what a service's units can run: a header-injecting proxy and WireGuard setup. |
+| `cmd/cradle`, `cmd/cradle-proxy`, `cmd/cradle-inject`, `cmd/cradle-wg` | CLI and daemon, the proxy and its relay, and what a service's units can run: a header-injecting proxy and WireGuard setup. |
 | `flake.nix`, `nix/` | Nix packages (`cradle`, `guest-kernel`) and NixOS module. |
 
 ## Versions

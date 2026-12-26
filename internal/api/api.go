@@ -27,7 +27,7 @@
 //	POST   /v1/boxes/{name}/stop     systemctl stop cradle-box@<name>
 //	POST   /v1/boxes/{name}/restart  systemctl restart cradle-box@<name>
 //	PUT    /v1/boxes/{name}/route    Expose → Exposed
-//	DELETE /v1/boxes/{name}/route
+//	DELETE /v1/boxes/{name}/route[?port=<p>...][&endpoint=<e>...]
 //	POST   /v1/boxes/{name}/exec     Exec, then 101 and raw terminal bytes both ways
 //	POST   /v1/boxes/{name}/console  101, then the console log's tail and new output; input goes to the console
 //	POST   /v1/boxes/{name}/reseed   Reseed; restarts the box if it runs
@@ -144,7 +144,7 @@ type Route struct {
 	Hosts     map[string]int    `json:"hosts"`                // host → port in the box
 	URLs      map[string]string `json:"urls"`                 // host → URL
 	Public    []string          `json:"public,omitempty"`     // hosts that take no token
-	Endpoints map[string]string `json:"endpoints,omitempty"`  // host → endpoint name
+	Endpoints map[string]string `json:"endpoints"`            // host → endpoint
 	Ports     map[string]int    `json:"ports,omitempty"`      // logical port name → port in the box
 	PortNames map[string]string `json:"port_names,omitempty"` // host → logical port name
 }
@@ -178,14 +178,15 @@ type Disk struct {
 type BoxInfo struct {
 	Name     string             `json:"name"` // within its tenant
 	Tenant   string             `json:"tenant"`
-	Domain   string             `json:"domain"`   // the root domain
+	Domain   string             `json:"domain"`   // the root domain of the default endpoint
 	Internal string             `json:"internal"` // its name in cradle's DNS
 	Ports    map[string]BoxPort `json:"ports"`    // by name; none until exposed
 }
 
 // BoxPort is one exposed named port: the port in the box, and where the
-// proxy serves it. When served by multiple active endpoints, Hosts and
-// URLs list all of them while Host and URL hold the primary one.
+// proxy serves it. If it has several endpoints, Hosts and URLs have all of
+// them: those outside .internal first, and then in the order of the daemon's
+// --endpoint. Host and URL are the first.
 type BoxPort struct {
 	Port  int      `json:"port"`
 	Host  string   `json:"host"`
@@ -202,11 +203,13 @@ type BoxPort struct {
 //
 // Public makes every port in Ports take no token at all: anyone may use
 // them. Without it, they take a token again.
-// Edges sets the exact endpoints for the exposed ports (empty: ["local"]).
+//
+// Endpoints are the only ones that serve Ports then, or every port of the route
+// if Ports is empty. Without Endpoints, it is only the default one for Ports.
 type Expose struct {
-	Ports  map[string]int `json:"ports"`
-	Public bool           `json:"public,omitempty"`
-	Edges  []string       `json:"edges,omitempty"`
+	Ports     map[string]int `json:"ports"`
+	Public    bool           `json:"public,omitempty"`
+	Endpoints []string       `json:"endpoints,omitempty"`
 }
 
 // Exposed answers Expose.
@@ -221,23 +224,24 @@ type Host struct {
 	Port     int    `json:"port"`
 	Tokens   int    `json:"tokens"`
 	Public   bool   `json:"public,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
+	Endpoint string `json:"endpoint"`
 }
 
 // Token opens exposed hosts: every one of a tenant's boxes, or one box
 // (Box, by full name), or one named port of it (Box and Port).
 type Token struct {
-	ID      int64     `json:"id"`
-	Tenant  string    `json:"tenant"`
-	Box     string    `json:"box,omitempty"`
-	Port    string    `json:"port,omitempty"`
-	Edges   []string  `json:"edges,omitempty"`
-	Approve bool      `json:"approve,omitempty"` // approves access requests, and opens nothing
-	Secret  string    `json:"secret"`
-	Note    string    `json:"note,omitempty"`
-	Created time.Time `json:"created"`
-	Expires time.Time `json:"expires,omitzero"` // zero: never
-	// Login is a link that logs a browser in with it.
+	ID        int64     `json:"id"`
+	Tenant    string    `json:"tenant"`
+	Box       string    `json:"box,omitempty"`
+	Port      string    `json:"port,omitempty"`
+	Endpoints []string  `json:"endpoints,omitempty"`
+	Approve   bool      `json:"approve,omitempty"` // approves access requests, and opens nothing
+	Secret    string    `json:"secret"`
+	Note      string    `json:"note,omitempty"`
+	Created   time.Time `json:"created"`
+	Expires   time.Time `json:"expires,omitzero"` // zero: never
+	// Login is a link that logs a browser in with it. It is empty if none of
+	// Endpoints is configured.
 	Login string `json:"login"`
 	// Hosts are the exposed hosts it opens now, as URLs.
 	Hosts []string `json:"hosts"`
@@ -247,13 +251,13 @@ type Token struct {
 // name, which says the tenant), or for one named port of it. With Approve,
 // it approves the access requests of Tenant instead.
 type NewToken struct {
-	Tenant  string    `json:"tenant,omitempty"`
-	Box     string    `json:"box,omitempty"`
-	Port    string    `json:"port,omitempty"`
-	Edges   []string  `json:"edges,omitempty"`
-	Approve bool      `json:"approve,omitempty"`
-	Note    string    `json:"note,omitempty"`
-	Expires time.Time `json:"expires,omitzero"` // zero: never
+	Tenant    string    `json:"tenant,omitempty"`
+	Box       string    `json:"box,omitempty"`
+	Port      string    `json:"port,omitempty"`
+	Endpoints []string  `json:"endpoints,omitempty"` // that accept it; empty: the default one
+	Approve   bool      `json:"approve,omitempty"`
+	Note      string    `json:"note,omitempty"`
+	Expires   time.Time `json:"expires,omitzero"` // zero: never
 }
 
 // Expire makes a token stop working at At (now, if zero); it stays listed
@@ -338,20 +342,4 @@ type SetCredential struct {
 	Tenant string `json:"tenant,omitempty"`
 	Box    string `json:"box,omitempty"`
 	Data   []byte `json:"data"`
-}
-
-// EndpointStatus describes a registered proxy endpoint (local or remote edge).
-type EndpointStatus struct {
-	Name     string        `json:"name"`
-	Domain   string        `json:"domain,omitempty"`
-	Active   bool          `json:"active"`
-	Sessions int           `json:"sessions,omitempty"`
-	RTT      time.Duration `json:"rtt,omitempty"`
-}
-
-// EdgeAttach attaches or updates a remote edge endpoint on the daemon.
-type EdgeAttach struct {
-	Domain   string        `json:"domain"`
-	Sessions int           `json:"sessions,omitempty"`
-	RTT      time.Duration `json:"rtt,omitempty"`
 }

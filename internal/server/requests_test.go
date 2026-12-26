@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,14 +21,14 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/proxy"
-	"github.com/makethisright/cradle/internal/token"
+	"github.com/makethisright/cradle/internal/proxy/link"
+	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 )
 
 // requestServer is testServer, with routes for the network dev.
 func requestServer(t *testing.T, routes ...string) *Server {
 	t.Helper()
 	s := testServer(t)
-	s.RoutesChanged = func() error { return nil }
 	add(t, s, conf.KindService, "vpn", "Unit=vpn.service", "Exit=wg0")
 	add(t, s, conf.KindService, "api", "Unit=api.service")
 	routeDev(t, s, routes...)
@@ -75,15 +76,6 @@ func mustAsk(t *testing.T, s *Server, box string, names ...string) api.Request {
 		t.Fatal(err)
 	}
 	return r
-}
-
-func newToken(t *testing.T, s *Server, sc token.Scope) string {
-	t.Helper()
-	tok, err := s.Tokens.Create(sc, "", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tok.Secret
 }
 
 func TestAsk(t *testing.T) {
@@ -212,60 +204,117 @@ func TestDecideUnapplied(t *testing.T) {
 	}
 }
 
+// approvers has who the visitor of the page is, in each tenant that they can
+// approve for.
+type approvers map[string]string
+
+func (a approvers) Approver(*http.Request) (map[string]string, error) { return a, nil }
+
+func (approvers) URL(path string) string { return "https://x.test" + path }
+
+// visitPage has by send a request to the page.
+func visitPage(s *Server, by approvers, method, path string, form url.Values) *httptest.ResponseRecorder {
+	s.Approvers = by
+	r := httptest.NewRequest(method, "https://x.test"+path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	s.Pages().ServeHTTP(w, r)
+	return w
+}
+
 func TestAccessPage(t *testing.T) {
 	s := requestServer(t, "known.com service:direct")
 	addAcme(t, s)
-	ctx := context.Background()
-	mine := []string{newToken(t, s, token.Scope{Tenant: conf.DefaultTenant, Approve: true})}
-	acme := []string{newToken(t, s, token.Scope{Tenant: "acme", Approve: true})}
+	mine, acme := approvers{"default": "me"}, approvers{"acme": "them"}
 	first := mustAsk(t, s, "a", "one.com")
 	other := mustAsk(t, s, "b", "two.com")
+	path := RequestsPath + "/" + itoa(first.ID)
+	approve := url.Values{"do": {"approve"}, "id": {itoa(first.ID)}}
 
-	// Neither another tenant's approver, nor a token for hosts, nor an
-	// expired one.
-	old, err := s.Tokens.Create(token.Scope{Tenant: conf.DefaultTenant, Approve: true}, "", time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
+	// Nobody but the tenant's approver can see or decide it.
+	if w := visitPage(s, nil, "GET", RequestsPath, nil); w.Code != http.StatusForbidden {
+		t.Errorf("a stranger gets %d", w.Code)
 	}
-	if err := s.Tokens.Expire(old.ID, time.Now().Add(-time.Second)); err != nil {
-		t.Fatal(err)
+	if w := visitPage(s, acme, "GET", path, nil); w.Code != http.StatusNotFound {
+		t.Errorf("another tenant's approver gets %d", w.Code)
 	}
-	for _, tokens := range [][]string{acme, {newToken(t, s, token.Scope{Tenant: conf.DefaultTenant})}, {old.Secret}, {token.Hash(mine[0])}, {""}, nil} {
-		if _, err := s.Page(ctx, tokens, first.ID); !errors.Is(err, proxy.ErrNoRequest) {
-			t.Errorf("%q sees it: %v", tokens, err)
-		}
-		if err := s.Decide(ctx, tokens, first.ID, true); !errors.Is(err, proxy.ErrNoRequest) {
-			t.Errorf("%q approves it: %v", tokens, err)
-		}
-		if p, err := s.Page(ctx, tokens, 0); err != nil || len(p.Pending)+len(p.Access) != 0 {
-			t.Errorf("%q sees %+v, %v", tokens, p, err)
-		}
+	if p, err := s.accessPage(acme, 0); err != nil || len(p.Pending)+len(p.Access) != 0 {
+		t.Errorf("another tenant's approver sees %+v, %v", p, err)
+	}
+	visitPage(s, acme, "POST", RequestsPath, approve)
+	if r, _ := s.State.Request(first.ID); r.Status != api.Pending {
+		t.Errorf("another tenant's approver decided: %+v", r)
 	}
 
-	if err := s.Decide(ctx, mine, first.ID, true); err != nil {
-		t.Fatal(err)
+	if w := visitPage(s, mine, "POST", path, approve); w.Code != http.StatusSeeOther || w.Header().Get("Location") != path {
+		t.Fatalf("%d to %q: %s", w.Code, w.Header().Get("Location"), w.Body)
 	}
-	p, err := s.Page(ctx, mine, other.ID)
+	p, err := s.accessPage(mine, other.ID)
 	if err != nil || p.Request == nil || p.Request.ID != other.ID || len(p.Pending) != 0 || !slices.Equal(p.Boxes, []string{"a", "b"}) {
 		t.Fatalf("%+v, %v", p, err)
 	}
-	if len(p.Access) != 2 || p.Access[0].Name != "one.com" || p.Access[0].By != "token #1" || p.Access[0].Box != "a" || p.Access[1].Name != "known.com" || !p.Access[1].Approved.IsZero() {
+	if len(p.Access) != 2 || p.Access[0].Name != "one.com" || p.Access[0].By != "me" || p.Access[0].Box != "a" || p.Access[1].Name != "known.com" || !p.Access[1].Approved.IsZero() {
 		t.Errorf("access %+v", p.Access)
 	}
 
 	// Only approved routes can be revoked, and by the tenant's approver.
-	one := api.Access{Network: "dev", Service: "direct", Name: "one.com"}
-	if s.Revoke(ctx, acme, one) == nil || s.Revoke(ctx, mine, api.Access{Network: "dev", Service: "direct", Name: "known.com"}) == nil {
-		t.Error("revoked")
+	revoke := func(by approvers, name string) int {
+		return visitPage(s, by, "POST", RequestsPath, url.Values{"do": {"revoke"}, "network": {"dev"}, "service": {"direct"}, "name": {name}}).Code
 	}
-	if err := s.Revoke(ctx, mine, one); err != nil {
-		t.Fatal(err)
+	if a, b := revoke(acme, "one.com"), revoke(mine, "known.com"); a != http.StatusConflict || b != http.StatusConflict {
+		t.Errorf("revoked: %d, %d", a, b)
 	}
-	if p, _ := s.Page(ctx, mine, 0); len(p.Access) != 1 || len(p.Pending) != 1 || !slices.Equal(devRoutes(t, s), []string{"known.com direct"}) {
+	if code := revoke(mine, "one.com"); code != http.StatusSeeOther {
+		t.Errorf("revoke: %d", code)
+	}
+	if p, _ := s.accessPage(mine, 0); len(p.Access) != 1 || len(p.Pending) != 1 || !slices.Equal(devRoutes(t, s), []string{"known.com direct"}) {
 		t.Errorf("%+v, routes %q", p, devRoutes(t, s))
 	}
-	if s.Revoke(ctx, mine, one) == nil {
-		t.Error("revoked twice")
+	if code := revoke(mine, "one.com"); code != http.StatusConflict {
+		t.Errorf("revoked twice: %d", code)
+	}
+
+	// Why a change failed is on the page.
+	if w := visitPage(s, mine, "POST", path, approve); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "already approved by me") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if w := visitPage(s, mine, "POST", RequestsPath, url.Values{"do": {"x"}}); w.Code != http.StatusConflict {
+		t.Errorf("unknown action: %d", w.Code)
+	}
+}
+
+func TestAccessPageHTML(t *testing.T) {
+	s := requestServer(t, "known.com service:direct")
+	me := approvers{"default": "me"}
+	if _, err := s.decide(mustAsk(t, s, "a", "old.com").ID, true, "token #1", ""); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.ask("a", []string{"new.com"}, "", `<script>alert("x")</script>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := RequestsPath + "/" + itoa(r.ID)
+
+	w := visitPage(s, me, "GET", path, nil)
+	body := w.Body.String()
+	for _, want := range []string{"new.com", "&lt;script&gt;", `value="approve"`, `value="deny"`, "old.com", "token #1", "set on the host"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+	if w.Code != 200 || strings.Contains(body, "<script") || strings.Count(body, `value="revoke"`) != 1 {
+		t.Errorf("%d %s", w.Code, body)
+	}
+	if h := w.Header(); h.Get("X-Frame-Options") != "DENY" || h.Get("Cache-Control") != "no-store" {
+		t.Errorf("headers %v", h)
+	}
+	if body := visitPage(s, me, "GET", RequestsPath, nil).Body.String(); !strings.Contains(body, `href="https://x.test`+path+`"`) || strings.Contains(body, `value="approve"`) {
+		t.Errorf("the list: %s", body)
+	}
+	for _, p := range []string{"/99", "/x", "/-1", "/" + itoa(r.ID) + "/x"} {
+		if w := visitPage(s, me, "GET", RequestsPath+p, nil); w.Code != 404 {
+			t.Errorf("%s: %d", p, w.Code)
+		}
 	}
 }
 
@@ -280,7 +329,7 @@ func TestAccessOrder(t *testing.T) {
 		}
 	}
 	r := mustAsk(t, s, "c", "same.com")
-	p, err := s.Page(context.Background(), []string{newToken(t, s, token.Scope{Tenant: conf.DefaultTenant, Approve: true})}, r.ID)
+	p, err := s.accessPage(approvers{"default": "me"}, r.ID)
 	var names []string
 	for _, a := range p.Access {
 		names = append(names, a.Network+" "+a.Name)
@@ -385,26 +434,6 @@ func TestPolicyAPI(t *testing.T) {
 	refused(t, s, "GET", "/v1/policies/default", nil)
 }
 
-func TestApproverToken(t *testing.T) {
-	s := requestServer(t)
-	h := s.Handler()
-	var tok api.Token
-	mustCall(t, h, "POST", "/v1/tokens", api.NewToken{Tenant: conf.DefaultTenant, Approve: true}, &tok)
-	if !tok.Approve || len(tok.Hosts) != 0 || tok.Login != proxy.ApproverURL("x.test", tok.Secret) {
-		t.Errorf("%+v", tok)
-	}
-	var of []api.Token
-	mustCall(t, h, "GET", "/v1/tokens?box=a", nil, &of)
-	if len(of) != 0 {
-		t.Errorf("opens box a: %+v", of)
-	}
-	for _, in := range []api.NewToken{{Box: "a", Approve: true}, {Tenant: "nope", Approve: true}, {Tenant: conf.DefaultTenant, Edges: []string{"edge"}, Approve: true}} {
-		if call(t, h, "POST", "/v1/tokens", in, nil) == http.StatusOK {
-			t.Errorf("made %+v", in)
-		}
-	}
-}
-
 // A person follows an approver token's login link, opens the link that the
 // agent showed, and approves, all through the proxy.
 func TestApproveInBrowser(t *testing.T) {
@@ -414,7 +443,7 @@ func TestApproveInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "s"), Net: "unix"})
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,13 +452,10 @@ func TestApproveInBrowser(t *testing.T) {
 	mustCall(t, s.Handler(), "POST", "/v1/tokens", api.NewToken{Tenant: conf.DefaultTenant, Approve: true}, &tok)
 	r := s.withURL(mustAsk(t, s, "a", "new.com"))
 
-	table := &proxy.Table{Source: s.State, Tokens: s.Tokens, Domain: s.Domain, Edge: proxy.LocalEdge}
-	go proxy.ServeBroker(ln, table, nil, s)
-	broker := &proxy.UnixBroker{Socket: ln.Addr().String()}
-	px := &proxy.Server{Domain: s.Domain, Backend: broker, Access: broker}
-	if err := errors.Join(table.Reload(), px.Refresh()); err != nil {
-		t.Fatal(err)
-	}
+	go link.Serve(ln, s.Approvers.(*proxyplugin.Plugin).Sources(s.Pages())[testEndpoint])
+	px := proxy.New(link.Site{Domain: "x.test"}, link.NewClient(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", ln.Addr().String())
+	}))
 	var cookies []*http.Cookie
 	open := func(method, link, form string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, link, strings.NewReader(form))
@@ -455,8 +481,8 @@ func TestApproveInBrowser(t *testing.T) {
 	if w := open("POST", r.URL, "do=approve&id="+itoa(r.ID)); w.Code != http.StatusSeeOther {
 		t.Fatalf("approve: %d %s", w.Code, w.Body)
 	}
-	if routes := devRoutes(t, s); !slices.Contains(routes, "new.com direct") {
-		t.Errorf("routes %q", routes)
+	if got, _ := s.State.Request(r.ID); got.By != "token #1" || !slices.Contains(devRoutes(t, s), "new.com direct") {
+		t.Errorf("%+v, routes %q", got, devRoutes(t, s))
 	}
 	if w := open("POST", r.URL, "do=revoke&network=dev&service=direct&name=new.com"); w.Code != http.StatusSeeOther || len(devRoutes(t, s)) != 1 {
 		t.Errorf("revoke: %d %s", w.Code, w.Body)

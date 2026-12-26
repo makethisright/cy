@@ -166,7 +166,7 @@ func TestReadMetrics(t *testing.T) {
 	}
 }
 
-// DialTCP returns the bare *net.UnixConn (so broker.go can pass its fd via
+// DialTCP returns the bare *net.UnixConn (so the daemon can pass its fd via
 // SCM_RIGHTS) with zero bytes lost even when the server speaks immediately,
 // and rejects incomplete or mismatched upgrades.
 func TestDialTCPServerSpeaksFirst(t *testing.T) {

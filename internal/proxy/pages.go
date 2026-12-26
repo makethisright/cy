@@ -1,67 +1,78 @@
 package proxy
 
 import (
-	"bytes"
-	"embed"
-	"html/template"
+	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 
-	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/pages"
+	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/link"
 )
 
-// The pages are built from web by nix/pages.nix. In a checkout, `nix run
-// .#pages` puts them here.
-//
-//go:embed pages/token.html pages/unavailable.html pages/requests.html
-var pageFS embed.FS
+var errRejected = errors.New("no token of the visitor may see the page")
 
-// splash is what the bare root domain shows.
-//
-//go:embed pages/splash.html
-var splash []byte
-
-var (
-	tokenPage       = template.Must(template.ParseFS(pageFS, "pages/token.html"))
-	unavailablePage = template.Must(template.ParseFS(pageFS, "pages/unavailable.html"))
-	requestsPage    = template.Must(template.ParseFS(pageFS, "pages/requests.html"))
-)
-
-// page is what the pages show.
-type page struct {
-	Code     int // the status code and its text, which the decoration shows
-	Status   string
-	Host     string // the host the page is about
-	Action   string // token, requests: where the forms post
-	Next     string // token: where to go once in, on Host
-	Rejected bool   // token: a token was given, and it was wrong
-	Retry    bool   // unavailable: reload on a timer (only after a GET)
-	Error    string // requests: why the last change failed
-	Access   api.AccessPage
-}
-
-// pageCSP lets a page use its inline styles and fonts and post its form to
-// its own host, and nothing else; no one may frame it.
-const pageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; " +
-	"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-
-func writePage(w http.ResponseWriter, code int, t *template.Template, p page) {
-	p.Code, p.Status = code, http.StatusText(code)
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, p); err != nil {
-		slog.Error("proxy page", "err", err)
-		http.Error(w, http.StatusText(code), code)
+// servePages answers with the source's pages. The source decides what the
+// visitor may see and change there.
+func (s *Server) servePages(w http.ResponseWriter, r *http.Request) {
+	var has bool
+	s.cached(func() bool { has = s.pages; return has })
+	if !has {
+		http.NotFound(w, r)
 		return
 	}
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", pageCSP)
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
-	w.WriteHeader(code)
-	w.Write(buf.Bytes())
+	unknown := r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Origin") == ""
+	if fromElsewhere(r) || !isSafe(r) && unknown {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
+	opensPage := r.Method == http.MethodGet && wantsPage(r)
+	var who []auth.Identity
+	for _, t := range rootTokens(r) {
+		if s.opens(nil, t) {
+			who = append(who, auth.OfToken(auth.Hash(t)))
+		}
+	}
+	if len(who) == 0 {
+		if opensPage {
+			s.toRoot(w, r, "", r.URL.RequestURI())
+			return
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	rp := &httputil.ReverseProxy{
+		// Each connection is for one request of who.
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return s.source.Pages(ctx, who) },
+		},
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(&url.URL{Scheme: "http", Host: s.Domain})
+			pr.Out.Host = pr.In.Host
+			stripCookie(pr.Out, cookieName)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusForbidden && opensPage {
+				return errRejected
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			if errors.Is(err, errRejected) {
+				askToken(w, r, "", r.URL.RequestURI(), true)
+				return
+			}
+			slog.Warn("forwarding to the pages", "site", s.Domain, "error", err)
+			http.Error(w, "the daemon doesn't answer", http.StatusBadGateway)
+		},
+	}
+	rp.ServeHTTP(w, r)
 }
 
 // wantsPage reports whether r is a browser opening a page, as opposed to
@@ -74,7 +85,7 @@ func wantsPage(r *http.Request) bool {
 }
 
 // askToken is the root's login page, for host to (or none): a form that
-// posts the token to the root's loginPath, which goes on to next on to.
+// posts the token to link.LoginPath on the root, which goes on to next on to.
 // Nothing gets a basic-auth challenge, so browsers never open their own
 // prompt.
 func askToken(w http.ResponseWriter, r *http.Request, to, next string, rejected bool) {
@@ -83,8 +94,8 @@ func askToken(w http.ResponseWriter, r *http.Request, to, next string, rejected 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	writePage(w, http.StatusUnauthorized, tokenPage, page{
-		Host: to, Action: loginPath, Next: localPath(next), Rejected: rejected,
+	pages.Write(w, http.StatusUnauthorized, pages.Token, pages.Page{
+		Host: to, Action: link.LoginPath, Next: localPath(next), Rejected: rejected,
 	})
 }
 
@@ -94,7 +105,7 @@ func boxUnavailable(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "box unavailable", http.StatusBadGateway)
 		return
 	}
-	writePage(w, http.StatusBadGateway, unavailablePage, page{
+	pages.Write(w, http.StatusBadGateway, pages.Unavailable, pages.Page{
 		Host: hostname(r.Host), Retry: r.Method == http.MethodGet,
 	})
 }
@@ -102,7 +113,7 @@ func boxUnavailable(w http.ResponseWriter, r *http.Request) {
 // localPath returns p if it is a path on this host, and "/" otherwise, so
 // a login can't send the browser anywhere else.
 func localPath(p string) string {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, loginPath) {
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, link.LoginPath) {
 		return "/"
 	}
 	for _, c := range []byte(p) {

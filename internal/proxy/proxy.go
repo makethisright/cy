@@ -1,10 +1,13 @@
 // Package proxy is the HTTP front door. It is closed by default: a request
 // reaches a box only if its Host is one of the hosts of a box exposed with
-// `cradle expose` (see Hosts), and it carries a token that covers that
-// host: one for that named port, its box, or its tenant (see package
-// token). A host exposed as public takes no token at all, and everything
-// but the proxy's own credentials is the box's. The root domain itself
-// gets a splash page.
+// `cradle expose`, and it carries a token that covers that host: one for
+// that named port, its box, or its tenant (see auth.Scope). A host exposed
+// as public takes no token at all, and everything but the proxy's own
+// credentials is the box's. The root domain itself gets a splash page, and
+// the pages of the source.
+//
+// The proxy knows nothing about boxes. It asks a link.Source for the exposed
+// ports and the tokens, and for each connection to a box.
 //
 // Browsers log in on the root domain (see rootLogin), which keeps the
 // tokens they gave it in its own cookie and hands each host a one-time
@@ -21,280 +24,133 @@
 package proxy
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/tls"
-	_ "embed"
-	"encoding/hex"
-	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/netip"
 	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/makethisright/cradle/internal/conf"
-	"github.com/makethisright/cradle/internal/core"
-	"github.com/makethisright/cradle/internal/token"
+	"github.com/makethisright/cradle/internal/pages"
+	"github.com/makethisright/cradle/internal/proxy/auth"
+	"github.com/makethisright/cradle/internal/proxy/link"
 )
+
+// cookieName's __Host- prefix makes browsers refuse it with a Domain, so no
+// other host can set or shadow it.
+const cookieName = "__Host-cradle_token"
 
 const (
-	// cookieName's __Host- prefix makes browsers refuse it with a Domain,
-	// so no other host can set or shadow it.
-	cookieName = "__Host-cradle_token"
-	// ownPrefix is the proxy's on every host: nothing under it reaches a
-	// box, public or not.
-	ownPrefix = "/__cradle/"
-	loginPath = ownPrefix + "login"
+	refreshEvery = 5 * time.Second
+	// refreshTimeout leaves time to try again before staleAfter. Another try
+	// can use another connection to the source.
+	refreshTimeout = 4 * time.Second
+	// staleAfter is how long the proxy trusts what it last got from the
+	// source: a few missed refreshes, so a token that was revoked can't
+	// outlive a source that stopped answering.
+	staleAfter = 15 * time.Second
 )
 
-// Endpoint names used in rules (see core.Expose) and token.Scope.Edges.
-const (
-	LocalEdge  = token.DefaultEdge
-	RemoteEdge = "edge"
-)
-
-// Host is where port name of box answers: <name>.<box>.<domain>.
-func Host(name, box, domain string) string {
-	return strings.ToLower(name + "." + box + "." + domain)
-}
-
-// Target is where an exposed host goes: a named port on a box's own
-// address.
-type Target struct {
-	Box    string
-	Name   string // the port's name
-	Addr   netip.AddrPort
-	Public bool // takes no token
-}
-
-// Source is the daemon's state (see state.Store): the exposed ports, and the
-// addresses of the boxes.
-type Source interface {
-	Load() (*core.State, error)
-}
-
-// Table is the daemon's list of exposed hosts. The proxy only ever sees
-// the hosts and the hashes of the tokens, and reaches a box by asking the
-// daemon for a host (see ServeBroker), so it can't reach anything that
-// isn't exposed.
-type Table struct {
-	Source Source
-	Tokens *token.Store // what opens the hosts
-	// Domain is the root domain; port p of box b answers at <p>.<b>.<Domain>.
-	Domain string
-	// Edge selects which endpoint this table serves; empty means LocalEdge.
-	Edge string
-	// HostFunc optionally resolves the hostname for (box, port). When nil or
-	// returning ok=false, Host(port, box, Domain) is used (or <port>.<box>
-	// if Domain is empty).
-	HostFunc func(box, port string) (string, bool)
-
-	reloadMu sync.Mutex // one Reload at a time, so an older read can't publish last
-	mu       sync.RWMutex
-	hosts    map[string]Target // by lowercased host
-}
-
-func (t *Table) edge() string { return cmp.Or(t.Edge, LocalEdge) }
-
-func (t *Table) hostFor(box, port string) (string, bool) {
-	if t.HostFunc != nil {
-		if h, ok := t.HostFunc(box, port); ok && h != "" {
-			return hostname(h), true
-		}
-		if t.edge() != LocalEdge {
-			return "", false
-		}
-	}
-	return Host(port, box, t.Domain), true
-}
-
-// Reload rebuilds the table. The ports of a box that can't be used are not
-// served.
-func (t *Table) Reload() error {
-	t.reloadMu.Lock()
-	defer t.reloadMu.Unlock()
-	st, err := t.Source.Load()
-	if err != nil {
-		return err
-	}
-	hosts := map[string]Target{}
-	for _, r := range st.Exposed("") {
-		b := st.Config.Boxes[r.To.Name]
-		if r.From.Name != t.edge() || b == nil || !b.Address.IsValid() {
-			continue
-		}
-		if h, ok := t.hostFor(b.Name, r.Name); ok {
-			hosts[h] = Target{Box: b.Name, Name: r.Name, Addr: netip.AddrPortFrom(b.Address, uint16(r.To.Port)), Public: r.Public}
-		}
-	}
-	t.mu.Lock()
-	t.hosts = hosts
-	t.mu.Unlock()
-	return nil
-}
-
-// Lookup returns where host goes, if it is exposed.
-func (t *Table) Lookup(host string) (Target, bool) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	tg, ok := t.hosts[hostname(host)]
-	return tg, ok
-}
-
-// HostRecord is what the proxy knows of an exposed host: what it is, for
-// matching tokens against, whether it takes none, and the port behind
-// it, which keeps connections to an old port out of the pool when it
-// changes.
-type HostRecord struct {
-	Tenant string `json:"tenant"`
-	Box    string `json:"box"`
-	Name   string `json:"name"`
-	Public bool   `json:"public,omitempty"`
-	Port   uint16 `json:"port"`
-	Edge   string `json:"edge,omitempty"` // endpoint name; empty means LocalEdge
-	Peer   string `json:"peer,omitempty"` // authenticated remote peer; empty for local
-}
-
-// Grant is what the proxy knows of a token: the hash of its secret, and
-// what it opens until when.
-type Grant struct {
-	Hash string `json:"hash"`
-	token.Scope
-	Expires time.Time `json:"expires,omitzero"`
-	Peer    string    `json:"peer,omitempty"` // authenticated remote peer; empty for local
-}
-
-// State is everything the proxy gets from the daemon.
-type State struct {
-	Edge   string                `json:"edge,omitempty"`
-	Hosts  map[string]HostRecord `json:"hosts"`
-	Grants []Grant               `json:"grants"`
-}
-
-// state returns every exposed host and every live token.
-func (t *Table) state() (State, error) {
-	st := State{Hosts: map[string]HostRecord{}}
-	edge := t.edge()
-	if edge != LocalEdge {
-		st.Edge = edge
-	}
-	t.mu.RLock()
-	for h, tg := range t.hosts {
-		rec := HostRecord{Tenant: conf.TenantOf(tg.Box), Box: tg.Box, Name: tg.Name, Public: tg.Public, Port: tg.Addr.Port()}
-		if edge != LocalEdge {
-			rec.Edge = edge
-		}
-		st.Hosts[h] = rec
-	}
-	t.mu.RUnlock()
-	if t.Tokens == nil {
-		return st, nil
-	}
-	toks, err := t.Tokens.List()
-	for _, tok := range toks {
-		if tok.Live(time.Now()) && tok.ForEdge(edge) {
-			st.Grants = append(st.Grants, Grant{Hash: token.Hash(tok.Secret), Scope: tok.Scope, Expires: tok.Expires})
-		}
-	}
-	return st, err
-}
-
-// staleAfter is how long the proxy trusts the hosts it last got from the
-// daemon: a few missed refreshes, so a token the daemon revoked can't
-// outlive a daemon that stopped answering.
-const staleAfter = 15 * time.Second
-
-// Backend supplies the proxy with exposed hosts, live token grants, and
-// connections to exposed ports.
-type Backend interface {
-	State(ctx context.Context) (State, error)
-	Dial(ctx context.Context, host string, port uint16) (net.Conn, error)
-}
-
-// Server is the proxy. It runs as its own unprivileged user, on no box's
-// network: Backend tells it the exposed hosts and hands it connections to
-// them.
+// Server is the proxy for one site.
 type Server struct {
-	Domain  string  // the root domain
-	Backend Backend // supplies routes, grants, and box connections
-	Access  Access  // approves requests; nil: not here
-	// HTTPSPort is where browsers reach it, if not on 443 (see AddPort).
-	HTTPSPort int
+	link.Site
+	source link.Source
 
 	refreshMu sync.Mutex
-	tried     time.Time // last refresh
-	mu        sync.RWMutex
-	fresh     time.Time             // last successful refresh
-	hosts     map[string]HostRecord // by lowercased host
-	grants    map[string][]Grant    // by hash
+	tried     time.Time // end of the last refresh
+	failing   bool      // the last refresh failed
+
+	mu     sync.RWMutex
+	fresh  time.Time             // start of the last successful refresh
+	ports  map[string]link.Port  // by host
+	tokens map[string]link.Token // by hash
+	pages  bool
 
 	ticketMu sync.Mutex
 	tickets  map[string]ticket // see hop
 
-	once      sync.Once
-	rp        *httputil.ReverseProxy
-	transport atomic.Pointer[http.Transport]
-	// dial connects to an exposed host's port; the broker unless a test
-	// says.
-	dial func(ctx context.Context, host string, port uint16) (net.Conn, error)
+	boxes *httputil.ReverseProxy
 }
 
-// Refresh fetches the exposed hosts from the backend.
-func (s *Server) Refresh() error {
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
-	return s.refresh()
-}
-
-func (s *Server) refresh() error {
-	if s.Backend == nil {
-		return nil
+// New is a proxy for what src exposes on site.
+func New(site link.Site, src link.Source) *Server {
+	s := &Server{Site: site, source: src, tickets: map[string]ticket{}}
+	s.boxes = &httputil.ReverseProxy{
+		Transport: &http.Transport{
+			Proxy: nil, // never an outbound proxy from the environment
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return src.Dial(ctx, forwarded(ctx).port)
+			},
+			ExpectContinueTimeout: time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   16,
+		},
+		Rewrite:        s.toBox,
+		ModifyResponse: fromBox,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			slog.Warn("forwarding to a box", "host", r.Host, "error", err)
+			boxUnavailable(w, r)
+		},
 	}
+	return s
+}
+
+// Run keeps the ports and tokens up to date until ctx ends.
+func (s *Server) Run(ctx context.Context) {
+	t := time.NewTicker(refreshEvery)
+	defer t.Stop()
+	for {
+		s.refreshMu.Lock()
+		s.refresh(ctx)
+		s.refreshMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// refresh asks the source for its state. The caller has refreshMu.
+func (s *Server) refresh(ctx context.Context) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	st, err := s.source.State(ctx)
 	s.tried = time.Now()
-	st, err := s.Backend.State(context.Background())
-	if err != nil {
-		return err
+	if failing := err != nil; failing != s.failing {
+		s.failing = failing
+		if failing {
+			slog.Warn("the source doesn't answer", "site", s.Domain, "error", err)
+		} else {
+			slog.Info("the source answers again", "site", s.Domain)
+		}
 	}
-	s.setState(st, s.tried)
-	return nil
+	if err == nil {
+		s.setState(st, start)
+	}
 }
 
-func (s *Server) setState(st State, fresh time.Time) {
-	grants := make(map[string][]Grant, len(st.Grants))
-	for _, g := range st.Grants {
-		grants[g.Hash] = append(grants[g.Hash], g)
+func (s *Server) setState(st link.State, fresh time.Time) {
+	ports := make(map[string]link.Port, len(st.Ports))
+	for _, p := range st.Ports {
+		ports[s.Host(p.Box, p.Name)] = p
+	}
+	tokens := make(map[string]link.Token, len(st.Tokens))
+	for _, t := range st.Tokens {
+		tokens[t.Hash] = t
 	}
 	s.mu.Lock()
-	changed := targetsChanged(s.hosts, st.Hosts)
-	s.hosts, s.grants, s.fresh = st.Hosts, grants, fresh
-	s.mu.Unlock()
-	if changed {
-		if tr := s.transport.Load(); tr != nil {
-			tr.CloseIdleConnections()
-		}
-	}
-}
-
-func targetsChanged(old, cur map[string]HostRecord) bool {
-	for h, o := range old {
-		if n, ok := cur[h]; !ok || o != n {
-			return true
-		}
-	}
-	return false
+	defer s.mu.Unlock()
+	s.ports, s.tokens, s.pages, s.fresh = ports, tokens, st.Pages, fresh
 }
 
 func hostname(host string) string {
@@ -304,222 +160,126 @@ func hostname(host string) string {
 	return strings.ToLower(host)
 }
 
-// AddPort is host as links have it: with the proxy's HTTPS port, unless that
-// is 443, or 0 for the default.
-func AddPort(host string, port int) string {
-	if port == 0 || port == 443 {
-		return host
-	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-func (s *Server) isRoot(host string) bool {
-	return hostname(host) == strings.ToLower(s.Domain)
-}
-
-// lookup returns host, if it is exposed.
-func (s *Server) lookup(host string) (h HostRecord, ok bool) {
+// lookup returns the port at host, if it is exposed.
+func (s *Server) lookup(host string) (p link.Port, ok bool) {
 	host = hostname(host)
-	s.cached(func() { h, ok = s.hosts[host] }, &ok)
-	return h, ok
+	s.cached(func() bool { p, ok = s.ports[host]; return ok })
+	return p, ok
 }
 
-// grant returns the live token tok, if it covers h (or anything, if h
+// token returns the live token with secret, if it opens p (or anything, if p
 // is nil).
-func (s *Server) grant(h *HostRecord, tok string) (g Grant, ok bool) {
-	if tok == "" {
-		return g, false
+func (s *Server) token(p *link.Port, secret string) (t link.Token, ok bool) {
+	if secret == "" {
+		return t, false
 	}
-	hash := token.Hash(tok)
-	s.cached(func() {
-		now := time.Now()
-		for _, cand := range s.grants[hash] {
-			if !cand.Expires.IsZero() && !now.Before(cand.Expires) {
-				continue
-			}
-			if h == nil || (cand.Covers(h.Tenant, h.Box, h.Name) && cand.ForEdge(h.Edge) && cand.Peer == h.Peer) {
-				g, ok = cand, true
-				return
-			}
-		}
-	}, &ok)
-	return g, ok
+	hash := auth.Hash(secret)
+	s.cached(func() bool {
+		t, ok = s.tokens[hash]
+		ok = ok && (t.Expires.IsZero() || time.Now().Before(t.Expires)) && (p == nil || t.Covers(p.Tenant, p.Box, p.Name))
+		return ok
+	})
+	return t, ok
 }
 
-func (s *Server) hasGrant(h *HostRecord, tok string) bool {
-	_, ok := s.grant(h, tok)
+func (s *Server) opens(p *link.Port, secret string) bool {
+	_, ok := s.token(p, secret)
 	return ok
 }
 
-// cached runs find on what the proxy last heard from the daemon, if that
-// isn't stale. A host or token find misses (*ok false) may be new since,
-// so it asks the daemon again, at most once a second, and finds again.
-func (s *Server) cached(find func(), ok *bool) {
-	try := func() {
+// cached runs find on what the proxy last heard from the source, unless that
+// is stale. What find doesn't find may be new since, so cached then asks the
+// source again, at most once a second, and repeats it.
+func (s *Server) cached(find func() bool) {
+	try := func() bool {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		*ok = false
-		if s.Backend == nil || time.Since(s.fresh) <= staleAfter {
-			find()
-		}
+		return time.Since(s.fresh) <= staleAfter && find()
 	}
-	if try(); *ok || s.Backend == nil {
+	if try() {
 		return
 	}
 	s.refreshMu.Lock()
 	if time.Since(s.tried) > time.Second {
-		if err := s.refresh(); err != nil {
-			slog.Warn("proxy refresh", "err", err)
-		}
+		s.refresh(context.Background())
 	}
 	s.refreshMu.Unlock()
 	try()
 }
 
-type forwardCtxKey struct{}
+type forwardKey struct{}
 
-type forwardMeta struct {
-	host string
-	h    HostRecord
-	ours bool
+// forward is what a request to a box has in its context.
+type forward struct {
+	port link.Port
+	ours bool // Authorization has a token of the proxy
 }
 
-// DialTarget returns the authenticated (peer, edge) that authorized the
-// request being dialed, if present in ctx.
-func DialTarget(ctx context.Context) (peer, edge string, ok bool) {
-	m, ok := ctx.Value(forwardCtxKey{}).(forwardMeta)
-	return m.h.Peer, m.h.Edge, ok
+func forwarded(ctx context.Context) forward { return ctx.Value(forwardKey{}).(forward) }
+
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, p link.Port, ours bool) {
+	s.boxes.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), forwardKey{}, forward{p, ours})))
 }
 
-// poolHost returns a normalization-stable synthetic host key for
-// http.Transport's connection pool that binds reuse to (Peer, Edge, Box, Name,
-// host), preventing a reassigned or taken-over host from reusing a connection
-// to a different box or backend.
-func poolHost(host string, h HostRecord) string {
-	if h.Box == "" && h.Name == "" && h.Edge == "" && h.Peer == "" {
-		return host
+func (s *Server) toBox(pr *httputil.ProxyRequest) {
+	f := forwarded(pr.In.Context())
+	// The transport uses a connection again for the same host and number.
+	pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(s.Host(f.port.Box, f.port.Name), strconv.Itoa(int(f.port.Number)))})
+	pr.Out.Host = pr.In.Host // apps see the public hostname
+	pr.SetXForwarded()
+	for k := range pr.Out.Header {
+		if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cradle-") {
+			pr.Out.Header.Del(k)
+		}
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s|%d:%s|%d:%s|%d:%s", len(h.Peer), h.Peer, len(h.Edge), h.Edge, len(h.Box), h.Box, len(h.Name), h.Name)))
-	return hex.EncodeToString(sum[:16]) + "." + host
+	// Our credentials are for the proxy, not the box.
+	pr.Out.Header.Del(exeHeader)
+	if f.ours {
+		pr.Out.Header.Del("Authorization")
+	}
+	stripCookie(pr.Out, cookieName)
 }
 
-func (s *Server) reverseProxy() *httputil.ReverseProxy {
-	s.once.Do(func() {
-		dial := s.dial
-		if dial == nil {
-			dial = s.Backend.Dial
-		}
-		tr := &http.Transport{
-			Proxy: nil, // never an outbound proxy from the environment
-			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				if m, ok := ctx.Value(forwardCtxKey{}).(forwardMeta); ok && m.host != "" {
-					host = m.host
-				}
-				p, err := strconv.ParseUint(port, 10, 16)
-				if err != nil {
-					return nil, err
-				}
-				return dial(ctx, host, uint16(p))
-			},
-			ExpectContinueTimeout: time.Second,
-			IdleConnTimeout:       90 * time.Second,
-			MaxIdleConnsPerHost:   16,
-		}
-		s.transport.Store(tr)
-		s.rp = &httputil.ReverseProxy{
-			Transport: tr,
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				m := pr.In.Context().Value(forwardCtxKey{}).(forwardMeta)
-				pr.SetURL(&url.URL{Scheme: "http", Host: net.JoinHostPort(poolHost(m.host, m.h), strconv.Itoa(int(m.h.Port)))})
-				pr.Out.Host = pr.In.Host // apps see the public hostname
-				pr.SetXForwarded()
-				for k := range pr.Out.Header {
-					if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Cradle-") {
-						pr.Out.Header.Del(k)
-					}
-				}
-				// Our credentials are for the proxy, not the box.
-				pr.Out.Header.Del(exeHeader)
-				if m.ours {
-					pr.Out.Header.Del("Authorization")
-				}
-				stripCookie(pr.Out, cookieName)
-			},
-			ModifyResponse: func(resp *http.Response) error {
-				resp.Header.Del("Origin-Agent-Cluster") // ours is already set
-				resp.Header.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
-				for i, c := range resp.Header["Set-Cookie"] {
-					resp.Header["Set-Cookie"][i] = hostOnly(c)
-				}
-				return nil
-			},
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				slog.Warn("proxy", "host", r.Host, "err", err)
-				boxUnavailable(w, r)
-			},
-		}
-	})
-	return s.rp
-}
-
-// HostPolicy only lets ACME issue certificates for the root domain and
-// exposed hosts.
-func (s *Server) HostPolicy(_ context.Context, host string) error {
-	if _, ok := s.lookup(host); !ok && !s.isRoot(host) {
-		return errors.New("unknown host")
+func fromBox(resp *http.Response) error {
+	resp.Header.Del("Origin-Agent-Cluster") // ours is already set
+	resp.Header.Add("Vary", "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest")
+	for i, c := range resp.Header["Set-Cookie"] {
+		resp.Header["Set-Cookie"][i] = hostOnly(c)
 	}
 	return nil
 }
 
-// KnownNamesOnly wraps getCert so that a handshake without a server name,
-// or for one HostPolicy refuses, ends in an unrecognized_name alert
-// (RFC 6066, section 3). crypto/tls sends that alert when GetCertificate
-// returns no certificate and no error, and the config has no
-// Certificates of its own; for any error it sends internal_error.
-func (s *Server) KnownNamesOnly(getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if hello.ServerName == "" || s.HostPolicy(hello.Context(), hello.ServerName) != nil {
-			return nil, nil
-		}
-		return getCert(hello)
-	}
-}
-
 func isOwnPath(clean string) bool {
-	return strings.HasPrefix(clean+"/", ownPrefix)
+	return strings.HasPrefix(clean+"/", link.OwnPrefix)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Opt every host out of document.domain and into its own agent cluster.
 	w.Header().Set("Origin-Agent-Cluster", "?1")
 	clean := path.Clean("/" + r.URL.Path)
-	if s.isRoot(r.Host) {
+	if hostname(r.Host) == s.Domain {
 		switch {
 		case clean == "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write(splash)
-		case clean == loginPath:
+			w.Write(pages.Splash)
+		case clean == link.LoginPath:
 			s.rootLogin(w, r)
-		case isRequestsPath(r.URL.Path): // not clean: the page redirects to the path as it is
-			s.serveRequests(w, r)
+		case isOwnPath(clean):
+			s.servePages(w, r)
 		default:
 			http.NotFound(w, r)
 		}
 		return
 	}
-	h, ok := s.lookup(r.Host)
+	p, ok := s.lookup(r.Host)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 
 	if isOwnPath(clean) {
-		if clean == loginPath && !h.Public {
-			s.hostLogin(w, r, h)
+		if clean == link.LoginPath && !p.Public {
+			s.hostLogin(w, r, p)
 			return
 		}
 		http.NotFound(w, r)
@@ -529,18 +289,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if h.Public {
+	if p.Public {
 		// A token of ours in Authorization still isn't the box's. The
 		// server's timeouts stay: anyone may send these requests.
-		s.forward(w, r, h, hasAuthToken(r, func(t string) bool { return s.hasGrant(nil, t) }))
+		s.forward(w, r, p, hasAuthToken(r, func(t string) bool { return s.opens(nil, t) }))
 		return
 	}
 
 	// A header that isn't a token for this host is the app's own.
-	authed, src := s.authFrom(r, &h)
+	authed, src := s.authFrom(r, &p)
 	// Any token of ours in Authorization is the proxy's, even one for
 	// other hosts, which this box mustn't see.
-	ours := src == fromBasic || src == fromBearer || hasAuthToken(r, func(t string) bool { return s.hasGrant(nil, t) })
+	ours := src == fromBasic || src == fromBearer || hasAuthToken(r, func(t string) bool { return s.opens(nil, t) })
 	if !authed {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cradle"`)
 		if wantsPage(r) {
@@ -562,12 +322,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Time{})
 	rc.SetWriteDeadline(time.Time{})
-	s.forward(w, r, h, ours)
-}
-
-func (s *Server) forward(w http.ResponseWriter, r *http.Request, h HostRecord, ours bool) {
-	ctx := context.WithValue(r.Context(), forwardCtxKey{}, forwardMeta{host: hostname(r.Host), h: h, ours: ours})
-	s.reverseProxy().ServeHTTP(w, r.WithContext(ctx))
+	s.forward(w, r, p, ours)
 }
 
 // rootLogin is the root domain's login: it takes a token from a link
@@ -582,7 +337,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, to, next := q.Get("token"), hostname(q.Get("to")), localPath(q.Get("next"))
-	var h *HostRecord // nil: no host to go to, and any live token will do
+	var p *link.Port // nil: no host to go to, and any live token will do
 	if to != "" {
 		e, ok := s.lookup(to)
 		if !ok {
@@ -590,18 +345,18 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e.Public { // takes no token: no ticket for the box to see
-			http.Redirect(w, r, "https://"+AddPort(to, s.HTTPSPort)+next, http.StatusSeeOther)
+			http.Redirect(w, r, s.URL(to, next), http.StatusSeeOther)
 			return
 		}
-		h = &e
+		p = &e
 	}
 	have := rootTokens(r)
 	if tok != "" {
-		if !s.hasGrant(h, tok) || to == "" && isRequestsPath(next) && !s.approves(tok) {
+		if !s.opens(p, tok) {
 			askToken(w, r, to, next, true)
 			return
 		}
-		have = slices.DeleteFunc(have, func(t string) bool { return !s.hasGrant(nil, t) || t == tok })
+		have = slices.DeleteFunc(have, func(t string) bool { return !s.opens(nil, t) || t == tok })
 		have = append([]string{tok}, have...)[:min(len(have)+1, maxRootTokens)]
 		setCookie(w, strings.Join(have, "."), cookieAge)
 	}
@@ -614,7 +369,7 @@ func (s *Server) rootLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, t := range have {
-		if s.hasGrant(h, t) {
+		if s.opens(p, t) {
 			s.hop(w, r, to, t, next)
 			return
 		}
@@ -650,20 +405,17 @@ func (s *Server) hop(w http.ResponseWriter, r *http.Request, to, tok, next strin
 	id := rand.Text()
 	now := time.Now()
 	s.ticketMu.Lock()
-	if s.tickets == nil {
-		s.tickets = map[string]ticket{}
-	}
 	maps.DeleteFunc(s.tickets, func(_ string, t ticket) bool { return now.After(t.exp) })
 	s.tickets[id] = ticket{host: to, tok: tok, exp: now.Add(time.Minute)}
 	s.ticketMu.Unlock()
-	u := url.URL{Scheme: "https", Host: AddPort(to, s.HTTPSPort), Path: loginPath, RawQuery: url.Values{"ticket": {id}, "next": {next}}.Encode()}
-	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+	q := url.Values{"ticket": {id}, "next": {next}}
+	http.Redirect(w, r, s.URL(to, link.LoginPath+"?"+q.Encode()), http.StatusSeeOther)
 }
 
 // hostLogin is a host's end of the login: it trades a ticket from the
 // root (see hop) for this host's own cookie. Anything else goes to the
 // root's login, which is where tokens are given.
-func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h HostRecord) {
+func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, p link.Port) {
 	q, ok := loginForm(w, r)
 	if !ok {
 		return
@@ -679,14 +431,14 @@ func (s *Server) hostLogin(w http.ResponseWriter, r *http.Request, h HostRecord)
 		ok = false
 	}
 	// The token may have gone since the root handed the ticket out.
-	g, live := s.grant(&h, t.tok)
+	tok, live := s.token(&p, t.tok)
 	if !ok || t.host != host || time.Now().After(t.exp) || !live {
 		s.toRoot(w, r, host, q.Get("next"))
 		return
 	}
 	age := cookieAge
-	if !g.Expires.IsZero() {
-		age = min(age, time.Until(g.Expires))
+	if !tok.Expires.IsZero() {
+		age = min(age, time.Until(tok.Expires))
 	}
 	setCookie(w, t.tok, age)
 	http.Redirect(w, r, localPath(q.Get("next")), http.StatusSeeOther)
@@ -717,16 +469,6 @@ func loginForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	return nil, false
 }
 
-// LoginURL is a link that logs a browser in with tok on the root domain
-// (with its port, see AddPort), and goes on to host to, unless that's empty.
-func LoginURL(domain, tok, to string) string {
-	q := url.Values{"token": {tok}}
-	if to != "" {
-		q.Set("to", to)
-	}
-	return (&url.URL{Scheme: "https", Host: strings.ToLower(domain), Path: loginPath, RawQuery: q.Encode()}).String()
-}
-
 // toRoot sends the browser to the root's login for to and next.
 func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, to, next string) {
 	q := url.Values{}
@@ -736,8 +478,7 @@ func (s *Server) toRoot(w http.ResponseWriter, r *http.Request, to, next string)
 	if next != "" {
 		q.Set("next", next)
 	}
-	u := url.URL{Scheme: "https", Host: AddPort(strings.ToLower(s.Domain), s.HTTPSPort), Path: loginPath, RawQuery: q.Encode()}
-	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+	http.Redirect(w, r, s.URL(s.Domain, link.LoginPath+"?"+q.Encode()), http.StatusSeeOther)
 }
 
 func setCookie(w http.ResponseWriter, value string, age time.Duration) {
@@ -763,20 +504,20 @@ const (
 	exeHeader    = "X-Exedev-Authorization"
 )
 
-// authFrom checks whether r carries a valid token for h, and reports its source.
-func (s *Server) authFrom(r *http.Request, h *HostRecord) (bool, int) {
+// authFrom checks whether r carries a valid token for p, and reports its source.
+func (s *Server) authFrom(r *http.Request, p *link.Port) (bool, int) {
 	for _, k := range []string{cradleHeader, exeHeader} {
 		if v := r.Header.Get(k); v != "" {
 			if b, ok := bearer(v); ok {
 				v = b
 			}
-			return s.hasGrant(h, v), fromHeader
+			return s.opens(p, v), fromHeader
 		}
 	}
-	if tok, src, ok := authCred(r.Header.Get("Authorization")); ok && s.hasGrant(h, tok) {
+	if tok, src, ok := authCred(r.Header.Get("Authorization")); ok && s.opens(p, tok) {
 		return true, src
 	}
-	if c, err := r.Cookie(cookieName); err == nil && s.hasGrant(h, c.Value) {
+	if c, err := r.Cookie(cookieName); err == nil && s.opens(p, c.Value) {
 		return true, fromCookie
 	}
 	return false, fromCookie
@@ -825,11 +566,12 @@ func fromElsewhere(r *http.Request) bool {
 		u, err := url.Parse(o)
 		return err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, r.Host)
 	default:
-		safe := r.Method == http.MethodGet || r.Method == http.MethodHead
-		return !safe || r.Header.Get("Sec-Fetch-Mode") != "navigate" ||
+		return !isSafe(r) || r.Header.Get("Sec-Fetch-Mode") != "navigate" ||
 			r.Header.Get("Sec-Fetch-Dest") != "document"
 	}
 }
+
+func isSafe(r *http.Request) bool { return r.Method == http.MethodGet || r.Method == http.MethodHead }
 
 // hostOnly drops the Domain attribute from a Set-Cookie value, so a box
 // can't set cookies for its siblings or the root.
