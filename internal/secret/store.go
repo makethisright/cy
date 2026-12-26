@@ -1,6 +1,6 @@
-// Package secret keeps the secrets that services use, as files in the daemon's
-// state dir: <dir>/<tenant>/<name>. Only the process of a service gets a copy.
-// What boxes get are credentials (see package credential).
+// Package secret stores service secrets under <dir>/<tenant>/<name>. Only
+// service processes receive copies; boxes use credentials (see package
+// credential).
 package secret
 
 import (
@@ -15,7 +15,7 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 )
 
-// MaxSize is the largest secret: they are keys and tokens, not data.
+// MaxSize is the maximum size of a secret in bytes.
 const MaxSize = 64 << 10
 
 // Store keeps secrets under Dir, by full name.
@@ -29,8 +29,7 @@ func (s Store) path(name string) (string, error) {
 	return filepath.Join(s.Dir, tenant, own), nil
 }
 
-// Set stores value as secret name, replacing any it had. It drops a line break
-// at the end.
+// Set creates or replaces secret name, without a line break at the end of value.
 func (s Store) Set(name string, value []byte) error {
 	p, err := s.path(name)
 	if err != nil {
@@ -61,7 +60,7 @@ func (s Store) Remove(name string) error {
 	return fmt.Errorf("no secret %s", name)
 }
 
-// Has reports whether there is a secret name.
+// Has reports whether secret name exists.
 func (s Store) Has(name string) (bool, error) {
 	p, err := s.path(name)
 	if err != nil {
@@ -80,7 +79,7 @@ type Info struct {
 	Modified time.Time
 }
 
-// List has the secrets of tenant, by name.
+// List returns all secrets for tenant, sorted by name.
 func (s Store) List(tenant string) ([]Info, error) {
 	files, err := os.ReadDir(filepath.Join(s.Dir, tenant))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

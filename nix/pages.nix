@@ -44,9 +44,8 @@ stdenvNoCC.mkDerivation {
     ]))
   ];
 
-  # The pages show ASCII only, so woff2 fonts are cut down to that. Others may
-  # not be changed. Their licences, and those of the panel's packages, have to
-  # travel with the binary.
+  # The pages use ASCII only, so woff2 fonts are subsetted to ASCII. Other fonts
+  # aren't modified. Font and panel package licenses are shipped with the binary.
   buildPhase = ''
     ln -s ${panelModules}/node_modules panel/web/
     esbuild panel/web/panel.jsx --bundle --minify --jsx=automatic --outdir=bundled \

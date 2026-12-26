@@ -123,8 +123,8 @@ func (p *Plugin) Admin(r *http.Request) (map[string]string, error) {
 	return p.allowed(r, auth.Admin)
 }
 
-// allowed returns who sent r, by each tenant that they have a live grant for
-// action for.
+// allowed returns the caller identity for each tenant where they hold a live
+// grant for action.
 func (p *Plugin) allowed(r *http.Request, action string) (map[string]string, error) {
 	ids, _ := r.Context().Value(whoKey{}).([]auth.Identity)
 	toks, gs, err := p.grants.List()

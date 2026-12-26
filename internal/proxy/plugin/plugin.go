@@ -44,8 +44,7 @@ type Options struct {
 	// Pages is the endpoint that has the plugins' pages on its root domain, or
 	// empty for none.
 	Pages string
-	// Homes are the paths that login links lead to, by the action of a grant for
-	// the pages.
+	// Homes maps page-grant actions to their post-login redirect path.
 	Homes map[string]string
 }
 

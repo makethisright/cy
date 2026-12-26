@@ -18,6 +18,7 @@ import (
 	"github.com/makethisright/cradle/internal/core/firewall"
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/secret"
 	"github.com/makethisright/cradle/internal/state"
 )
 
@@ -37,12 +38,14 @@ func (a admins) Admin(*http.Request) (map[string]string, error) {
 func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.Handler) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := state.Open(filepath.Join(dir, "state.db"), conf.ServiceType{
-		Name: "echo",
+	echo := conf.ServiceType{
+		Name:     "echo",
+		Settings: []conf.TypeSetting{{Key: "Key", File: true}, {Key: "Word"}},
 		Process: func(map[string]string) (conf.Process, error) {
 			return conf.Process{Program: "echo", Hosts: []string{"up.com"}}, nil
 		},
-	})
+	}
+	st, err := state.Open(filepath.Join(dir, "state.db"), echo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +78,7 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 		}
 		return nil
 	})
+	secrets := secret.New(secret.Store{Dir: filepath.Join(dir, "secrets")}, objs, objs)
 	object := func(kind, name string, settings ...string) conf.Object {
 		o := conf.Object{Kind: kind, Name: name}
 		for _, s := range settings {
@@ -100,7 +104,7 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 	}
 	bx.Report("web", api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "<b>boom</b>"})
 	mux := http.NewServeMux()
-	New(objs, &firewall.Firewall{Objects: objs}, objs, bx, who).Routes(nil, mux)
+	New(objs, &firewall.Firewall{Objects: objs}, objs, bx, who, secrets, echo).Routes(nil, mux)
 	return objs, bx, mux
 }
 
@@ -129,7 +133,9 @@ func TestGraph(t *testing.T) {
 			{ID: "network:dev.acme", Kind: "network", Name: "dev", Detail: "sealed", Actions: []string{"route"}},
 			{ID: "service:direct.acme", Kind: "service", Name: "direct", Detail: "internet", Route: "default", Direct: true},
 		},
-		Edges: []*Edge{{From: "box:other.acme", To: "network:dev.acme", Kind: edgeMember}},
+		Edges:   []*Edge{{From: "box:other.acme", To: "network:dev.acme", Kind: edgeMember}},
+		Types:   []conf.ServiceType{{Name: "echo", Settings: []conf.TypeSetting{{Key: "Key", File: true}, {Key: "Word"}}}},
+		Secrets: []api.Secret{},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%s", must(json.Marshal(got)))
@@ -147,12 +153,12 @@ func TestGraph(t *testing.T) {
 	if want := map[string]summary{
 		"endpoint:gone":      {},
 		"endpoint:local":     {},
-		"box:web":            {"", "stopping: cleaning up", "<b>boom</b> It doesn't respond."},
+		"box:web":            {"", "stopping: cleaning up", "<b>boom</b> Box doesn't respond."},
 		"network:dev":        {"egress audit", "", ""},
-		"service:api":        {"echo", "running", "It has no route to up.com."},
+		"service:api":        {"echo", "running", "No route to up.com."},
 		"service:direct":     {"internet", "", ""},
 		"service:idle":       {"wg2.service", "running", ""},
-		"service:vpn":        {"exit wg0", "not running", "wg.service doesn't run: it is failed."},
+		"service:vpn":        {"exit wg0", "not running", "wg.service is not running (failed)."},
 		"missing:api:up.com": {"", "no route", ""},
 	}; !reflect.DeepEqual(nodes, want) {
 		t.Errorf("nodes %+v", nodes)

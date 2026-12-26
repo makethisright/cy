@@ -15,15 +15,18 @@ import (
 
 // The actions of a Node.
 const (
-	actionRoute   = "route" // change where it leads to
+	actionRoute   = "route" // edit outbound routes
 	actionStart   = "start"
 	actionStop    = "stop"
 	actionRestart = "restart"
+	actionEdit    = "edit"
+	actionRemove  = "remove"
 )
 
 var errNotFound = httpapi.Error{Code: http.StatusNotFound, Err: errors.New("no such tenant, or you can't change it")}
 
-// Routes changes where a network or a service leads to.
+// Routes is the request body for changing outbound routes of a network or
+// service.
 type Routes struct {
 	From    string        `json:"from"` // the ID of its Node
 	Changes []RouteChange `json:"changes"`
@@ -37,18 +40,18 @@ type RouteChange struct {
 	To   string `json:"to"`
 }
 
-// action answers a POST with what fn returns.
+// action wraps a POST handler with auth, body limit, and JSON error handling.
 func (p *Plugin) action(fn func(r *http.Request, by map[string]string) error) http.HandlerFunc {
 	return p.admin(func(w http.ResponseWriter, r *http.Request, by map[string]string) {
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 512<<10) // a secret of 64 KiB can be more as JSON
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		httpapi.Reply(w, nil, fn(r, by))
 	})
 }
 
-// setRoutes makes all changes or none. It fails if one of the routes isn't as
-// the visitor saw it.
+// setRoutes applies route changes atomically, failing with 409 if any route
+// changed since the client loaded the graph.
 func (p *Plugin) setRoutes(r *http.Request, by map[string]string) error {
 	req, err := httpapi.Decode[Routes](r.Body)
 	if err != nil {
@@ -84,7 +87,7 @@ func (p *Plugin) setRoutes(r *http.Request, by map[string]string) error {
 			rule := core.Rule{From: from, Name: c.Name}
 			i := slices.IndexFunc(rules, rule.Replaces)
 			if i < 0 && c.Was != "" || i >= 0 && (c.Was == "" || rules[i].To != service(c.Was)) {
-				return nil, nil, httpapi.Error{Code: http.StatusConflict, Err: fmt.Errorf("the route for %s has changed meanwhile, so nothing is saved", c.Name)}
+				return nil, nil, httpapi.Error{Code: http.StatusConflict, Err: fmt.Errorf("route for %s changed; nothing was saved", c.Name)}
 			}
 			if i >= 0 {
 				remove = append(remove, rules[i])
@@ -123,7 +126,7 @@ func (p *Plugin) restartService(r *http.Request, by map[string]string) error {
 	return err
 }
 
-// done logs what a visitor did, unless it was refused.
+// done logs a completed or partially applied panel action.
 func done(err error, what string, args ...any) {
 	if err == nil || errors.Is(err, core.ErrNotApplied) {
 		slog.Info("admin panel: "+what, append(args, "error", err)...)

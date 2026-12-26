@@ -20,9 +20,9 @@ import (
 func secretCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "secret", GroupID: "access", Short: "Manage the secrets that services use",
-		Long: `Manages the secrets that services use. Where a service takes a file, such as
---value-file, secret:<secret> is the secret of that name in the service's
-tenant. Boxes never get one: what they ask for are credentials.`,
+		Long: `Manages secrets used by services. Where a service takes a file, such as
+--value-file, secret:<secret> refers to the secret in the service's tenant.
+Boxes don't receive secrets; they use credentials instead.`,
 		Example: `  cradle secret set nanogpt
   cradle service new nanogpt --type inject --upstream https://nano-gpt.com/api/v1 \
     --scheme Bearer --value-file secret:nanogpt`,
@@ -60,9 +60,9 @@ tenant. Boxes never get one: what they ask for are credentials.`,
 	set := &cobra.Command{
 		Use:   "set <secret> [<file>]",
 		Short: "Store a secret, and restart the services that use it",
-		Long: `Stores <file> as <secret>, or stdin without one. On a terminal, it asks for the
-value, one line, and doesn't show it. A line break at the end isn't part of the
-secret.`,
+		Long: `Stores <file> as <secret>, or reads stdin if no file is given. On a terminal,
+prompts for a single-line value without echoing it. A trailing line break is
+stripped.`,
 		Args: cobra.RangeArgs(1, 2),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 			if len(args) == 1 {
@@ -93,7 +93,7 @@ secret.`,
 	return cmd
 }
 
-// maxLine is how much of a line a terminal passes on. It drops the rest.
+// maxLine is the maximum line length a canonical terminal passes before truncating.
 const maxLine = 4095
 
 // readSecret reads the file in args, if there is one, or stdin.
@@ -112,7 +112,7 @@ func readSecret(args []string) ([]byte, error) {
 		defer fmt.Fprintln(os.Stderr)
 		value, err := term.ReadPassword(int(os.Stdin.Fd()))
 		if len(value) >= maxLine {
-			return nil, errors.New("too long for a terminal, which cuts it off: give a file")
+			return nil, errors.New("value is too long for terminal input; pass a file or pipe stdin")
 		}
 		return value, err
 	}

@@ -38,7 +38,7 @@
           }
         );
       };
-      # Puts the built HTML pages into a checkout, where go:embed wants them.
+      # Installs built HTML pages into the checkout for go:embed.
       installPages = pkgs: ''
         pages=${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cy
         install -Dm644 -t internal/pages/html "$pages"/*.html

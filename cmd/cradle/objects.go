@@ -134,7 +134,7 @@ func change(method, path string, in any) error {
 	return nil
 }
 
-// printUnreachable says which routes service lacks to reach hosts.
+// printUnreachable prints the missing routes service needs to reach hosts.
 func printUnreachable(service string, hosts []string) {
 	for _, host := range hosts {
 		to := conf.DirectService

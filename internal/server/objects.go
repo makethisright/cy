@@ -119,8 +119,8 @@ func (s *Server) change(r *http.Request, fn func(*core.State) (core.Change, erro
 	}, nil
 }
 
-// unreachable is what object kind/name, if it is a service, and the services
-// that it has routes to can't reach.
+// unreachable returns missing-route hosts for kind/name (if it is a service)
+// and any services it routes to.
 func unreachable(c *conf.Config, kind, name string) map[string][]string {
 	var services []string
 	var routes []conf.Route

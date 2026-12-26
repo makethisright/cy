@@ -113,7 +113,8 @@ func parseRoutes(f *fields, ref func(string) string) []Route {
 // setting is r as a Route=, if r.Service is a name in the client's tenant.
 func (r Route) setting() string { return cmp.Or(r.Name, DefaultRoute) + " service:" + r.Service }
 
-// IsDirect reports whether service o is the host's own way out. It has no routes.
+// IsDirect reports whether service o is a direct host-egress service (which has
+// no outbound routes).
 func (o Object) IsDirect() bool {
 	return NameOf(o.Name) == DirectService || slices.Contains(o.Get("Kind"), "direct")
 }

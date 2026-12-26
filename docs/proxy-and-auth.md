@@ -7,7 +7,7 @@
 - **Daemon flags**:
   - `--endpoint <name>=https://<domain>[:<port>]`: serve exposed ports there (repeatable; the first is the default). Without one, boxes run, but no port can be exposed.
   - `--link-group <endpoint>=<group>`: the group that can use the endpoint's socket, `/run/cradle/links/<endpoint>.sock` (root only without it).
-  - `--pages <endpoint>`: the endpoint with the [page for approving access requests](networking-and-services.md#access-requests) and the [admin panel](admin-panel.md). Without it, there is neither.
+  - `--pages <endpoint>`: the endpoint with the [page for approving access requests](networking-and-services.md#access-requests) and the [admin panel](admin-panel.md). Without `--pages`, neither page is served.
   - `--group`: the API socket's group.
 - **CLI commands** talk to `$CRADLE_SOCKET` (default `/run/cradle/cradle.sock`).
 - `cradle start` and `cradle stop` call `systemctl start|stop cradle-box@<name>`. `cradle kill` ends the VM first, and then calls `systemctl stop`.
@@ -80,7 +80,7 @@ cradle grant ls [web [app]]
 cradle grant rm <id>
 ```
 
-- `cradle token create` makes a token with one grant for each `--endpoint`. Without it, that is the daemon's first, or for `--allow approve` and `--allow admin` that of `--pages`. `cradle grant add` gives it more. These end with the token at the latest.
+- `cradle token create` makes a token with one grant for each `--endpoint`. Without `--endpoint`, it uses the daemon's first endpoint, or the `--pages` endpoint for `--allow approve` and `--allow admin`. `cradle grant add` gives it more. These end with the token at the latest.
 - A grant with `--allow admin` is for a tenant's [admin panel](admin-panel.md). It opens no hosts and approves no requests.
 - `cradle grant add <method>:<who>` takes any identity, for login methods that are added to the proxy.
 - A grant for a port needs the port to be exposed at that endpoint. `unexpose` deletes it, and so does an `expose` that moves the port to another endpoint. Exposing the port again doesn't bring the grant back. Grants for a box stay until `cradle rm --purge`, and a tenant with grants can't be removed.

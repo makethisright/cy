@@ -125,7 +125,7 @@ func (p *Plugin) allow(st *core.State, a api.Allow) ([]auth.Grant, error) {
 			return nil, fmt.Errorf("%q is for a tenant, not for a box or port", g.Action)
 		}
 		if p.pages == nil {
-			return nil, fmt.Errorf("%q needs the pages of the daemon, which has none (cradle daemon --pages)", g.Action)
+			return nil, fmt.Errorf("%q requires daemon pages (pass --pages to cradle daemon)", g.Action)
 		}
 		endpoints = []string{p.pages.Name}
 		if slices.ContainsFunc(a.Endpoints, func(e string) bool { return e != p.pages.Name }) {

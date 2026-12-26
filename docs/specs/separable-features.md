@@ -14,7 +14,7 @@ Each layer imports only the ones below it:
 
 ```text
 cmd/cradle     the fx chain, the only place that knows every part
-plugins        proxy   mcp   credential   secret   metrics   export
+plugins        proxy   mcp   credential   secret   metrics   panel   export
 core           server   firewall ──► objects ◄── boxes
 database       state   sqlite
 interfaces     core (the ones below)
@@ -103,11 +103,11 @@ type Rule struct {
 
 type Boxes interface {
 	State(box string) api.State
-	// List has the boxes of tenant that can be used, or of every tenant if it is
-	// empty, with what Describe adds.
+	// List returns usable boxes for tenant (or all tenants if empty), including
+	// fields added by Describe.
 	List(tenant string) ([]api.Box, error)
-	// Start, Stop and Restart return when it is done or failed. Without wait,
-	// they return when systemd has accepted it.
+	// Start, Stop, and Restart wait for systemd to finish when wait is true;
+	// otherwise they return once systemd accepts the job.
 	Start(box string, wait bool) error
 	Stop(box string, wait bool) error
 	Restart(box string, wait bool) error
@@ -133,11 +133,11 @@ type Boxes interface {
 }
 
 type Services interface {
-	// RestartService restarts the units of a service, or starts them. With
-	// onlyRunning, it leaves those that don't run. wait is as for Boxes.Start.
+	// RestartService restarts or starts a service's units. With onlyRunning,
+	// stopped units aren't started. wait works like Boxes.Start.
 	RestartService(service string, onlyRunning, wait bool) error
-	// ServiceUnits returns the units of the tenant's services, by service. One
-	// that has no units or can't be used isn't in it.
+	// ServiceUnits returns the units for each usable service in tenant that has
+	// units.
 	ServiceUnits(tenant string) (map[string][]Unit, error)
 }
 
@@ -206,6 +206,7 @@ fx.New(
 	fx.Provide(mcp.New),
 	fx.Provide(credential.New),
 	fx.Provide(secret.New),
+	fx.Provide(func(p *secret.Plugin) panel.Secrets { return p }),
 	fx.Provide(metrics.New),
 	fx.Provide(panel.New),
 	fx.Provide(export.New),
@@ -214,7 +215,7 @@ fx.New(
 )
 ```
 
-If one plugin needs something of another, it defines an interface for it, and the chain connects the two. `mcp.Approvers`, `panel.Admins` and `export.Part` are the only ones so far.
+If one plugin needs something of another, it defines an interface for it, and the chain connects the two. `mcp.Approvers`, `panel.Admins`, `panel.Secrets` and `export.Part` are the only ones so far.
 
 To remove a plugin, delete its package, its command file, and its lines in the chain and in `rootCmd`.
 
@@ -304,8 +305,8 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | :--- | :--- |
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
 | `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
-| `secret` | `Services.RestartService` for the services that use a secret that is set again. It observes changes to refuse a service with a secret that doesn't exist, and the removal of a tenant that has some. `conf` knows where the files are. |
-| `panel` | `Objects.Load` for the objects and rules, `Boxes.List` and `Services.ServiceUnits`. `Firewall.Set` for routes, and `Boxes.Start`, `Stop`, `Restart` and `Services.RestartService` for the other actions. `panel.Admins` says who the visitor is. |
+| `secret` | Uses `Services.RestartService` when updating a secret. Observes changes to reject services referencing missing secrets and to block removing tenants that still have secrets. `conf` resolves `secret:<name>` to the file path. |
+| `panel` | Uses `Objects.Load`, `Boxes.List`, and `Services.ServiceUnits` to build the graph; `Firewall.Set` for routes; `Objects.Apply` for prefab services; and `Boxes.Start`, `Stop`, `Restart`, and `Services.RestartService` for unit actions. `panel.Admins` authenticates visitors, and `panel.Secrets` manages secrets (without it, the panel can't change services or secrets). `cmd/cradle` passes the service types. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
 | `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 

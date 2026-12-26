@@ -15,7 +15,7 @@ import (
 	"github.com/makethisright/cradle/internal/httpapi"
 )
 
-// Plugin manages the secrets, and checks that those that services use exist.
+// Plugin manages service secrets and validates that referenced secrets exist.
 type Plugin struct {
 	store    Store
 	objects  core.Objects
@@ -30,15 +30,15 @@ func New(store Store, objects core.Objects, services core.Services) *Plugin {
 
 func (p *Plugin) Routes(api, _ *http.ServeMux) {
 	api.HandleFunc("GET /v1/secrets", httpapi.JSON(p.list))
-	api.HandleFunc("PUT /v1/secrets/{name}", p.set)
+	api.HandleFunc("PUT /v1/secrets/{name}", p.put)
 	api.HandleFunc("DELETE /v1/secrets/{name}", httpapi.JSON(p.delete))
 }
 
 func (p *Plugin) Run(context.Context) error { return nil }
 
-// check refuses a service with a secret that doesn't exist, and to remove a
-// tenant with secrets, which would otherwise be those of a later tenant of that
-// name.
+// check rejects services referencing missing secrets and blocks removing
+// tenants that still have secrets (preventing a recreated tenant from
+// inheriting them).
 func (p *Plugin) check(e *core.Event) error {
 	for _, o := range e.Put {
 		for _, name := range o.Secrets() {
@@ -63,7 +63,7 @@ func (p *Plugin) check(e *core.Event) error {
 	return nil
 }
 
-// users are the services that use secret name.
+// users returns the services that reference secret name.
 func users(st *core.State, name string) []string {
 	var out []string
 	for _, o := range st.Objects {
@@ -74,7 +74,7 @@ func users(st *core.State, name string) []string {
 	return out
 }
 
-// List has the secrets of tenant, or of every tenant if it is empty.
+// List returns secrets for tenant, or all tenants if empty.
 func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 	st, err := p.objects.Load()
 	if err != nil {
@@ -103,6 +103,32 @@ func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 // Set stores value as secret name, and restarts the running services that use
 // it.
 func (p *Plugin) Set(name string, value []byte) error {
+	return p.with(name, func(st *core.State, _ bool) error { return p.set(st, name, value, true) })
+}
+
+// Replace updates an existing secret and starts async restarts of running
+// services that use it.
+func (p *Plugin) Replace(name string, value []byte) error {
+	return p.with(name, func(st *core.State, exists bool) error {
+		if !exists {
+			return fmt.Errorf("no secret %s", name)
+		}
+		return p.set(st, name, value, false)
+	})
+}
+
+// Add creates secret name with value, failing if it already exists.
+func (p *Plugin) Add(name string, value []byte) error {
+	return p.with(name, func(_ *core.State, exists bool) error {
+		if exists {
+			return fmt.Errorf("secret %s already exists", name)
+		}
+		return p.store.Set(name, value)
+	})
+}
+
+// with runs fn if name's tenant exists. The state can't change meanwhile.
+func (p *Plugin) with(name string, fn func(st *core.State, exists bool) error) error {
 	_, tenant, ok := conf.SplitName(name)
 	if !ok {
 		return fmt.Errorf("invalid name %q", name)
@@ -111,20 +137,28 @@ func (p *Plugin) Set(name string, value []byte) error {
 		if err := st.HasTenant(tenant); err != nil {
 			return err
 		}
-		if err := p.store.Set(name, value); err != nil {
+		exists, err := p.store.Has(name)
+		if err != nil {
 			return err
 		}
-		var errs []error
-		for _, s := range users(st, name) {
-			if st.Problem(conf.KindService, s) == nil {
-				errs = append(errs, p.services.RestartService(s, true, true))
-			}
-		}
-		if err := errors.Join(errs...); err != nil {
-			return fmt.Errorf("%w: a service may still use the old value until cradle service restart: %w", core.ErrNotApplied, err)
-		}
-		return nil
+		return fn(st, exists)
 	})
+}
+
+func (p *Plugin) set(st *core.State, name string, value []byte, wait bool) error {
+	if err := p.store.Set(name, value); err != nil {
+		return err
+	}
+	var errs []error
+	for _, s := range users(st, name) {
+		if st.Problem(conf.KindService, s) == nil {
+			errs = append(errs, p.services.RestartService(s, true, wait))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w: a service may still use the old value until cradle service restart: %w", core.ErrNotApplied, err)
+	}
+	return nil
 }
 
 // Remove deletes secret name, if no service uses it.
@@ -139,7 +173,7 @@ func (p *Plugin) Remove(name string) error {
 
 func (p *Plugin) list(r *http.Request) (any, error) { return p.List(r.URL.Query().Get("tenant")) }
 
-func (p *Plugin) set(w http.ResponseWriter, r *http.Request) {
+func (p *Plugin) put(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	req, err := httpapi.Decode[api.SetSecret](http.MaxBytesReader(w, r.Body, 2*MaxSize))
 	if err == nil {

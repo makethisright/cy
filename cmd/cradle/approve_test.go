@@ -88,7 +88,7 @@ func TestApproveInBrowser(t *testing.T) {
 		}
 		return out
 	}
-	daemonAPI, pages := (&server.Server{Objects: objs, Boxes: bx, Run: rn, Plugins: []core.Plugin{px, requests, panel.New(objs, fw, objs, bx, px)}}).Handlers()
+	daemonAPI, pages := (&server.Server{Objects: objs, Boxes: bx, Run: rn, Plugins: []core.Plugin{px, requests, panel.New(objs, fw, objs, bx, px, nil)}}).Handlers()
 	go requests.Run(t.Context())
 	ln := must(net.Listen("unix", filepath.Join(dir, "link")))
 	t.Cleanup(func() { ln.Close() })

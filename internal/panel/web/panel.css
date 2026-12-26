@@ -1,5 +1,4 @@
-/* What cy's components and page classes don't have: the frame of the app, the
-   nodes and edges of the graph, and tighter tables. */
+/* App shell, graph nodes and edges, and compact table overrides on top of cy. */
 html, body { height: 100%; }
 body.cy-page { margin: 0; font-size: 14px; line-height: 20px; }
 #panel { display: flex; flex-direction: column; height: 100%; }
@@ -74,9 +73,13 @@ a { color: var(--info-text); }
 .names .cy-btn { vertical-align: baseline; }
 .form { display: grid; gap: var(--space-4); }
 .form :is(p, ul) { margin: 0; padding: 0; list-style: none; }
+.form fieldset { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+.form legend { padding: 0 0 var(--space-2); }
 
 .list { display: grid; gap: var(--space-8); padding: var(--space-6); }
 .list h2 { margin-bottom: var(--space-2) !important; }
+.list .actions { margin: var(--space-2) 0; }
+.list td .actions { margin: 0; }
 .problem { display: block; margin-top: var(--space-1); }
 .names { padding-left: 0; }
 

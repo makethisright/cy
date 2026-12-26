@@ -26,6 +26,9 @@ func typeSettings(types []conf.ServiceType) []setting {
 	for _, t := range types {
 		for _, s := range t.Settings {
 			usage := t.Name + ": " + s.Usage
+			if s.File {
+				usage += ", as secret:<secret> or a file on the host"
+			}
 			if s.Required {
 				usage += " (required)"
 			}
