@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/box"
@@ -139,6 +140,8 @@ type Boxes interface {
 	// Describe has fn add to the list of boxes that the API returns.
 	Describe(fn func([]api.Box) error)
 	Metrics(box string) (api.Metrics, error)
+	// Command prepares an exec.Cmd to run args inside a running box.
+	Command(box string, args []string, root bool, term string) (*exec.Cmd, error)
 	BalloonInfo(box string) (driver.BalloonInfo, error)
 	ResizeBalloon(box string, bytes uint64) error
 	// Export and Import read and write the disks of a box. An import is for a

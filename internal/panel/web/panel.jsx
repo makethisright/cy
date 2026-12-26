@@ -6,6 +6,7 @@ import { Controls, Handle, MarkerType, Position, ReactFlow, useConnection } from
 import "@xyflow/react/dist/base.css";
 import "./panel.css";
 import { NODE, boxesBehind, connected, edgeID, effects, fullName, matches, namesIn, ownName, place, problems, routeOf } from "./graph.js";
+import { TerminalPanel } from "./terminal.jsx";
 
 const { Addon, Badge, Button, Checkbox, Field, Icon, Input, InputGroup, Loader, Menu, Metric, Modal, Notice, Panel: Box, Select, StatusBar, Table, Tabs } = window.Cy;
 
@@ -179,6 +180,7 @@ const actionLabel = (action) => (action === "route" ? "Add route" : `${action[0]
 function ActionIcon({ name }) {
   if (name === "remove") return <Icon name="trash" size={14} />;
   if (name === "route") return <Icon name="plus" size={14} />;
+  if (name === "shell") return <Icon name="terminal" size={14} />;
   const paths = {
     start: <polygon points="6,4 18,12 6,20" />,
     stop: <rect x="6" y="6" width="12" height="12" />,
@@ -192,9 +194,9 @@ function ActionIcon({ name }) {
   );
 }
 
-// takesKeys reports whether a key belongs to a field, a dialog or an open menu,
+// takesKeys reports whether a key belongs to a field, a dialog, a terminal, or an open menu,
 // and is no shortcut of the page.
-const takesKeys = (e) => e.metaKey || e.ctrlKey || e.altKey || !!document.activeElement?.closest("input, textarea")
+const takesKeys = (e) => e.metaKey || e.ctrlKey || e.altKey || !!document.activeElement?.closest("input, textarea, .tty")
   || !!document.querySelector("[role=dialog], [role=menu], [role=combobox][aria-expanded=true]");
 
 // ContextMenu shows menu at its x and y. Closing it moves the focus back to menu.from.
@@ -286,6 +288,9 @@ function Flow() {
     select(node.id);
     const items = [];
     const actions = node.actions ?? [];
+    if (node.kind === "box" && actions.includes("stop")) {
+      items.push({ label: "Shell", onSelect: () => runAction(node, "shell") });
+    }
     for (const action of actions.filter((a) => a !== "remove")) {
       items.push({ label: actionLabel(action), onSelect: () => runAction(node, action) });
     }
@@ -398,9 +403,10 @@ const Names = ({ edge }) => {
 // Actions renders the available action icon buttons for a node.
 function Actions({ node }) {
   const { runAction } = useContext(View);
-  return node.actions ? (
+  const actions = node.kind === "box" && node.actions?.includes("stop") ? ["shell", ...node.actions] : node.actions;
+  return actions ? (
     <div className="actions">
-      {node.actions.map((action) => {
+      {actions.map((action) => {
         const label = actionLabel(action);
         return (
           <Button
@@ -830,7 +836,6 @@ function CredentialDialog({ graph, name: fixed, box: fixedBox, replace = false, 
         <Select label="For" value={box} onChange={setBox} options={[{ value: ALL, label: "All boxes" }, ...boxes.map((b) => ({ value: b, label: b, code: "box" }))]} />
       ) : <p>For {box === ALL ? "all boxes of this tenant" : <>box <code>{box}</code></>}.</p>}
       <Field label="Value" multiline rows={4} value={value} onChange={(e) => setValue(e.target.value)} {...plain} data-autofocus={fixed ? "" : undefined} hint="Can have several lines. Not shown again." />
-      <p>{box === ALL ? "Boxes without their own get it if their image declares it. Running boxes get it right away." : "The box gets it if its image declares it, right away if it is running."}</p>
     </Dialog>
   );
 }
@@ -917,7 +922,7 @@ function Credentials() {
   return (
     <section>
       <h2 className="cy-mark">Credentials of boxes</h2>
-      <p>A box gets a credential as a file in <code>/run/cyac/credentials</code> if its image declares it. Values are never shown.</p>
+      <p className="subhead">Available to boxes in <code>/run/cyac/credentials</code>. Values are never shown.</p>
       {rows.length ? (
         <Table
           label="Credentials of boxes" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "box", label: "For" }, { key: "set", label: "Set" }, { key: "users", label: "Used by" }, { key: "actions", label: "Actions" }]}
@@ -928,7 +933,7 @@ function Credentials() {
             actions: !c.id || c.at && canChange(c.at) ? <CredentialActions name={c.name} box={c.box} /> : null,
           }))}
         />
-      ) : <p>{graph.credentials.length ? "Nothing matches." : "This tenant has no credentials yet."}</p>}
+      ) : <p className="empty-state">{graph.credentials.length ? "Nothing matches." : "This tenant has no credentials yet."}</p>}
     </section>
   );
 }
@@ -946,7 +951,7 @@ function Secrets() {
   return (
     <section>
       <h2 className="cy-mark">Secrets of services</h2>
-      <p>Secrets are available only to services. Values are never shown.</p>
+      <p className="subhead">Available only to services. Values are never shown.</p>
       {found.length ? (
         <Table
           label="Secrets" columns={[{ key: "name", label: "Name", width: "30%", code: true }, { key: "set", label: "Set" }, { key: "services", label: "Used by" }, { key: "actions", label: "Actions" }]}
@@ -964,7 +969,7 @@ function Secrets() {
             };
           })}
         />
-      ) : <p>{graph.secrets.length ? "Nothing matches." : "This tenant has no secrets yet."}</p>}
+      ) : <p className="empty-state">{graph.secrets.length ? "Nothing matches." : "This tenant has no secrets yet."}</p>}
     </section>
   );
 }
@@ -980,7 +985,7 @@ function Routes() {
     });
   const ports = rows("port");
   const routes = rows("route");
-  const none = (kind, text) => <p>{graph.edges.some((e) => e.kind === kind) ? "Nothing matches." : text}</p>;
+  const none = (kind, text) => <p className="empty-state">{graph.edges.some((e) => e.kind === kind) ? "Nothing matches." : text}</p>;
   return (
     <div className="list">
       <section>
@@ -997,7 +1002,7 @@ function Routes() {
       </section>
       <section>
         <h2 className="cy-mark"><Icon name="layers" /> Routes</h2>
-        <p><code>default</code> is for all traffic without a route of its own.</p>
+        <p className="subhead"><code>default</code> is for all traffic without a route of its own.</p>
         {routes.length ? (
           <Table
             label="Routes" columns={[{ key: "from", label: "From" }, { key: "name", label: "Name", width: "40%" }, { key: "to", label: "To service" }, { key: "actions", label: "Actions" }]}
@@ -1214,6 +1219,7 @@ function Panel() {
   const { graph, at, error, reload } = useGraph(tenant);
   const [dialog, setDialog] = useState(null); // active dialog component (Is) and props
   const [note, setNote] = useState(null); // status banner for the last action
+  const [shell, setShell] = useState(null); // { id: fullBoxName, name: shortBoxName }
   const removed = useRef(false);
   const main = useRef(null);
   const bar = useRef(null);
@@ -1245,6 +1251,7 @@ function Panel() {
       const box = kind === "box";
       const path = box ? "boxes" : "services";
       const dialogs = {
+        shell: () => setShell({ id: name, name: node.name }),
         route: () => open(RouteDialog, { from: node.id }),
         edit: () => open(box ? BoxDialog : ServiceDialog, { node }),
         remove: () => open(box ? RemoveBox : RemoveService, { node, remove: true }),
@@ -1261,6 +1268,11 @@ function Panel() {
   useEffect(() => {
     if (!shown) return;
     const onKey = (e) => {
+      if (e.ctrlKey && e.key === "`" && shell) {
+        e.preventDefault();
+        setShell(null);
+        return;
+      }
       if (dialog || takesKeys(e)) return;
       if (e.key === "Escape") {
         if (shown.selected) {
@@ -1276,7 +1288,10 @@ function Panel() {
       }
       const node = shown.selected && graph.nodes.find((n) => n.id === shown.selected);
       if (!node?.actions) return;
-      if (e.key === "e" && node.actions.includes("edit")) {
+      if (e.key === "t" && node.kind === "box" && node.actions.includes("stop")) {
+        e.preventDefault();
+        shown.runAction(node, "shell");
+      } else if (e.key === "e" && node.actions.includes("edit")) {
         e.preventDefault();
         shown.runAction(node, "edit");
       } else if (e.key === "r" && node.actions.includes("route")) {
@@ -1289,7 +1304,7 @@ function Panel() {
     };
     window.addEventListener("keydown", onKey, true); // before an open menu closes
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [shown, graph, dialog]);
+  }, [shown, graph, dialog, shell]);
 
   useEffect(() => {
     if (!shown || !selected || shown.selected) return;
@@ -1320,6 +1335,7 @@ function Panel() {
   const show = (next) => {
     history.replaceState(null, "", `?${new URLSearchParams({ tenant: next })}`);
     select(null);
+    setShell(null);
     setNote(null);
     setTenant(next);
   };
@@ -1361,6 +1377,7 @@ function Panel() {
             </main>
             <Details />
           </div>
+          {shell ? <TerminalPanel key={shell.id} box={shell.id} label={shell.name} onClose={() => setShell(null)} /> : null}
           <Bar graph={graph} at={at} problems={all.length} />
           {dialog ? <dialog.Is {...dialog} close={() => setDialog(null)} saved={finish} /> : null}
         </View.Provider>
