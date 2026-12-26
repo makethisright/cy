@@ -7,7 +7,7 @@
     # ships Go 1.26-built versions that cannot analyze Go 1.27 packages.
     nixpkgs-tools.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The components and themes of the proxy's pages.
-    cy-design-system.url = "github:makethisright/cy-design-system/fc939f4f432a11826512aac5ce088db6455935a8";
+    cy-design-system.url = "github:makethisright/cy-design-system/109bbea5f72271904d34849c5d8dced03fc67bf6";
   };
 
   outputs =
@@ -55,7 +55,7 @@
           };
           default = cradle;
           # The proxy's HTML pages in each theme. cradle embeds one; for the
-          # neutral one, cradle.override { theme = "cy"; }.
+          # one with Cradle's mark, cradle.override { theme = "cy"; }.
           pages = pkgs.callPackage ./nix/pages.nix { inherit cy-design-system; };
           # A Cloud Hypervisor guest vmlinux from nixpkgs' default kernel. On NixOS,
           # services.cradle.buildGuestKernel builds one from the host's kernel.

@@ -7,13 +7,21 @@ import "@xyflow/react/dist/base.css";
 import "./panel.css";
 import { NODE, connected, edgeID, matches, place, problems } from "./graph.js";
 
-const { Badge, Button, Field, Loader, Notice, Select, Tabs } = window.Cy;
+const { Addon, Badge, Icon, Input, InputGroup, Loader, Metric, Notice, Panel: Box, Select, StatusBar, Table, Tabs } = window.Cy;
 
 const PATH = "/__cradle/panel";
 const POLL = 5000;
 const KINDS = [
-  ["endpoint", "Endpoints"], ["box", "Boxes"], ["network", "Networks"], ["service", "Services"], ["missing", "Hosts without a route"],
+  { kind: "endpoint", title: "Endpoints", icon: "external" },
+  { kind: "box", title: "Boxes", icon: "terminal" },
+  { kind: "network", title: "Networks", icon: "layers" },
+  { kind: "service", title: "Services", icon: "settings" },
+  { kind: "missing", title: "Hosts without a route", icon: "alert" },
 ];
+const iconOf = (kind) => KINDS.find((k) => k.kind === kind).icon;
+
+// The fonts have only ASCII, so what the page itself says does too.
+const describe = (node) => [node.status, node.detail].filter(Boolean).join(" / ");
 
 // useGraph asks for the graph of tenant while the page is visible. It keeps the
 // last one if that fails, and the same object if nothing changed.
@@ -30,8 +38,8 @@ function useGraph(tenant) {
         if (answer.status === 401 || answer.status === 403) throw new Error("You aren't signed in for this panel any more. Reload the page to sign in.");
         const text = await answer.text();
         if (!answer.ok) throw new Error(answer.status === 404 ? "There is no such tenant, or you can't see it." : "The daemon didn't answer.");
-        if (text !== last) setState({ graph: JSON.parse(text) });
-        else setState((old) => (old.error ? { graph: old.graph } : old));
+        const graph = text === last ? null : JSON.parse(text);
+        setState((old) => ({ graph: graph ?? old.graph, at: new Date() }));
         last = text;
       } catch (error) {
         if (abort.signal.aborted) return;
@@ -63,7 +71,7 @@ function edgeLabel(edge) {
   if (edge.kind === "missing") return "no route";
   const names = (edge.names ?? []).map(portText);
   if (names.length === 0) return undefined;
-  const first = names[0].length > 24 ? `${names[0].slice(0, 23)}…` : names[0]; // it has to fit between two nodes
+  const first = names[0].length > 24 ? `${names[0].slice(0, 21)}...` : names[0]; // it has to fit between two nodes
   return names.length > 1 ? `${first} +${names.length - 1}` : first;
 }
 
@@ -77,9 +85,12 @@ function GraphNode({ data: node }) {
     <>
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <button type="button" className={state} aria-pressed={selected === node.id} onClick={() => select(node.id)}>
-        <span className="node__kind">{node.kind}{node.problems && node.kind !== "missing" ? <b>problem</b> : null}</span>
+        <span className="node__kind cy-mark">
+          <Icon name={iconOf(node.kind)} /> {node.kind}
+          {node.problems ? <Badge tone="alert">Problem</Badge> : null}
+        </span>
         <span className="node__name">{node.name}</span>
-        <span className="node__detail">{[node.status, node.detail].filter(Boolean).join(" · ")}</span>
+        <span className="node__detail">{describe(node)}</span>
       </button>
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </>
@@ -143,34 +154,35 @@ const Names = ({ edge }) => (
   </ul>
 );
 
+const Problem = ({ texts }) => texts?.map((text) => (
+  <span key={text} className="problem"><Badge tone="alert">Problem</Badge> <span className="words">{text}</span></span>
+));
+
 function List() {
   const { graph, found, name } = useContext(View);
+  const leadsTo = (node) => graph.edges.filter((e) => e.from === node.id).map((edge) => (
+    <div key={edge.to}>
+      <Link id={edgeID(edge)}>{{ member: "in", missing: "no route to" }[edge.kind] ?? "to"} {name(edge.to)}</Link>
+      {edge.names ? <> <code>{edge.names.map(portText).join(", ")}</code></> : null}
+      <Problem texts={edge.problems} />
+    </div>
+  ));
   return (
     <div className="list">
-      {KINDS.map(([kind, title]) => {
+      {KINDS.map(({ kind, title, icon }) => {
         const nodes = graph.nodes.filter((n) => n.kind === kind && found.has(n.id));
         return nodes.length === 0 ? null : (
-          <section key={kind} aria-label={title}>
-            <h2>{title}</h2>
-            <ul className="cards">
-              {nodes.map((node) => (
-                <li key={node.id}>
-                  <p className="cards__head">
-                    <Link id={node.id}>{node.name}</Link>
-                    {node.problems && kind !== "missing" ? <Badge tone="alert">Problem</Badge> : null}
-                    <span>{[node.status, node.detail].filter(Boolean).join(" · ")}</span>
-                  </p>
-                  {node.problems?.map((text) => <p key={text} className="words">{text}</p>)}
-                  {graph.edges.filter((e) => e.from === node.id).map((edge) => (
-                    <p key={edge.to}>
-                      <Link id={edgeID(edge)}>{{ member: "in", missing: "no route to" }[edge.kind] ?? "to"} {name(edge.to)}</Link>
-                      {edge.names ? <> <code>{edge.names.map(portText).join(", ")}</code></> : null}
-                      {edge.problems ? <> <Badge tone="alert">Problem</Badge> {edge.problems.join(" ")}</> : null}
-                    </p>
-                  ))}
-                </li>
-              ))}
-            </ul>
+          <section key={kind}>
+            <h2 className="cy-mark"><Icon name={icon} /> {title}</h2>
+            <Table
+              label={title}
+              columns={[{ key: "name", label: "Name", width: "20%" }, { key: "state", label: "State", width: "40%" }, { key: "to", label: "Leads to" }]}
+              rows={nodes.map((node) => ({
+                name: <Link id={node.id}>{node.name}</Link>,
+                state: <>{describe(node)}<Problem texts={node.problems} /></>,
+                to: leadsTo(node),
+              }))}
+            />
           </section>
         );
       })}
@@ -181,8 +193,11 @@ function List() {
 
 const Rows = ({ title, rows }) => (rows?.length ? (
   <section>
-    <h3>{title}</h3>
-    <dl className="rows">{rows.map(({ key, value }, i) => <div key={i}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+    <h3 className="cy-mark">{title}</h3>
+    <Table
+      label={title} columns={[{ key: "key", label: "Name", code: true }, { key: "value", label: "Value", code: true }]}
+      rows={rows.map(({ key, value }) => ({ key, value }))}
+    />
   </section>
 ) : null);
 
@@ -190,7 +205,7 @@ const Edges = ({ title, edges, end }) => {
   const { name } = useContext(View);
   return edges.length ? (
     <section>
-      <h3>{title}</h3>
+      <h3 className="cy-mark">{title}</h3>
       {edges.map((edge) => (
         <div key={edgeID(edge)}><Link id={edgeID(edge)}>{name(edge[end])}</Link><Names edge={edge} /></div>
       ))}
@@ -203,54 +218,73 @@ function Details() {
   const { graph, selected, select, name } = useContext(View);
   const node = graph.nodes.find((n) => n.id === selected);
   const edge = graph.edges.find((e) => edgeID(e) === selected);
-  const head = useRef(null);
-  useEffect(() => head.current?.focus(), [selected]);
+  const top = useRef(null);
+  useEffect(() => top.current?.focus(), [selected]);
   if (!node && !edge) return null;
+  const { problems } = node ?? edge;
   return (
-    <aside className="details" aria-label="Details">
-      <header>
-        <h2 ref={head} tabIndex={-1}>{node ? node.name : `${name(edge.from)} to ${name(edge.to)}`}</h2>
-        <Button size="s" onClick={() => select(null)}>Close</Button>
-      </header>
-      <p>{node ? [node.kind, node.status, node.detail].filter(Boolean).join(" · ") : null}</p>
-      {(node ?? edge).problems?.map((text) => <Notice key={text} tone="alert" label="Problem"><span className="words">{text}</span></Notice>)}
-      {node ? (
-        <>
-          <Rows title="Units" rows={node.units} />
-          <Edges title="Leads to" edges={graph.edges.filter((e) => e.from === node.id)} end="to" />
-          <Edges title="Reached from" edges={graph.edges.filter((e) => e.to === node.id)} end="from" />
-          <Rows title="Settings" rows={node.settings} />
-        </>
-      ) : (
-        <>
-          <p><Link id={edge.from}>{name(edge.from)}</Link> {edge.kind === "member" ? "is in" : "to"} <Link id={edge.to}>{name(edge.to)}</Link></p>
-          <Names edge={edge} />
-        </>
-      )}
+    <aside className="details" aria-label="Details" ref={top} tabIndex={-1}>
+      <Box
+        bar tone={problems ? "alert" : "neutral"} status={problems ? "Problem" : node?.status ?? ""} code={node?.kind ?? edge.kind}
+        title={node ? node.name : `${name(edge.from)} to ${name(edge.to)}`} onClose={() => select(null)}
+      >
+        {node ? <p>{describe(node)}</p> : null}
+        {problems?.map((text) => <p key={text} className="words">{text}</p>)}
+        {node ? (
+          <>
+            <Rows title="Units" rows={node.units} />
+            <Edges title="Leads to" edges={graph.edges.filter((e) => e.from === node.id)} end="to" />
+            <Edges title="Reached from" edges={graph.edges.filter((e) => e.to === node.id)} end="from" />
+            <Rows title="Settings" rows={node.settings} />
+          </>
+        ) : (
+          <>
+            <p><Link id={edge.from}>{name(edge.from)}</Link> {edge.kind === "member" ? "is in" : "to"} <Link id={edge.to}>{name(edge.to)}</Link></p>
+            <Names edge={edge} />
+          </>
+        )}
+      </Box>
     </aside>
   );
 }
 
-const Problems = ({ all }) => {
-  const { select } = useContext(View);
-  return all.length === 0 ? null : (
-    <details className="problems" open>
-      <summary>{all.length} {all.length === 1 ? "problem" : "problems"}</summary>
-      <ul>
-        {all.map(({ id, label, text }, i) => (
-          <li key={i}>{id ? <button type="button" className="link" onClick={() => select(id)}>{label}</button> : null} <span className="words">{text}</span></li>
-        ))}
-      </ul>
-    </details>
+const Problems = ({ all }) => (all.length === 0 ? null : (
+  <details className="problems" open>
+    <summary className="cy-mark"><Icon name="alert" /> {count(all.length)} {all.length === 1 ? "problem" : "problems"}</summary>
+    <Table
+      label="Problems" columns={[{ key: "where", label: "Where", width: "25%" }, { key: "text", label: "Problem" }]}
+      rows={all.map(({ id, label, text }) => ({ where: id ? <Link id={id}>{label}</Link> : "daemon", text: <span className="words">{text}</span> }))}
+    />
+  </details>
+));
+
+const count = (n) => String(n).padStart(2, "0");
+
+// Bar counts what runs.
+function Bar({ graph, at, problems }) {
+  const running = (kind) => {
+    const all = graph.nodes.filter((n) => n.kind === kind && n.status);
+    return `${count(all.filter((n) => n.status === "running").length)}/${count(all.length)}`;
+  };
+  return (
+    <StatusBar
+      label="Status"
+      left={[
+        <Metric label="Problems" value={count(problems)} tone={problems ? "alert" : undefined} />,
+        <Metric label="Boxes running" value={running("box")} />,
+        <Metric label="Services running" value={running("service")} />,
+      ]}
+      right={[<Metric label="Updated" value={at.toLocaleTimeString("en-GB")} />]}
+    />
   );
-};
+}
 
 function Panel() {
   const [tenant, setTenant] = useState(() => new URLSearchParams(location.search).get("tenant") ?? "");
   const [view, setView] = useState(() => (matchMedia("(max-width: 800px)").matches ? "list" : "graph"));
   const [search, setSearch] = useState("");
   const [selected, select] = useState(null);
-  const { graph, error } = useGraph(tenant);
+  const { graph, at, error } = useGraph(tenant);
 
   const shown = useMemo(() => {
     if (!graph) return null;
@@ -263,6 +297,7 @@ function Panel() {
     return { graph, found, lit, selected: exists ? selected : null, select, name: (id) => names.get(id) };
   }, [graph, search, selected]);
 
+  const all = graph ? problems(graph) : [];
   const show = (next) => {
     history.replaceState(null, "", `?${new URLSearchParams({ tenant: next })}`);
     select(null);
@@ -271,17 +306,20 @@ function Panel() {
   return (
     <>
       <header className="cy-topbar bar">
-        <h1>cradle</h1>
+        <h1><a className="cy-topbar__name" href={PATH} dangerouslySetInnerHTML={{ __html: brand }} /></h1>
         {graph?.tenants.length > 1 ? (
           <Select aria-label="Tenant" block={false} value={graph.tenant} onChange={show} options={graph.tenants.map((t) => ({ value: t, label: t }))} />
-        ) : <span className="cy-mark">{graph?.tenant}</span>}
+        ) : null}
         <Tabs label="View" indexed={false} value={view} onChange={setView} items={[{ value: "graph", label: "Graph" }, { value: "list", label: "List" }]} />
-        <Field label="Search" type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <InputGroup>
+          <Addon><Icon name="search" /></Addon>
+          <Input type="search" aria-label="Search" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </InputGroup>
       </header>
       {error ? <div className="failed" role="alert"><Notice tone="caution" label={graph ? "Out of date" : "Failed"}>{error}</Notice></div> : null}
       {shown ? (
         <View.Provider value={shown}>
-          <Problems all={problems(graph)} />
+          <Problems all={all} />
           <div className="split">
             <main>
               {graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
@@ -289,10 +327,14 @@ function Panel() {
             </main>
             <Details />
           </div>
+          <Bar graph={graph} at={at} problems={all.length} />
         </View.Provider>
       ) : error ? null : <div className="empty"><Loader label="Loading" /></div>}
     </>
   );
 }
+
+// The theme's mark and name, which nix/pages.nix puts into the page.
+const brand = document.getElementById("brand")?.innerHTML ?? "cradle";
 
 createRoot(document.getElementById("panel")).render(<Panel />);

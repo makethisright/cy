@@ -2,17 +2,17 @@
   "nodes": {
     "cy-design-system": {
       "locked": {
-        "lastModified": 1797957014,
-        "narHash": "sha256-U5mjboW72SYnejAGbwnuQiXDveknb5mVl679l7s+v5U=",
+        "lastModified": 1798299284,
+        "narHash": "sha256-klHrNvdkx5shLKWbl8dMXcVtd5xYZMTw+LkG0k7Me1E=",
         "owner": "makethisright",
         "repo": "cy-design-system",
-        "rev": "fc939f4f432a11826512aac5ce088db6455935a8",
+        "rev": "109bbea5f72271904d34849c5d8dced03fc67bf6",
         "type": "github"
       },
       "original": {
         "owner": "makethisright",
         "repo": "cy-design-system",
-        "rev": "fc939f4f432a11826512aac5ce088db6455935a8",
+        "rev": "109bbea5f72271904d34849c5d8dced03fc67bf6",
         "type": "github"
       }
     },

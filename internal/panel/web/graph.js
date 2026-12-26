@@ -1,7 +1,7 @@
 // What the page works out from a graph of internal/panel/graph.go.
 import { Graph, layout } from "@dagrejs/dagre";
 
-export const NODE = { width: 220, height: 84 };
+export const NODE = { width: 220, height: 92 };
 
 export const edgeID = (edge) => `${edge.from} > ${edge.to}`;
 

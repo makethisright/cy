@@ -206,9 +206,9 @@ in
         example = "cy";
         description = ''
           Look of the proxy's own pages (login, box unavailable, root
-          domain): any theme of cy-design-system, of which "cy" is the
-          neutral one. It is built into the default package, so it does
-          nothing if you set package.
+          domain) and of the admin panel: any theme of cy-design-system, of
+          which "cy" has Cradle's own mark. It is built into the default
+          package, so it does nothing if you set package.
         '';
       };
 
