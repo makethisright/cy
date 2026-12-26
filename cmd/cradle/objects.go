@@ -413,7 +413,7 @@ func detachCmd() *cobra.Command {
 		GroupID: "network",
 		Short:   "Remove a network's routes to a service (default: all)",
 		Long: `Removes the routes to <service> for each <dns name>, or all of them. Connections
-that are already open stay open.`,
+that are already open stay open, unless a network has no route left.`,
 		Args:              cobra.MinimumNArgs(2),
 		ValidArgsFunction: completeRoute(true),
 		RunE: func(_ *cobra.Command, args []string) error {

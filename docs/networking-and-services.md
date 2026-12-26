@@ -29,7 +29,7 @@ cradle detach dev mullvad               # all of dev's routes to mullvad
 
 A name has one route, so attaching it to another service moves it. To move the `default` route, add `--replace`.
 
-Changes apply to running boxes. Open connections stay open, except when an exit is added to or removed from the tenant's router, or `direct` changes. This includes the first and last route to `direct`. The router then restarts, and connections through it break. After the first or last route of a network, its boxes also need `cradle restart`; the command lists them.
+Changes apply to running boxes. Open connections stay open, except when an exit is added to or removed from the tenant's router, or `direct` changes. This includes the first and last route to `direct`. The router then restarts, and connections through it break. Removing the last route of a network cuts off its boxes at once, and their connections break. After the first or last route of a network, its boxes also need `cradle restart`; the command lists them.
 
 What no route allows is dropped. A network with only name routes has an allowlist: other names don't resolve, and other addresses are unreachable. If a service is down, traffic to it is dropped and never takes another route.
 

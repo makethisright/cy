@@ -113,10 +113,15 @@ func parseRoutes(f *fields, ref func(string) string) []Route {
 // setting is r as a Route=, if r.Service is a name in the client's tenant.
 func (r Route) setting() string { return cmp.Or(r.Name, DefaultRoute) + " service:" + r.Service }
 
+// IsDirect reports whether service o is the host's own way out. It has no routes.
+func (o Object) IsDirect() bool {
+	return NameOf(o.Name) == DirectService || slices.Contains(o.Get("Kind"), "direct")
+}
+
 // RouteName is what a route to service o is for unless it says: "default" for
 // an exit, and <name>.cyac.internal for any other service.
 func (o Object) RouteName() string {
-	if NameOf(o.Name) == DirectService || len(o.Get("Exit")) > 0 || slices.Contains(o.Get("Kind"), "direct") {
+	if o.IsDirect() || len(o.Get("Exit")) > 0 {
 		return DefaultRoute
 	}
 	return NameOf(o.Name) + "." + Domain

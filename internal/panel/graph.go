@@ -34,6 +34,9 @@ type Node struct {
 	Status   string        `json:"status,omitempty"`
 	Settings []api.Setting `json:"settings,omitempty"` // for Env only the variables' names
 	Units    []api.Setting `json:"units,omitempty"`    // of a service: each unit's name and state
+	Route    string        `json:"route,omitempty"`    // of a service: the name that a route to it has unless it says
+	Direct   bool          `json:"direct,omitempty"`   // a service that is the host's own way out
+	Actions  []string      `json:"actions,omitempty"`  // that the visitor can take
 	Problems []string      `json:"problems,omitempty"`
 }
 
@@ -104,7 +107,13 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 		}
 		switch o.Kind {
 		case conf.KindNetwork:
+			n.Actions = []string{actionRoute}
 			describeNetwork(n, st.Config.Networks[o.Name])
+		case conf.KindService:
+			n.Route, n.Direct = o.RouteName(), o.IsDirect()
+			if !n.Direct {
+				n.Actions = []string{actionRoute}
+			}
 		case conf.KindBox:
 			if i := slices.IndexFunc(boxes, func(b api.Box) bool { return b.Name == o.Name }); i >= 0 {
 				describeBox(n, boxes[i])
@@ -113,6 +122,10 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 				g.edge(edgeMember, n, g.node(core.Ref{Kind: conf.KindNetwork, Name: conf.FullName(network, tenant)}))
 			}
 		}
+	}
+	if len(g.Nodes) > 0 { // every tenant has it, and a route can lead there
+		direct := conf.Object{Kind: conf.KindService, Name: conf.FullName(conf.DirectService, tenant)}
+		g.node(core.Ref{Kind: direct.Kind, Name: direct.Name}).Route = direct.RouteName()
 	}
 	attached := map[string]bool{} // the services that something leads to
 	for _, r := range st.Rules {
@@ -147,8 +160,8 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	for _, n := range g.Nodes {
 		switch {
 		case n.Settings != nil || !conf.ValidKind(n.Kind):
-		case n.Kind == conf.KindService && n.Name == conf.DirectService: // every tenant has it
-			n.Detail = "internet"
+		case n.Kind == conf.KindService && n.Name == conf.DirectService:
+			n.Detail, n.Direct = "internet", true
 		default:
 			n.Problems = append(n.Problems, "It doesn't exist.")
 		}
@@ -196,6 +209,10 @@ func describeBox(n *Node, b api.Box) {
 	if b.State.Op != "" {
 		n.Status += ": " + b.State.Op
 	}
+	n.Actions = []string{actionRestart, actionStop}
+	if b.State.Phase == api.Stopped {
+		n.Actions = []string{actionStart}
+	}
 	if b.State.Error != "" {
 		n.Problems = append(n.Problems, b.State.Error)
 	}
@@ -216,6 +233,9 @@ func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, att
 		n.Detail = s.Type
 	default:
 		n.Detail = strings.Join(s.Units, " ")
+	}
+	if len(s.Units) > 0 || s.Type != "" {
+		n.Actions = append(n.Actions, actionRestart)
 	}
 	down := 0
 	for _, u := range units {

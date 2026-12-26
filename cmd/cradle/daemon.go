@@ -236,13 +236,14 @@ type panelIn struct {
 	fx.In
 
 	Objects  core.Objects
+	Firewall core.Firewall
 	Services core.Services
 	Boxes    core.Boxes
 	Admins   panel.Admins `optional:"true"`
 }
 
 func newPanel(in panelIn) *panel.Plugin {
-	return panel.New(in.Objects, in.Services, in.Boxes, in.Admins)
+	return panel.New(in.Objects, in.Firewall, in.Services, in.Boxes, in.Admins)
 }
 
 type exportIn struct {
