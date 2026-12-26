@@ -46,6 +46,10 @@ const faces = ({ id, stylesheet }) => (stylesheet ? read(stylesheet).match(/@fon
 const when = (field, yes, no = "") => `{{if ${field}}}${yes}{{else}}${no}{{end}}`;
 const html = (element) => renderToStaticMarkup(element);
 
+// The theme's logo: its mark and name in one drawing, or the name as text.
+const logo = ({ lockup, wordmark }) =>
+  lockup ? read(lockup).replace("<svg ", `<svg class="logo" role="img" aria-label="${wordmark}" `) : wordmark;
+
 const page = ({ title, head = "", signal = "accent", css, body }) => `<!doctype html>
 <html lang="en" data-theme="dark" data-signal="${signal}">
 <head>
@@ -83,9 +87,7 @@ const frame = (theme, { title, sector }, figure, content) => html(
       h("div", { className: "foot" },
         h(RuleStack, { thickness: 5, gap: 10 }), h(TickStrip, { height: 10 }),
         h("div", { className: "foot-row" },
-          h("span", { className: "wordmark" },
-            theme.mark ? h("span", { className: "logo", dangerouslySetInnerHTML: { __html: read(theme.mark) } }) : null,
-            theme.wordmark),
+          h("span", { className: "wordmark", dangerouslySetInnerHTML: { __html: logo(theme) } }),
           sector ? h("span", { className: "cy-mark" }, sector) : null)))));
 
 const failed = (label) => `{{with .Error}}${html(h(Notice, { tone: "alert", label }, "{{.}}"))}{{end}}`;
@@ -175,7 +177,7 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   };
   mkdirSync(join(out, theme.id, "panel"), { recursive: true });
   for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, theme.id, `${file}.html`), content);
-  const brand = html(h("template", { id: "brand", dangerouslySetInnerHTML: { __html: (theme.mark ? read(theme.mark) : "") + theme.wordmark } }));
+  const brand = html(h("template", { id: "brand", dangerouslySetInnerHTML: { __html: logo(theme) } }));
   writeFileSync(join(out, theme.id, "panel", "panel.html"), read(panel, "panel.html").replace("<!-- brand -->", () => brand));
   copyFileSync(join(panel, "panel.js"), join(out, theme.id, "panel", "panel.js"));
   writeFileSync(join(out, theme.id, "panel", "panel.css"), [...base, read(panel, "panel.css")].join("\n"));

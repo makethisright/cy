@@ -202,13 +202,13 @@ in
 
       theme = lib.mkOption {
         type = lib.types.enum (lib.attrNames self.inputs.cy-design-system.themes);
-        default = "cyberacme";
-        example = "cy";
+        default = "cy";
+        example = "cyberacme";
         description = ''
           Look of the proxy's own pages (login, box unavailable, root
-          domain) and of the admin panel: any theme of cy-design-system, of
-          which "cy" has Cradle's own mark. It is built into the default
-          package, so it does nothing if you set package.
+          domain) and of the admin panel: any theme of cy-design-system. It is
+          built into the default package, so it does nothing if you set
+          package.
         '';
       };
 

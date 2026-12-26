@@ -14,7 +14,7 @@
   wireguard-tools,
   pages,
   # The look of the proxy's pages: any theme cy-design-system has.
-  theme ? "cyberacme",
+  theme ? "cy",
 }:
 
 let

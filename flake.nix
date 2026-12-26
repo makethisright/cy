@@ -40,7 +40,7 @@
       };
       # Puts the built HTML pages into a checkout, where go:embed wants them.
       installPages = pkgs: ''
-        pages=${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cyberacme
+        pages=${self.packages.${pkgs.stdenv.hostPlatform.system}.pages}/cy
         install -Dm644 -t internal/pages/html "$pages"/*.html
         install -Dm644 -t internal/panel/html "$pages"/panel/*
       '';
@@ -54,8 +54,8 @@
             buildGoModule = pkgs.buildGo127Module;
           };
           default = cradle;
-          # The proxy's HTML pages in each theme. cradle embeds one; for the
-          # one with Cradle's mark, cradle.override { theme = "cy"; }.
+          # The proxy's HTML pages in each theme. cradle embeds one; for
+          # another, cradle.override { theme = "cyberacme"; }.
           pages = pkgs.callPackage ./nix/pages.nix { inherit cy-design-system; };
           # A Cloud Hypervisor guest vmlinux from nixpkgs' default kernel. On NixOS,
           # services.cradle.buildGuestKernel builds one from the host's kernel.

@@ -96,7 +96,7 @@ func (p page) link(t *testing.T, method string) string {
 }
 
 func (p page) isLogin(problem string) bool {
-	return p.url.Host == "boxes.example.com" && p.code == 401 && strings.Contains(p.body, "Establish neural link") &&
+	return p.url.Host == "boxes.example.com" && p.code == 401 && strings.Contains(p.body, ">Unauthorized<") &&
 		strings.Contains(p.body, "No access") == (problem != "") && strings.Contains(p.body, problem)
 }
 

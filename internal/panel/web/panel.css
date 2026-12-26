@@ -15,7 +15,7 @@ a { color: var(--info-text); }
 .bar { padding: var(--space-3) var(--space-6); }
 .bar h1 { line-height: 1; }
 .bar h1 a { display: inline-flex; align-items: center; gap: var(--space-2); font: 700 24px/1 var(--font-sans); letter-spacing: -0.04em; color: var(--ink); text-decoration: none; }
-.bar h1 svg { width: 24px; height: 24px; }
+.bar h1 svg { display: block; width: auto; height: 24px; }
 .bar > :last-child { margin-left: auto; }
 .failed { padding: var(--space-3) var(--space-6); }
 .empty { padding: var(--space-8) var(--space-6); }

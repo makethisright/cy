@@ -19,8 +19,8 @@ form .cy-field { width: 100%; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-top: var(--space-8); }
 a.cy-btn { text-decoration: none; }
 
-aside { display: grid; grid-template: 1fr auto auto / minmax(0, 1fr); gap: var(--space-6); margin: var(--space-6); padding: var(--space-8); min-width: 0; overflow: hidden; }
-aside .cy-reg { align-self: center; justify-self: start; }
+.frame > aside { display: grid; grid-template: 1fr auto auto / minmax(0, 1fr); gap: var(--space-6); margin: var(--space-6); padding: var(--space-8); min-width: 0; overflow: hidden; }
+.frame > aside .cy-reg { align-self: center; justify-self: start; }
 .code { display: block; margin-bottom: var(--space-3); font: 400 clamp(56px, 6.4vw, 112px)/0.8 var(--font-display); }
 .link { display: flex; align-items: center; gap: var(--space-3); color: var(--ink-muted); }
 .link svg { width: 32px; height: 52px; flex: none; fill: currentColor; fill-rule: evenodd; shape-rendering: crispEdges; }
@@ -30,8 +30,10 @@ aside .cy-reg { align-self: center; justify-self: start; }
 @keyframes caret { 50% { opacity: 0; } }
 .foot { display: grid; gap: var(--space-4); }
 .foot-row { display: flex; justify-content: space-between; align-items: center; }
-.wordmark { display: inline-flex; align-items: center; gap: var(--space-2); font: 700 24px/1 var(--font-sans); letter-spacing: -0.04em; }
-.logo svg { display: block; width: 24px; height: 24px; }
+.wordmark { font: 700 24px/1 var(--font-sans); }
+.logo { display: block; width: auto; height: 24px; }
+/* On the signal colour, a mark in that colour would not show. */
+.logo path { fill: currentColor; }
 
 /* The page of access requests is one column of text and tables. */
 main.doc { display: block; box-sizing: border-box; width: 100%; max-width: 1040px; font: 400 14px/22px var(--font-sans); }
@@ -47,8 +49,8 @@ main.doc { display: block; box-sizing: border-box; width: 100%; max-width: 1040p
 @media (max-width: 960px) {
   body { padding: var(--space-4); }
   .frame { width: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr); }
-  aside { order: -1; margin: var(--space-3) var(--space-3) 0; padding: var(--space-4); grid-template-rows: auto; }
-  aside > :not(.foot), .foot > svg { display: none; }
+  .frame > aside { order: -1; margin: var(--space-3) var(--space-3) 0; padding: var(--space-4); grid-template-rows: auto; }
+  .frame > aside > :not(.foot), .foot > svg { display: none; }
   main { padding: var(--space-8) var(--space-4); gap: var(--space-8); }
 }
 @media (prefers-reduced-motion: reduce) { .linkbox i { animation: none; } }
