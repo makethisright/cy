@@ -70,7 +70,7 @@ With context `acme`, `cradle exec web` targets `web.acme`, and `web.default` tar
 | `service` | `Type=` (a prefab: [`inject`](networking-and-services.md#inject), with `Upstream=`, `ValueFile=`, `Header=` and `Scheme=`), `Unit=<unit>.service` (repeatable, required without `Type=` unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `network`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
-- `Memory=`, `MemoryMin=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
+- `Memory=`, `MemoryMin=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers. `Memory=` must be at least `128M`.
 - [Networking, DNS, and Services](networking-and-services.md) explains routes and services.
 
 ## Systemd Units and Plans

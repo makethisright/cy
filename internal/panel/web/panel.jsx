@@ -427,7 +427,7 @@ function RemoveService({ graph, node, remove, ...dialog }) {
 
 const BOX_FIELDS = [
   { key: "CPU", label: "CPUs", hint: "Default 1." },
-  { key: "Memory", label: "Memory", hint: "Default 1G." },
+  { key: "Memory", label: "Memory", hint: "Such as 512M or 4G. A number without a unit is in MiB. Default 1G." },
   { key: "DiskSize", label: "Disk", hint: "Default 50G. A disk can grow, but not shrink." },
 ];
 const MORE_BOX_FIELDS = [
