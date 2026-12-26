@@ -38,7 +38,7 @@ type Node struct {
 	Status   string        `json:"status,omitempty"`
 	Settings []api.Setting `json:"settings,omitempty"` // for Env only the variables' names
 	Units    []api.Setting `json:"units,omitempty"`    // of a service: each unit's name and state
-	Route    string        `json:"route,omitempty"`    // default route name for a service
+	Route    string        `json:"route,omitempty"`    // for a service: the name of a route to it, unless another is given
 	Direct   bool          `json:"direct,omitempty"`   // true for direct host-egress services
 	Actions  []string      `json:"actions,omitempty"`  // actions available to the caller
 	Problems []string      `json:"problems,omitempty"`
@@ -61,7 +61,7 @@ type Edge struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-// Name is a route target (DNS name or conf.DefaultRoute) or an exposed port.
+// Name is a route's DNS name or conf.DefaultRoute, or an exposed port's name.
 type Name struct {
 	Name   string `json:"name"`
 	Port   int    `json:"port,omitempty"` // Port, URL, and Public apply only to exposed ports

@@ -92,7 +92,7 @@ This is a warning rather than an error because the service must exist before it 
 - Before a route changes, the panel shows which boxes this affects. A route applies to every box of its network.
 - Replacing or removing a `default` route needs a second confirmation, because it moves or stops all other traffic.
 - Each route change includes the previous target service (or empty if none) that the browser had loaded. If the current route no longer matches, the daemon saves nothing and the panel reloads the graph. `State.Version` isn't used because it resets when the daemon restarts.
-- `ErrNotApplied` is shown as saved but not applied on the host.
+- `ErrNotApplied` is shown as saved, but not fully applied on the host.
 - Starting and stopping use `--no-block` because stopping can take **35 seconds** and the proxy times out after **30 seconds**. The graph shows the resulting state.
 - The daemon logs each action with the acting identity, without secret values.
 
@@ -162,12 +162,12 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 - For services, the panel accepts only `Type=` and that type's settings, and only `secret:<name>` for file settings. The daemon enforces this on the server side.
 - Services with `Unit=`, `Exit=`, or a host file path are read-only.
 - The panel rejects changes to endpoint rules, which expose ports.
-- It shows the names of `Env=` variables without their values, and `ValueFile=` as a path.
+- It shows the names of `Env=` variables without their values, and `ValueFile=` as `secret:<name>` or a path, never the content.
 
 ### New risks
 
 - Unlike the other pages on the same origin (login and approvals), the panel runs JavaScript. An injected script could use the user's session across all of them. Only the panel sets `script-src 'self'`, `connect-src 'self'`, and `style-src 'self'`. Inline scripts, inline styles, and framing are disallowed, and box-controlled strings such as errors are rendered as plain text.
-- The daemon trusts the proxy's identity headers. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new secrets as they are submitted.
+- The daemon trusts the proxy for the visitor's identity. A compromised proxy can already approve requests; with the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new secrets as they are submitted.
 
 ## Parts
 

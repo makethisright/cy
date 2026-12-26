@@ -45,7 +45,7 @@ type Plugin struct {
 }
 
 // New returns a panel Plugin. If admins is nil, no routes are registered. If
-// secrets is nil, service and secret mutations are disabled.
+// secrets is nil, the panel can't change services or secrets.
 func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins, secrets Secrets, types ...conf.ServiceType) *Plugin {
 	return &Plugin{objects, firewall, services, boxes, admins, secrets, types}
 }

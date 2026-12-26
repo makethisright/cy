@@ -356,8 +356,8 @@ in
         Endpoint that has the page for approving access requests and the admin
         panel on its root domain: "local", which is that of proxy.domain, or
         the name of one of relays. The proxy of that endpoint can approve
-        requests and see what the panel shows. Without one, there is no panel,
-        and only `cradle request` approves.
+        requests and do everything that the panel can. Without one, there is no
+        panel, and only `cradle request` approves.
       '';
     };
   };

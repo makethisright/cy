@@ -48,13 +48,15 @@ export function boxesBehind({ nodes, edges }, id) {
   return nodes.filter((node) => node.kind === "box" && seen.has(node.id)).map((node) => node.name);
 }
 
-// routeOf returns the target service name for a route from node id, or "".
+// routeOf returns the service that the route with that name leads to, or "".
+// from is the id of the network or service that has the route.
 export function routeOf({ nodes, edges }, from, name) {
   const edge = edges.find((e) => e.kind === "route" && e.from === from && e.names.some((n) => n.name === name));
   return edge ? nodes.find((node) => node.id === edge.to).name : "";
 }
 
-// effects computes side effects of route changes:
+// effects computes side effects of route changes. from in each change is the id of
+// the network or service that has the route.
 //   breaks   router restarts because the first route to a direct exit was added
 //            or the last one was removed
 //   cut      networks losing their last route (and their router link)

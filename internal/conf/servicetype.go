@@ -65,7 +65,8 @@ const SecretsDir = "/var/lib/cradle/secrets"
 // SecretPrefix marks a tenant secret reference in a File setting.
 const SecretPrefix = "secret:"
 
-// Secrets returns the full names of all secrets referenced by service o.
+// Secrets returns the full names of the secrets that service o uses. They are all
+// in o's tenant.
 func (o Object) Secrets() []string {
 	var out []string
 	for _, s := range o.Settings {

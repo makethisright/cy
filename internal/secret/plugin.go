@@ -127,7 +127,7 @@ func (p *Plugin) Add(name string, value []byte) error {
 	})
 }
 
-// with runs fn under a read-consistent state view if name's tenant exists.
+// with runs fn if name's tenant exists. The state can't change meanwhile.
 func (p *Plugin) with(name string, fn func(st *core.State, exists bool) error) error {
 	_, tenant, ok := conf.SplitName(name)
 	if !ok {

@@ -29,7 +29,7 @@ func (s Store) path(name string) (string, error) {
 	return filepath.Join(s.Dir, tenant, own), nil
 }
 
-// Set writes value to secret name, stripping a single trailing line break.
+// Set creates or replaces secret name, without a line break at the end of value.
 func (s Store) Set(name string, value []byte) error {
 	p, err := s.path(name)
 	if err != nil {
