@@ -28,32 +28,39 @@ const describe = (node) => [node.status, node.detail].filter(Boolean).join(" / "
 function useGraph(tenant) {
   const [state, setState] = useState({});
   useEffect(() => {
-    const abort = new AbortController();
-    let timer, last;
-    const load = async () => {
+    let timer, last, request;
+    const stop = () => {
       clearTimeout(timer);
+      request?.abort();
+    };
+    const load = async () => {
+      stop();
       if (document.hidden) return;
+      const { signal } = request = new AbortController();
+      let again = true;
       try {
-        const answer = await fetch(`${PATH}/graph?${new URLSearchParams({ tenant })}`, { signal: abort.signal });
-        if (answer.status === 401 || answer.status === 403) throw new Error("You aren't signed in for this panel any more. Reload the page to sign in.");
+        const answer = await fetch(`${PATH}/graph?${new URLSearchParams({ tenant })}`, { signal });
+        if (answer.status === 401 || answer.status === 403) {
+          again = false;
+          throw new Error("You aren't signed in for this panel any more. Reload the page to sign in.");
+        }
         const text = await answer.text();
+        if (signal.aborted) return;
         if (!answer.ok) throw new Error(answer.status === 404 ? "There is no such tenant, or you can't see it." : "The daemon didn't answer.");
         const graph = text === last ? null : JSON.parse(text);
         setState((old) => ({ graph: graph ?? old.graph, at: new Date() }));
         last = text;
       } catch (error) {
-        if (abort.signal.aborted) return;
+        if (signal.aborted) return;
         setState((old) => ({ ...old, error: error.message }));
       }
-      clearTimeout(timer);
-      timer = setTimeout(load, POLL);
+      if (again) timer = setTimeout(load, POLL);
     };
     setState({});
     load();
     document.addEventListener("visibilitychange", load);
     return () => {
-      abort.abort();
-      clearTimeout(timer);
+      stop();
       document.removeEventListener("visibilitychange", load);
     };
   }, [tenant]);

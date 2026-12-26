@@ -87,6 +87,7 @@ func (p *Plugin) showGraph(w http.ResponseWriter, r *http.Request, by map[string
 		tenant = tenants[0]
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if by[tenant] == "" {
 		httpapi.Reply(w, nil, httpapi.Error{Code: http.StatusNotFound, Err: errors.New("no such tenant")})
 		return
