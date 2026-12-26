@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="cradle" width="96" height="96">
+
 # cradle
 
 `cradle` is a single-host VM runtime in Go, modeled after `exe.dev`. It runs persistent boxes from OCI images on declared IPv4 networks behind an authenticated HTTPS reverse proxy.
