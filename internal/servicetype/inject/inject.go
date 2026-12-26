@@ -31,7 +31,7 @@ func process(s map[string]string) (conf.Process, error) {
 	}
 	header := cmp.Or(s["Header"], "Authorization")
 	u, err := url.Parse(s["Upstream"])
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return bad("Upstream", "an http or https URL")
 	}
 	if !token.MatchString(header) {

@@ -138,8 +138,12 @@ func change(method, path string, in any) error {
 func printUnreachable(service string, hosts []string) {
 	for _, host := range hosts {
 		to := conf.DirectService
-		if own, ok := strings.CutSuffix(host, "."+conf.Domain); ok {
-			to = own
+		if own, ok := strings.CutSuffix("."+host, "."+conf.Domain); ok {
+			to = strings.TrimPrefix(own, ".")
+			if !conf.ValidName(to) {
+				fmt.Printf("%s can't reach %s: under %s there is only <service>.%s\n", shortName(service), host, conf.Domain, conf.Domain)
+				continue
+			}
 		}
 		fmt.Printf("%s has no route to %s yet. To add one: cradle attach service:%s %s\n", shortName(service), host, shortName(service), to)
 	}

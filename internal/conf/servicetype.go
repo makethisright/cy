@@ -39,20 +39,24 @@ type Process struct {
 }
 
 // Unreachable lists the hosts that s's process connects to, but that none of
-// its routes leads to.
+// its routes leads to. Names are as in a Route.
 func (s *Service) Unreachable() []string {
 	if s.Process == nil {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(s.Process.Hosts), func(host string) bool {
-		name, isName := DNSName(host)
-		return slices.ContainsFunc(s.Routes, func(r Route) bool {
+	var out []string
+	for _, host := range s.Process.Hosts {
+		host, isName := DNSName(host)
+		if !slices.ContainsFunc(s.Routes, func(r Route) bool {
 			if r.Name == "" {
-				return !strings.HasSuffix(name, "."+Domain) // the resolver keeps those from an exit
+				return !strings.HasSuffix("."+host, "."+Domain) // the resolver keeps those from an exit
 			}
-			return isName && r.Name == name
-		})
-	})
+			return isName && r.Name == host
+		}) {
+			out = append(out, host)
+		}
+	}
+	return out
 }
 
 // needsType fails if a service without Type= has a setting of one of types.

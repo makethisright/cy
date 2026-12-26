@@ -89,7 +89,7 @@ It is a warning and not an error, because the service has to exist before it can
 
 - Before a route changes, the panel shows which boxes this affects. A route applies to every box of its network.
 - Replacing or removing a `default` route needs a second confirmation, because it moves or stops all other traffic.
-- The graph has the `Version` of its state, and a change of a route sends it back. If something else changed meanwhile, nothing is saved, and the panel shows the new graph.
+- A change of a route says which service the visitor saw the name lead to, or that it led nowhere. If that is no longer so, nothing is saved, and the panel shows the new graph. `State.Version` can't be used for this, because it starts again with the daemon.
 - `ErrNotApplied` is shown as what it is: the change is saved, but the host doesn't follow all of it.
 - Starting and stopping doesn't wait for systemd (`--no-block`), because a stop can take **35 seconds** and the proxy ends a response after **30**. The graph shows how it went.
 - The daemon logs each action with who did it, and never the value of a secret.
@@ -102,7 +102,7 @@ The form is made from `ServiceType.Settings`, as the CLI's flags are, so a new t
 - the service that it reaches its upstream through. `direct` is selected;
 - the networks that can use it.
 
-The daemon saves the secret first, and then the service and all its routes as one change. If the change is refused, it deletes a secret that the form added. The service is therefore never without its route, which is what caused the `502`.
+The daemon saves the secret first, and then the service and all its routes as one change. The form can only add a secret with a new name, never replace one. If the change is refused, the daemon deletes the secret again. The service is therefore never without its route, which is what caused the `502`.
 
 ## Secrets
 
@@ -164,7 +164,7 @@ Some settings would give a visitor the host. For example, `ValueFile=/etc/shadow
 
 ### New risks
 
-- The page needs a script. The other pages have none, and approvals and the login are on the same origin. A script that someone injects could use the visitor's session on all of them. Only the panel's page gets `script-src 'self'; connect-src 'self'`, with no inline scripts. What boxes control, such as errors, is only ever shown as text.
+- The page needs a script. The other pages have none, and approvals and the login are on the same origin. A script that someone injects could use the visitor's session on all of them. Only the panel's page also gets `script-src 'self'; connect-src 'self'`, and `'self'` in `style-src` for its stylesheet. Inline scripts stay forbidden, and so does showing the page in a frame. What boxes control, such as errors, is only ever shown as text.
 - The daemon believes the proxy about who the visitor is. A proxy that is taken over can already approve requests. With the panel, it can also change routes, stop boxes, use the tenant's secrets, and read new ones as they are entered.
 
 ## Parts
@@ -188,6 +188,7 @@ type Admins interface {
 
 type Secrets interface {
 	List(tenant string) ([]api.Secret, error) // without the values
+	Add(tenant, name string, value []byte) error // fails if there is one of that name
 	Set(tenant, name string, value []byte) error
 	Remove(tenant, name string) error
 }
@@ -198,7 +199,7 @@ Without `Secrets`, the panel makes no services.
 | Path below `/__cradle/panel` | Does |
 | :--- | :--- |
 | `GET /` | The page. |
-| `GET /graph?tenant=<t>` | The nodes, edges and problems, and the version. |
+| `GET /graph?tenant=<t>` | The nodes, edges and problems. |
 | `POST /routes` | Adds and removes routes with `Firewall.Set`. |
 | `POST /services`, `POST /services/{name}`, `POST /services/{name}/remove` | Makes, changes or removes a prefab. |
 | `POST /secrets/{name}`, `POST /secrets/{name}/remove` | Sets or removes a secret. The value is in the body, never in a URL. |
@@ -230,7 +231,7 @@ Each step is one PR, and works on its own:
 3. An `inject` service without a route to its upstream has a problem in the panel and a warning in the CLI. After `cradle attach service:<service> direct`, both are gone.
 4. A visitor with only `open` or `approve` grants gets no page, no graph and no action. One with `admin` for a tenant gets `404` for objects of another.
 5. A route that is drawn works in a running box without a restart, and `cradle network show` has it.
-6. If a route changes between the graph and an action, nothing is saved.
+6. If a route changes between the graph and an action on it, nothing is saved, also if the daemon restarted in between.
 7. A `POST` from a box's page is refused.
 8. No response contains the value of an `Env=` variable, or the content of a file on the host.
 9. A box whose error contains HTML shows it as text.
