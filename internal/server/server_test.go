@@ -41,7 +41,7 @@ func testServer(t *testing.T) *Server {
 		Name:     "echo",
 		Settings: []conf.TypeSetting{{Key: "Text"}},
 		Process: func(s map[string]string) (conf.Process, error) {
-			return conf.Process{Program: "echo", Args: []string{s["Text"]}}, nil
+			return conf.Process{Program: "echo", Args: []string{s["Text"]}, Hosts: []string{"a.com"}}, nil
 		},
 	})
 	if err != nil {

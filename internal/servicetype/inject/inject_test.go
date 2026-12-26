@@ -34,7 +34,7 @@ func TestProcess(t *testing.T) {
 			if len(probs) > 0 {
 				t.Fatal(probs)
 			}
-			if want := (&conf.Process{Program: "cradle-inject", Args: c.args, Files: files}); !reflect.DeepEqual(s.Process, want) {
+			if want := (&conf.Process{Program: "cradle-inject", Args: c.args, Files: files, Hosts: []string{"a.com"}}); !reflect.DeepEqual(s.Process, want) {
 				t.Errorf("got %+v, want %+v", s.Process, want)
 			}
 		})
@@ -51,6 +51,7 @@ func TestErrors(t *testing.T) {
 		{"no upstream", []string{file}, "needs Upstream="},
 		{"no file", []string{upstream}, "needs ValueFile="},
 		{"upstream without scheme", []string{"Upstream=a.com", file}, "want an http or https URL"},
+		{"upstream without a host", []string{"Upstream=http://:80", file}, "want an http or https URL"},
 		{"header", []string{upstream, file, "Header=a: b"}, "want a header's name"},
 		{"scheme", []string{upstream, file, "Scheme=a b"}, "want one word"},
 	} {

@@ -213,6 +213,7 @@ type Process struct {
 	Program string            // a binary that is installed next to cradle
 	Args    []string
 	Files   map[string]string // files on the host, by the flag that gets a copy's path
+	Hosts   []string          // that it connects to, to report missing routes
 }
 ```
 
@@ -223,6 +224,7 @@ A type is a package below `internal/servicetype` that imports only `conf`. The r
 | `conf` | Checks that required settings exist, that files are absolute paths, and that there are no other settings. |
 | `units` | Writes `cradle-service@<service>` with the sandbox, the capability to use port 80, and a credential for each file. The namespace, the resolver and the routes are the same as for a `Unit=`. |
 | `objects` | Restarts the process if the settings change it. |
+| `server` | Reports the hosts that no route of the service leads to. |
 | `cmd/cradle` | Makes a flag of each setting, such as `--value-file` for `ValueFile`. |
 
 To add a type, write its package, and add it to `serviceTypes` in `cmd/cradle`. If a type is removed, services that have it can't be used, and show that. Others aren't affected.

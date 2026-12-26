@@ -30,7 +30,8 @@ func process(s map[string]string) (conf.Process, error) {
 		return conf.Process{}, fmt.Errorf("%s=%s: want %s", key, s[key], want)
 	}
 	header := cmp.Or(s["Header"], "Authorization")
-	if u, err := url.Parse(s["Upstream"]); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	u, err := url.Parse(s["Upstream"])
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return bad("Upstream", "an http or https URL")
 	}
 	if !token.MatchString(header) {
@@ -43,5 +44,10 @@ func process(s map[string]string) (conf.Process, error) {
 		}
 		args = append(args, "-prefix", scheme+" ")
 	}
-	return conf.Process{Program: "cradle-inject", Args: args, Files: map[string]string{"-value-file": s["ValueFile"]}}, nil
+	return conf.Process{
+		Program: "cradle-inject",
+		Args:    args,
+		Files:   map[string]string{"-value-file": s["ValueFile"]},
+		Hosts:   []string{u.Hostname()},
+	}, nil
 }

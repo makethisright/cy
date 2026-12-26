@@ -35,6 +35,28 @@ type Process struct {
 	// flag of Program that gets the path of a copy. The copy is made when the
 	// process starts.
 	Files map[string]string
+	Hosts []string // that it connects to: DNS names, or IP addresses
+}
+
+// Unreachable lists the hosts that s's process connects to, but that none of
+// its routes leads to. Names are as in a Route.
+func (s *Service) Unreachable() []string {
+	if s.Process == nil {
+		return nil
+	}
+	var out []string
+	for _, host := range s.Process.Hosts {
+		host, isName := DNSName(host)
+		if !slices.ContainsFunc(s.Routes, func(r Route) bool {
+			if r.Name == "" {
+				return !strings.HasSuffix("."+host, "."+Domain) // the resolver keeps those from an exit
+			}
+			return isName && r.Name == host
+		}) {
+			out = append(out, host)
+		}
+	}
+	return out
 }
 
 // needsType fails if a service without Type= has a setting of one of types.

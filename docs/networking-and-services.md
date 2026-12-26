@@ -139,6 +139,10 @@ cradle attach dev nanogpt               # also starts it
 
 Boxes on `dev` then use `http://nanogpt.cyac.internal/...`, and the proxy appends the path to the upstream's.
 
+Without the first route, the proxy answers every request with a `502`. `cradle service new`, `cradle attach` and `cradle service ls` print the routes that a prefab still needs.
+
+The upstream must have a public IPv4 address, or be another service. The router drops traffic to private addresses, and `cradle` prints nothing about that.
+
 | Flag | Is |
 | :--- | :--- |
 | `--upstream` | The `http` or `https` URL that requests go to. Required. |

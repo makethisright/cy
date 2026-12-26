@@ -3,6 +3,7 @@ package conf
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,5 +57,28 @@ func TestServiceType(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestUnreachable(t *testing.T) {
+	for _, c := range []struct {
+		host   string
+		routes []Route
+		want   []string
+	}{
+		{"api.a.com", nil, []string{"api.a.com"}},
+		{"api.a.com", []Route{{"a.com", "vpn"}}, []string{"api.a.com"}},
+		{"API.a.com.", []Route{{"api.a.com", "vpn"}}, nil},
+		{"api.a.com", []Route{{"", "direct"}}, nil},
+		{"1.1.1.1", []Route{{"", "direct"}}, nil},
+		{"1.1.1.1", []Route{{"a.com", "vpn"}}, []string{"1.1.1.1"}},
+		{"B.cyac.internal.", []Route{{"", "direct"}}, []string{"b.cyac.internal"}}, // an exit never resolves it
+		{"cyac.internal", []Route{{"", "direct"}}, []string{"cyac.internal"}},
+		{"b.cyac.internal", []Route{{"b.cyac.internal", "b"}}, nil},
+	} {
+		s := &Service{Process: &Process{Hosts: []string{c.host}}, Routes: c.routes}
+		if got := s.Unreachable(); !slices.Equal(got, c.want) {
+			t.Errorf("%s with %v: got %v, want %v", c.host, c.routes, got, c.want)
+		}
 	}
 }
