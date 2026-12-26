@@ -149,6 +149,22 @@ func TestBox(t *testing.T) {
 	}
 }
 
+// A stop while a box's disks are prepared ends the start without an error
+// and without a VM.
+func TestBoxStopWhilePreparing(t *testing.T) {
+	vm := &fakeRuntime{name: "cloud-hypervisor", kind: driver.Tap}
+	r, _ := workloadRunner(t, map[string]string{
+		"default/lab.cynetwork": sealed,
+		"default/a.cybox":       "[Box]\nImage=img\nNetwork=lab\n",
+	}, vm)
+	fakeZFS(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Start(ctx, "cybox", "a"); err != nil || vm.started != nil {
+		t.Errorf("got %v, started %v", err, vm.started)
+	}
+}
+
 // A box's data disk is sized by DataSize=, or else by DiskSize=, or else
 // by the default.
 func TestBoxDataSize(t *testing.T) {

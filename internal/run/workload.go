@@ -52,16 +52,16 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	st := r.store(conf.KindBox)
 	st.Op = sup.op
 	img, err := image(ctx, st, b.Name, b.Workload, cmp.Or(b.Workload.DiskMB, defaultDiskMB), true)
-	if err != nil {
-		return err
+	if err != nil || ctx.Err() != nil {
+		return stopped(ctx, err)
 	}
 	// The data disk follows DiskSize= unless DataSize= sets its own.
-	changed, err := st.FillVolumes(img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20)
+	changed, err := st.FillVolumes(ctx, img, box.Volumes(img, b.Volumes), int64(cmp.Or(b.DataMB, b.Workload.DiskMB, defaultDiskMB))<<20)
 	if changed {
 		err = errors.Join(err, saveImage(imagePath(st, b.Name), img))
 	}
-	if err != nil {
-		return err
+	if err != nil || ctx.Err() != nil {
+		return stopped(ctx, err)
 	}
 	n := c.Networks[b.Network]
 	m := machine(r.bare(conf.KindBox, b.Name), b.Workload, img)
@@ -84,6 +84,18 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 	return r.run(ctx, conf.KindBox, rt, m, render.Box(c, b, tap), sup)
 }
 
+// stopped is what box and service return if the disks aren't ready: err,
+// unless a stop interrupted it.
+func stopped(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	if err != nil {
+		log.Printf("stopped while the disks were prepared: %v", err)
+	}
+	return nil
+}
+
 // service runs s confined in the netns its plan builds, with the unit's
 // credentials (LoadCredential=) at /run/secrets.
 func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, sup *supervisor) error {
@@ -98,8 +110,8 @@ func (r *Runner) service(ctx context.Context, c *conf.Config, s *conf.Service, s
 	st := r.store(conf.KindService)
 	st.Op = sup.op
 	img, err := image(ctx, st, s.Name, s.Workload, cmp.Or(s.Workload.DiskMB, defaultDiskMB), false)
-	if err != nil {
-		return err
+	if err != nil || ctx.Err() != nil {
+		return stopped(ctx, err)
 	}
 	m := machine(r.bare(conf.KindService, s.Name), s.Workload, img)
 	m.Confined = true
@@ -135,6 +147,9 @@ func (r *Runner) run(ctx context.Context, kind string, rt driver.Runtime, m *dri
 	var from int64 // where this run's console output starts
 	if fi, err := os.Stat(m.ConsoleLog); err == nil {
 		from = fi.Size()
+	}
+	if ctx.Err() != nil {
+		return nil // stopped meanwhile
 	}
 	log.Printf("starting %s under %s", m.Name, rt.Name())
 	if err := rt.Start(m); err != nil {
@@ -265,8 +280,8 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		if volumes {
 			next.FillFrom = box.Prev
 		}
-		if err := st.Reseed(next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) }); err != nil {
-			if pinned == "" {
+		if err := st.Reseed(ctx, next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) }); err != nil {
+			if pinned == "" || ctx.Err() != nil {
 				return nil, err
 			}
 			if rerr := st.Recover(name); rerr != nil {
@@ -292,7 +307,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		return nil, fmt.Errorf("no disk yet and no Image= to seed one from")
 	}
 	b := &box.Record{Name: name, Image: w.Image, MachineID: box.NewMachineID()}
-	if err := st.Seed(b, int64(diskMB)<<20); err != nil {
+	if err := st.Seed(ctx, b, int64(diskMB)<<20); err != nil {
 		return nil, err
 	}
 	return b, saveImage(meta, b)
