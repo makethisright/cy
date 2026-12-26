@@ -229,13 +229,15 @@ function Details() {
   const opener = useRef(null); // gets the focus back
   useEffect(() => {
     const at = document.activeElement;
-    if (!top.current) return;
+    if (!top.current) {
+      opener.current = null;
+      return;
+    }
     if (at !== document.body && !top.current.contains(at)) opener.current = at;
     top.current.focus();
   }, [selected]);
   const close = () => {
     opener.current?.focus();
-    opener.current = null;
     select(null);
   };
   if (!node && !edge) return null;
