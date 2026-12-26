@@ -416,7 +416,7 @@ function ServiceDialog({ graph, node, ...dialog }) {
 }
 
 function RemoveService({ graph, node, remove, ...dialog }) {
-  const { name } = useContext(View);
+  const name = (id) => graph.nodes.find((n) => n.id === id).name;
   const routes = graph.edges.filter((e) => e.kind === "route");
   const clients = routes.filter((e) => e.to === node.id);
   const own = routes.filter((e) => e.from === node.id);
