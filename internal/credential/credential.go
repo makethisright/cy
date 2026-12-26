@@ -14,19 +14,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"time"
+
+	"github.com/makethisright/cradle/internal/box"
 )
 
 // MaxSize is the largest credential: they are keys and tokens, not data.
 const MaxSize = 64 << 10
-
-var validName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
-
-// ValidName reports whether name can name a credential: a file name, no
-// dot first.
-func ValidName(name string) bool { return validName.MatchString(name) }
 
 type Scope struct {
 	Tenant string
@@ -52,7 +47,7 @@ func (s Store) path(sc Scope, name string) string {
 }
 
 func (s Store) checkedPath(sc Scope, name string) (string, error) {
-	if !ValidName(name) {
+	if !box.ValidCredential(name) {
 		return "", fmt.Errorf("invalid credential name %q", name)
 	}
 	return s.path(sc, name), nil
@@ -150,13 +145,13 @@ func (s Store) For(tenant, box, name string) (data []byte, ok bool, err error) {
 	return data, err == nil, err
 }
 
-// Which returns whose credential name box gets: its own if it has one,
+// Which returns whose credential name boxName gets: its own if it has one,
 // else its tenant's. ok is false if neither has it.
-func (s Store) Which(tenant, box, name string) (sc Scope, ok bool, err error) {
-	if !ValidName(name) {
+func (s Store) Which(tenant, boxName, name string) (sc Scope, ok bool, err error) {
+	if !box.ValidCredential(name) {
 		return Scope{}, false, fmt.Errorf("invalid credential name %q", name)
 	}
-	for _, sc := range []Scope{{tenant, box}, {Tenant: tenant}} {
+	for _, sc := range []Scope{{tenant, boxName}, {Tenant: tenant}} {
 		_, err := os.Stat(s.path(sc, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

@@ -13,6 +13,7 @@ import (
 	"log"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -805,6 +806,26 @@ func listenUnix(path, group string) (*net.UnixListener, error) {
 		return nil, err
 	}
 	return ul, os.Chmod(path, 0o660)
+}
+
+// days is time.ParseDuration that also takes <n>d, and only more than 0.
+func days(s string) (time.Duration, error) {
+	var d time.Duration
+	var err error
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		var days int
+		days, err = strconv.Atoi(n)
+		if err == nil && (days < 1 || days > math.MaxInt64/int(24*time.Hour)) {
+			err = fmt.Errorf("%q is out of range", s)
+		}
+		d = time.Duration(days) * 24 * time.Hour
+	} else {
+		d, err = time.ParseDuration(s)
+	}
+	if err == nil && d <= 0 {
+		err = fmt.Errorf("%q is not more than 0", s)
+	}
+	return d, err
 }
 
 // printable drops control characters but newlines and tabs: an error

@@ -14,11 +14,11 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/archive"
+	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/run"
-	"github.com/makethisright/cradle/internal/sh"
 	"github.com/makethisright/cradle/internal/state"
 )
 
@@ -32,9 +32,6 @@ import (
 //
 // Its tokens and its address stay on the host: an import gets a new
 // address, and tokens are made anew.
-
-// systemctl runs systemctl; tests swap it out.
-var systemctl = func(args ...string) error { return sh.Run("systemctl", args...) }
 
 // export streams box {name} as an export file.
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +182,7 @@ func (s *Server) importFile(body io.Reader, name string, id run.Identity) (strin
 				if err == nil {
 					err = s.checkRoute(name, route)
 				}
-			case isCred && credential.ValidName(cred):
+			case isCred && box.ValidCredential(cred):
 				if creds[cred], err = archive.ReadFile(r); err == nil && len(creds[cred]) > credential.MaxSize {
 					err = fmt.Errorf("%d bytes, more than %d", len(creds[cred]), credential.MaxSize)
 				}

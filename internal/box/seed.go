@@ -22,7 +22,6 @@ import (
 
 	"github.com/makethisright/cradle/internal/agent"
 	"github.com/makethisright/cradle/internal/api"
-	"github.com/makethisright/cradle/internal/credential"
 )
 
 // loginUserLabels name the user `cradle exec` logs in as, in order of
@@ -37,6 +36,12 @@ const (
 	credentialLabel = "cyac.nullvoid.space/credential."
 	rootLabel       = "cyac.nullvoid.space/root"
 )
+
+var validCredential = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+
+// ValidCredential reports whether an image can ask for a credential called
+// name: a file name, no dot first.
+func ValidCredential(name string) bool { return validCredential.MatchString(name) }
 
 func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
 	c := cfg.Config
@@ -77,7 +82,7 @@ func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
 			d.Expose[name] = port
 		case strings.HasPrefix(label, credentialLabel):
 			name := strings.TrimPrefix(label, credentialLabel)
-			if !credential.ValidName(name) {
+			if !ValidCredential(name) {
 				return d, fmt.Errorf("label %s: %q is not a credential name", label, name)
 			}
 			d.Credentials = append(d.Credentials, name)

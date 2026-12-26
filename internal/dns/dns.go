@@ -99,6 +99,16 @@ func Write(c *conf.Config, dir string) error {
 	return nil
 }
 
+// ReadZone reads a router's zone file.
+func ReadZone(file string) (Zone, error) {
+	var z Zone
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return z, err
+	}
+	return z, json.Unmarshal(data, &z)
+}
+
 // publish replaces path with data through a temporary file of its own,
 // so starts that overlap (every box at boot) never rename each other's.
 func publish(path string, data []byte) error {

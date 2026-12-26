@@ -81,6 +81,26 @@ func waitDevice(vol string) error {
 	return fmt.Errorf("%s did not appear", device(vol))
 }
 
+// HasDataset reports whether name has a dataset.
+func (s Store) HasDataset(name string) (bool, error) { return exists(s.dataset(name)) }
+
+// DestroyAll destroys name's dataset, with its disks and files.
+func (s Store) DestroyAll(name string) error {
+	return sh.Run("zfs", "destroy", "-r", s.dataset(name))
+}
+
+// exists reports whether ds exists, failing when zfs can't say.
+func exists(ds string) (bool, error) {
+	err := sh.Run("zfs", "list", "-H", "-o", "name", ds)
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(err.Error(), "dataset does not exist") {
+		return false, nil
+	}
+	return false, err
+}
+
 // Exists reports whether name has the zvol disk.
 func (s Store) Exists(name, disk string) bool {
 	_, err := volsize(s.volume(name, disk))

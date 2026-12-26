@@ -1,11 +1,9 @@
 package dns
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"strings"
 	"time"
 
@@ -108,16 +106,6 @@ func hints(r *dnsmessage.SVCBResource) []netip.Addr {
 		out = append(out, netip.AddrFrom4([4]byte(v)))
 	}
 	return out
-}
-
-// ReadZone reads a router's zone file.
-func ReadZone(file string) (Zone, error) {
-	var z Zone
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return z, err
-	}
-	return z, json.Unmarshal(data, &z)
 }
 
 // Boxes is the names of the boxes whose lookups are reported, by address.

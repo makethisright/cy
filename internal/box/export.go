@@ -106,26 +106,6 @@ func (s Store) Receive(name, disk string, r io.Reader) error {
 	return waitDevice(ds)
 }
 
-// HasDataset reports whether name has a dataset.
-func (s Store) HasDataset(name string) (bool, error) { return exists(s.dataset(name)) }
-
-// DestroyAll destroys name's dataset, with its disks and files.
-func (s Store) DestroyAll(name string) error {
-	return sh.Run("zfs", "destroy", "-r", s.dataset(name))
-}
-
-// exists reports whether ds exists, failing when zfs can't say.
-func exists(ds string) (bool, error) {
-	err := sh.Run("zfs", "list", "-H", "-o", "name", ds)
-	if err == nil {
-		return true, nil
-	}
-	if strings.Contains(err.Error(), "dataset does not exist") {
-		return false, nil
-	}
-	return false, err
-}
-
 // Reidentify removes SSH host keys (when newKeys) and /etc/hostname +
 // /etc/hosts (when hostname still equals oldHost) on the workload's root disk.
 func (s Store) Reidentify(name, oldHost string, newKeys bool) error {
