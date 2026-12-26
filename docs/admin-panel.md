@@ -45,6 +45,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 - A running box gets changed settings when it restarts.
 - If the root disk is from another image than `Image=`, the next start replaces it, unless `Root=` or the image's label is `keep`. See [Reseeding](boxes-and-runtimes.md#reseeding).
 - The page never receives the values of `Env=` variables. A variable keeps its value unless you enter a new one.
+- Without an image, a new box gets the same default as with `cradle new`.
 - `Image=` has to be from a registry. Only `cradle` can use an image file on the host.
 - Only a stopped box can be removed. Its disks, credentials and the grants for the whole box stay, unless you choose to destroy them, as with `cradle rm --purge`.
 - Whoever has the `admin` grant can run any image, with as many CPUs and as much memory and disk as they enter. The box can use the tenant's [credentials](boxes-and-runtimes.md#credentials). The host downloads the image with root's registry logins, so they can make the host send requests to any address.

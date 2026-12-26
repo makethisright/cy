@@ -134,7 +134,7 @@ func TestGraph(t *testing.T) {
 	_, _, h := testPanel(t, admins{"default", "acme"})
 	got := graphOf(t, h, "")
 	want := Graph{
-		Tenants: []string{"acme", "default"}, Tenant: "acme",
+		Tenants: []string{"acme", "default"}, Tenant: "acme", DefaultImage: conf.DefaultImage,
 		Nodes: []*Node{
 			{ID: "box:other.acme", Kind: "box", Name: "other", Status: "stopped", Detail: got.Nodes[0].Detail, Settings: []api.Setting{{Key: "Image", Value: "i"}, {Key: "Network", Value: "dev"}}, Actions: []string{"start", "edit", "remove"}},
 			{ID: "network:dev.acme", Kind: "network", Name: "dev", Detail: "sealed", Actions: []string{"route"}},

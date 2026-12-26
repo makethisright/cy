@@ -67,6 +67,12 @@ func TestAddBox(t *testing.T) {
 		})
 	}
 
+	// Without an image, it gets the default one.
+	objs, _, h := testPanel(t, admins{"default"})
+	if w := post(h, "/boxes", `{"tenant":"default","name":"new","settings":{"Network":["dev"]}}`); w.Code != 200 || !slices.Equal(boxOf(objs, "new"), []string{"Network=dev", "Image=" + conf.DefaultImage}) {
+		t.Errorf("%d %s: %q", w.Code, w.Body, boxOf(objs, "new"))
+	}
+
 	// It is saved even if it can't start.
 	objs, bx, h := testPanel(t, admins{"default"})
 	bx.Systemctl = func(...string) error { return errors.New("boom") }

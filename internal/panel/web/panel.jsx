@@ -83,8 +83,6 @@ function useGraph(tenant) {
 // View holds the graph, search and selection state, highlight set, and action/dialog callbacks.
 const View = createContext(null);
 
-const nameText = (name) => (name === "default" ? "everything else" : name);
-
 const portText = (n) => (n.port ? `${n.name} :${n.port}${n.public ? " public" : ""}` : n.name);
 
 function edgeLabel(edge) {
@@ -173,7 +171,7 @@ const Names = ({ edge }) => {
     <ul className="names">
       {(edge.names ?? []).map((n) => (
         <li key={n.name}>
-          <code>{n.url ? <a href={n.url} target="_blank" rel="noreferrer">{n.url}</a> : nameText(n.name)}</code>
+          <code>{n.url ? <a href={n.url} target="_blank" rel="noreferrer">{n.url}</a> : n.name}</code>
           {n.port ? ` ${n.name}, port ${n.port}` : null} {n.public ? <Badge tone="caution">Public</Badge> : null}
           {edge.kind === "route" ? <Button size="xs" className="remove" aria-label={`Remove ${n.name}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button> : null}
         </li>
@@ -290,7 +288,7 @@ function RouteDialog({ graph, from, to: target, remove, ...dialog }) {
         </>
       )}
       {changes.length ? (
-        <ul>{changes.map((c) => <li key={c.name}>{c.name === "default" && !c.to ? null : <><code>{nameText(c.name)}</code>{" "}</>}{effect(c)}</li>)}</ul>
+        <ul>{changes.map((c) => <li key={c.name}>{c.name === "default" && !c.to ? null : <><code>{c.name}</code>{" "}</>}{effect(c)}</li>)}</ul>
       ) : <p>{names.length ? "These routes exist already." : "Enter a name."}</p>}
       <p>{boxes.length ? <>This applies to {boxes.length === 1 ? "box" : "boxes"} <code>{boxes.join(", ")}</code>.</> : "No box uses this yet."}{does.breaks || does.cut.length ? null : " Open connections stay open."}</p>
       <Effects of={does} />
@@ -428,7 +426,6 @@ function RemoveService({ graph, node, remove, ...dialog }) {
 }
 
 const BOX_FIELDS = [
-  { key: "Image", label: "Image", hint: "From a registry, such as docker.io/library/debian:13." },
   { key: "CPU", label: "CPUs", hint: "Default 1." },
   { key: "Memory", label: "Memory", hint: "Default 1G." },
   { key: "DiskSize", label: "Disk", hint: "Default 50G. A disk can grow, but not shrink." },
@@ -452,7 +449,7 @@ function BoxDialog({ graph, node, ...dialog }) {
   const networks = graph.nodes.filter((n) => n.kind === "network" && n.actions).map((n) => n.name);
   const [was] = useState(() => {
     const all = (key) => (node?.settings ?? []).filter((s) => s.key === key).map((s) => s.value).join("\n");
-    const keys = ["Network", "Root", "Autostart", ...[...BOX_FIELDS, ...MORE_BOX_FIELDS].map((f) => f.key)];
+    const keys = ["Network", "Root", "Autostart", "Image", ...[...BOX_FIELDS, ...MORE_BOX_FIELDS].map((f) => f.key)];
     return Object.fromEntries(keys.map((key) => [key, all(key)]));
   });
   const [name, setName] = useState(node?.name ?? "");
@@ -486,15 +483,16 @@ function BoxDialog({ graph, node, ...dialog }) {
     return `Added ${name}.${start ? " It is starting." : ""}`;
   };
   const field = ({ key, ...rest }) => (
-    <Field key={key} {...rest} {...plain} value={form[key]} onChange={(e) => set(key, e.target.value)} code={key === "Image" && !node ? "Required" : undefined} />
+    <Field key={key} {...rest} {...plain} value={form[key]} onChange={(e) => set(key, e.target.value)} />
   );
   const options = [...new Set([...networks, form.Network])].filter(Boolean);
-  const complete = name && form.Network && (node ? changed.length > 0 || envEdited : form.Image.trim()) && names.every(Boolean) && !twice;
+  const complete = name && form.Network && (!node || changed.length > 0 || envEdited) && names.every(Boolean) && !twice;
   return (
     <Dialog {...dialog} send={send} title={node ? "Edit box" : "New box"} code={node ? `Box ${name}` : `Tenant ${tenant}`} disabled={!complete}>
       {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" hint="Lowercase letters, digits, and dashes." />}
       {options.length ? <Select label="Network" value={form.Network} onChange={(v) => set("Network", v)} options={options.map((n) => ({ value: n, label: n }))} />
         : <Notice tone="caution">This tenant has no networks yet. Create one with <code>cradle network new {fullName("dev", tenant)}</code>.</Notice>}
+      {field({ key: "Image", label: "Image", hint: node ? "From a registry." : `From a registry. Default: ${graph.defaultImage}, unless a removed box with this name left its disk.` })}
       {BOX_FIELDS.map(field)}
       <fieldset>
         <legend className="cy-mark">Environment variables</legend>
@@ -735,7 +733,7 @@ function Routes() {
   const words = search.toLowerCase().split(/\s+/);
   const rows = (kind) => graph.edges.filter((e) => e.kind === kind).flatMap((edge) => (edge.names ?? []).map((n) => ({ edge, n })))
     .filter(({ edge, n }) => {
-      const text = [name(edge.from), name(edge.to), n.name, nameText(n.name), n.port, n.url, n.public && "public"].join(" ").toLowerCase();
+      const text = [name(edge.from), name(edge.to), n.name, n.port, n.url, n.public && "public"].join(" ").toLowerCase();
       return words.every((word) => text.includes(word));
     });
   const ports = rows("port");
@@ -757,11 +755,12 @@ function Routes() {
       </section>
       <section>
         <h2 className="cy-mark"><Icon name="layers" /> Routes</h2>
+        <p><code>default</code> is for all traffic without a route of its own.</p>
         {routes.length ? (
           <Table
             label="Routes" columns={[{ key: "from", label: "From" }, { key: "name", label: "Name", width: "40%" }, { key: "to", label: "To service" }, { key: "actions", label: "Actions" }]}
             rows={routes.map(({ edge, n }) => ({
-              from: <><Link id={edge.from}>{name(edge.from)}</Link> {edge.from.split(":")[0]}</>, name: <code>{nameText(n.name)}</code>, to: <Link id={edge.to}>{name(edge.to)}</Link>,
+              from: <><Link id={edge.from}>{name(edge.from)}</Link> {edge.from.split(":")[0]}</>, name: <code>{n.name}</code>, to: <Link id={edge.to}>{name(edge.to)}</Link>,
               actions: <Button size="xs" className="remove" aria-label={`Remove ${n.name} from ${name(edge.from)}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button>,
             }))}
           />

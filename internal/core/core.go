@@ -162,3 +162,12 @@ type Plugin interface {
 	// Run works until ctx ends. It returns nil at once if it has nothing to do.
 	Run(ctx context.Context) error
 }
+
+// SetDefaultImage gives a new object that is a box without an Image= the default
+// one. A disk that a removed box of that name left stays as it is: with an
+// Image=, it could be reseeded.
+func SetDefaultImage(boxes Boxes, o *conf.Object) {
+	if o.Kind == conf.KindBox && len(o.Get("Image")) == 0 && boxes.Image(o.Name) == nil {
+		o.Set("Image", conf.DefaultImage)
+	}
+}
