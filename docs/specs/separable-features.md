@@ -14,7 +14,7 @@ Each layer imports only the ones below it:
 
 ```text
 cmd/cradle     the fx chain, the only place that knows every part
-plugins        proxy   mcp   credential   metrics   export
+plugins        proxy   mcp   credential   secret   metrics   export
 core           server   firewall ──► objects ◄── boxes
 database       state   sqlite
 interfaces     core (the ones below)
@@ -123,6 +123,12 @@ type Boxes interface {
 	Export(box string) (*run.Export, error)
 	Import(box string) (*run.Import, error)
 }
+
+type Services interface {
+	// RestartService restarts the units of a service, or starts them. With
+	// onlyRunning, it leaves those that don't run.
+	RestartService(service string, onlyRunning bool) error
+}
 ```
 
 ### Changes
@@ -182,6 +188,7 @@ fx.New(
 	fx.Provide(func(p *proxyplugin.Plugin) mcp.Approvers { return p }),
 	fx.Provide(mcp.New),
 	fx.Provide(credential.New),
+	fx.Provide(secret.New),
 	fx.Provide(metrics.New),
 	fx.Provide(export.New),
 
@@ -212,7 +219,7 @@ type ServiceType struct {
 type Process struct {
 	Program string            // a binary that is installed next to cradle
 	Args    []string
-	Files   map[string]string // files on the host, by the flag that gets a copy's path
+	Files   map[string]string // files on the host or secret:<name>, by the flag that gets a copy's path
 	Hosts   []string          // that it connects to, to report missing routes
 }
 ```
@@ -221,7 +228,7 @@ A type is a package below `internal/servicetype` that imports only `conf`. The r
 
 | The core | Does |
 | :--- | :--- |
-| `conf` | Checks that required settings exist, that files are absolute paths, and that there are no other settings. |
+| `conf` | Checks that required settings exist, that files are absolute paths or secrets, and that there are no other settings. |
 | `units` | Writes `cradle-service@<service>` with the sandbox, the capability to use port 80, and a credential for each file. The namespace, the resolver and the routes are the same as for a `Unit=`. |
 | `objects` | Restarts the process if the settings change it. |
 | `server` | Reports the hosts that no route of the service leads to. |
@@ -279,6 +286,7 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | :--- | :--- |
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
 | `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
+| `secret` | `Services.RestartService` for the services that use a secret that is set again. It observes changes to refuse a service with a secret that doesn't exist, and the removal of a tenant that has some. `conf` knows where the files are. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
 | `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 

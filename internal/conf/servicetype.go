@@ -23,7 +23,7 @@ type TypeSetting struct {
 	Key      string
 	Usage    string
 	Required bool
-	File     bool // an absolute path on the host
+	File     bool // an absolute path on the host, or secret:<name>
 }
 
 // Process is a program that accepts connections in a service's netns. It runs
@@ -59,6 +59,38 @@ func (s *Service) Unreachable() []string {
 	return out
 }
 
+// SecretsDir has the secrets that services use, as <tenant>/<name>.
+const SecretsDir = "/var/lib/cradle/secrets"
+
+const secretPrefix = "secret:"
+
+// Secrets are the full names of the secrets that service o's settings refer to:
+// secret:<name> is one of o's tenant.
+func (o Object) Secrets() []string {
+	var out []string
+	for _, s := range o.Settings {
+		if name, ok := strings.CutPrefix(s.Value, secretPrefix); ok && o.Kind == KindService {
+			out = append(out, FullName(name, TenantOf(o.Name)))
+		}
+	}
+	return out
+}
+
+// checkFile checks the setting key=v of a type that has a File.
+func checkFile(key, v string) error {
+	if name, ok := strings.CutPrefix(v, secretPrefix); ok {
+		if !ValidName(name) {
+			return bad(key, v, "want secret:<name>")
+		}
+		return nil
+	}
+	// systemd's LoadCredential= can't have a path with a space.
+	if !filepath.IsAbs(v) || filepath.Clean(v) != v || strings.ContainsAny(v, " \t\"'\\") {
+		return bad(key, v, "want secret:<name>, or a clean absolute path without spaces, quotes or backslashes")
+	}
+	return nil
+}
+
 // needsType fails if a service without Type= has a setting of one of types.
 func needsType(types []ServiceType, f *fields) {
 	for _, t := range types {
@@ -70,8 +102,8 @@ func needsType(types []ServiceType, f *fields) {
 	}
 }
 
-// parseType reads the settings of a service with Type=name.
-func parseType(name string, types []ServiceType, f *fields) *Process {
+// parseType reads the settings of a service of tenant with Type=name.
+func parseType(name, tenant string, types []ServiceType, f *fields) *Process {
 	i := slices.IndexFunc(types, func(t ServiceType) bool { return t.Name == name })
 	if i < 0 {
 		var known []string
@@ -87,10 +119,10 @@ func parseType(name string, types []ServiceType, f *fields) *Process {
 		switch {
 		case v == "" && s.Required:
 			f.fail(fmt.Errorf("needs %s= for Type=%s", s.Key, name))
-		// systemd's LoadCredential= can't have a path with a space.
-		case v != "" && s.File && (!filepath.IsAbs(v) || filepath.Clean(v) != v || strings.ContainsAny(v, " \t\"'\\")):
-			f.fail(bad(s.Key, v, "want a clean absolute path, without spaces, quotes or backslashes"))
 		case v != "":
+			if s.File {
+				f.fail(checkFile(s.Key, v))
+			}
 			settings[s.Key] = v
 		}
 	}
@@ -99,5 +131,10 @@ func parseType(name string, types []ServiceType, f *fields) *Process {
 	}
 	p, err := types[i].Process(settings)
 	f.fail(err)
+	for flag, file := range p.Files {
+		if secret, ok := strings.CutPrefix(file, secretPrefix); ok {
+			p.Files[flag] = filepath.Join(SecretsDir, tenant, secret)
+		}
+	}
 	return &p
 }

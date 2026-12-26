@@ -92,6 +92,13 @@ func Update(o Objects, fn func(*State) (Change, error)) (before, after *State, e
 	}
 }
 
+// Services reaches the units of services.
+type Services interface {
+	// RestartService restarts the units of a service, or starts them. With
+	// onlyRunning, it leaves those that don't run.
+	RestartService(service string, onlyRunning bool) error
+}
+
 // ErrNotRunning is returned for a box that isn't running.
 var ErrNotRunning = errors.New("the box is not running")
 

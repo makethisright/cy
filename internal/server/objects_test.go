@@ -277,6 +277,55 @@ func TestAttachDetach(t *testing.T) {
 	}
 }
 
+func TestSecrets(t *testing.T) {
+	s := testServer(t)
+	h := handler(s)
+	const path, service = "/v1/secrets/key", "/v1/objects/service/"
+	value := api.SetSecret{Value: []byte("x\n")}
+	uses := []api.Setting{{Key: "Type", Value: "echo"}, {Key: "Key", Value: "secret:key"}}
+
+	if err := refused(t, s, "POST", service+"api", uses); !strings.Contains(err, "no secret key") {
+		t.Error(err)
+	}
+	mustCall(t, h, "PUT", path, value, nil)
+	mustCall(t, h, "POST", service+"api", uses, nil)
+
+	// Another tenant's secret is another one.
+	mustCall(t, h, "POST", "/v1/tenants/acme", nil, nil)
+	if err := refused(t, s, "POST", service+"api.acme", uses); !strings.Contains(err, "no secret key.acme") {
+		t.Error(err)
+	}
+	if err := refused(t, s, "PUT", "/v1/secrets/key.nope", value); !strings.Contains(err, "nope") {
+		t.Error(err)
+	}
+	mustCall(t, h, "PUT", "/v1/secrets/key.acme", value, nil)
+	if err := refused(t, s, "DELETE", "/v1/tenants/acme", nil); !strings.Contains(err, "still has secret key") {
+		t.Error(err)
+	}
+
+	var got []api.Secret
+	mustCall(t, h, "GET", "/v1/secrets", nil, &got)
+	if len(got) != 2 || got[0].Name != "key.acme" || got[0].Services != nil || got[1].Name != "key" || !slices.Equal(got[1].Services, []string{"api"}) {
+		t.Errorf("list: %+v", got)
+	}
+
+	f := fakeSystemctl(s)
+	mustCall(t, h, "PUT", path, value, nil)
+	if want := []string{"try-restart cradle-service@api.service"}; !slices.Equal(f.calls, want) {
+		t.Errorf("systemctl %q, want %q", f.calls, want)
+	}
+	f.fail = "try-restart"
+	if err := refused(t, s, "PUT", path, value); !strings.Contains(err, "saved, but not applied") {
+		t.Error(err)
+	}
+
+	if err := refused(t, s, "DELETE", path, nil); !strings.Contains(err, "used by service api") {
+		t.Error(err)
+	}
+	mustCall(t, h, "DELETE", service+"api", nil, nil)
+	mustCall(t, h, "DELETE", path, nil, nil)
+}
+
 // A change lists what the services that it is about can't reach.
 func TestUnreachable(t *testing.T) {
 	s := testServer(t)

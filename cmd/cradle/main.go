@@ -85,7 +85,7 @@ under the ZFS dataset $CRADLE_ZFS (e.g. rpool/cradle).`,
 	root.AddCommand(objectCmds()...)
 	root.AddCommand(exportCmds()...)
 	root.AddCommand(contextCmd())
-	root.AddCommand(tokenCmd(), grantCmd(), credentialCmd(), requestCmd())
+	root.AddCommand(tokenCmd(), grantCmd(), credentialCmd(), secretCmd(), requestCmd())
 	root.AddCommand(hostCmds()...)
 	root.AddCommand(&cobra.Command{
 		Use:   "version",

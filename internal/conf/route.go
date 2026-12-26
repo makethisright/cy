@@ -219,7 +219,7 @@ func (c *Config) parseService(name string, ref func(string) string, f *fields, t
 		Direct: kind == "direct" || NameOf(name) == DirectService,
 	}
 	if s.Type != "" {
-		s.Process = parseType(s.Type, types, f)
+		s.Process = parseType(s.Type, TenantOf(name), types, f)
 	} else {
 		needsType(types, f)
 	}
