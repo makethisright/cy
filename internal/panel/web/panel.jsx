@@ -1,6 +1,6 @@
 import "./globals.js";
 import "cy";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Controls, Handle, MarkerType, Position, ReactFlow, useConnection } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
@@ -137,31 +137,52 @@ function ActionIcon({ name }) {
   );
 }
 
+// takesKeys reports whether a key belongs to a field, a dialog or an open menu,
+// and is no shortcut of the page.
+const takesKeys = (e) => e.metaKey || e.ctrlKey || e.altKey || !!document.activeElement?.closest("input, textarea")
+  || !!document.querySelector("[role=dialog], [role=menu], [role=combobox][aria-expanded=true]");
+
+// ContextMenu shows menu at its x and y. Closing it moves the focus back to menu.from.
 function ContextMenu({ menu, close }) {
   const ref = useRef(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!menu) return;
+    const { width, height } = ref.current.getBoundingClientRect();
+    ref.current.style.left = `${Math.max(8, Math.min(menu.x, window.innerWidth - width - 8))}px`;
+    ref.current.style.top = `${Math.max(8, Math.min(menu.y, window.innerHeight - height - 8))}px`;
+    const items = () => [...ref.current.querySelectorAll("[role=menuitem]")];
+    const frame = requestAnimationFrame(() => items()[0]?.focus()); // after Details, which takes the focus
     const onDown = (e) => { if (!ref.current?.contains(e.target)) close(); };
-    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    const onKey = (e) => {
+      const all = items();
+      const at = all.indexOf(document.activeElement);
+      const next = { ArrowDown: (at + 1) % all.length, ArrowUp: (at <= 0 ? all.length : at) - 1, Home: 0, End: all.length - 1 }[e.key];
+      if (next !== undefined) all[next].focus();
+      else if (e.key === "Escape" || e.key === "Tab") {
+        close();
+        menu.from?.focus();
+      } else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
     window.addEventListener("pointerdown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("pointerdown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [menu, close]);
+  }, [menu]);
   if (!menu) return null;
-  const x = Math.min(menu.x, window.innerWidth - 220);
-  const y = Math.min(menu.y, window.innerHeight - Math.max(120, menu.items.length * 36 + 16));
   return (
-    <div ref={ref} className="context-menu" role="menu" style={{ left: Math.max(8, x), top: Math.max(8, y) }}>
-      {menu.title ? <div className="context-menu__title cy-mark">{menu.title}</div> : null}
+    <div ref={ref} className="context-menu" role="menu" aria-label={menu.title}>
+      <div className="context-menu__title cy-mark">{menu.title}</div>
       {menu.items.map((item, i) => (
         item.divider ? <div key={`d-${i}`} className="context-menu__divider" role="separator" /> : (
           <button
-            key={item.label} type="button" role="menuitem"
+            key={item.label} type="button" role="menuitem" tabIndex={-1}
             className={`context-menu__item${item.danger ? " context-menu__item--danger" : ""}`}
-            onClick={() => { close(); item.onSelect(); }}
+            onClick={() => { close(); menu.from?.focus(); item.onSelect(); }}
           >
             {item.label}
           </button>
@@ -190,15 +211,12 @@ function Flow() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const tag = document.activeElement?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.querySelector("[role=dialog]")) return;
-        e.preventDefault();
-        flowRef.current?.fitView({ padding: "40px", maxZoom: 1, duration: 200 });
-      }
+      if (e.key !== "f" || takesKeys(e)) return;
+      e.preventDefault();
+      flowRef.current?.fitView({ padding: "40px", maxZoom: 1, duration: 200 });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true); // before an open menu closes
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
   const resetLayout = () => {
@@ -221,7 +239,7 @@ function Flow() {
       items.push({ label: "Remove", danger: true, onSelect: () => runAction(node, "remove") });
     }
     if (items.length === 0) items.push({ label: "Inspect", onSelect: () => select(node.id) });
-    setMenu({ x: event.clientX, y: event.clientY, title: `${node.kind} ${node.name}`, items });
+    setMenu({ x: event.clientX, y: event.clientY, from: document.activeElement, title: `${node.kind} ${node.name}`, items });
   };
 
   const onEdgeContextMenu = (event, rfEdge) => {
@@ -241,7 +259,7 @@ function Flow() {
     } else {
       items.push({ label: "Inspect", onSelect: () => select(rfEdge.id) });
     }
-    setMenu({ x: event.clientX, y: event.clientY, title: `${name(edge.from)} to ${name(edge.to)}`, items });
+    setMenu({ x: event.clientX, y: event.clientY, from: document.activeElement, title: `${name(edge.from)} to ${name(edge.to)}`, items });
   };
 
   const onPaneContextMenu = (event) => {
@@ -253,7 +271,7 @@ function Flow() {
       { label: "Fit view", onSelect: () => flowRef.current?.fitView({ padding: "40px", maxZoom: 1, duration: 200 }) },
       { label: "Reset layout", onSelect: resetLayout },
     ];
-    setMenu({ x: event.clientX, y: event.clientY, title: "Graph", items });
+    setMenu({ x: event.clientX, y: event.clientY, from: document.activeElement, title: "Graph", items });
   };
 
   const edges = graph.edges.map((edge) => {
@@ -336,7 +354,7 @@ function Actions({ node }) {
             title={label} aria-label={label}
             onClick={() => runAction(node, action)}
           >
-            <ActionIcon name={action} />
+            <ActionIcon name={action} /><span className="icon-btn__label">{label}</span>
           </Button>
         );
       })}
@@ -397,7 +415,7 @@ function RouteDialog({ graph, from, to: target, remove, ...dialog }) {
   const [sure, setSure] = useState(false);
   const client = graph.nodes.find((n) => n.id === from);
   const service = services.find((n) => n.id === to);
-  const typed = text ?? service?.route ?? "";
+  const typed = text ?? (service && routeOf(graph, from, service.route) !== service.name ? service.route : "");
   const names = remove ? [remove] : service ? namesIn(typed) : [];
   const changes = names
     .map((name) => ({ name, was: routeOf(graph, from, name), to: remove ? "" : service?.name ?? "" }))
@@ -575,8 +593,8 @@ const BOX_FIELDS = [
 const MORE_BOX_FIELDS = [
   { key: "Exec", label: "Command", placeholder: "Image default" },
   { key: "User", label: "User", placeholder: "Image default" },
-  { key: "WorkingDirectory", label: "Working directory", placeholder: "/" },
-  { key: "Volume", label: "Volumes", multiline: true, rows: 3, placeholder: "/data" },
+  { key: "WorkingDirectory", label: "Working directory", placeholder: "Image default" },
+  { key: "Volume", label: "Volumes", multiline: true, rows: 3, placeholder: "/data\n/srv" },
   { key: "DataSize", label: "Data disk", placeholder: "Same as Disk" },
   { key: "MemoryMin", label: "Minimum memory", placeholder: "25% of Memory" },
 ];
@@ -634,7 +652,7 @@ function BoxDialog({ graph, node, ...dialog }) {
       {node ? null : <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" placeholder="web" />}
       {options.length ? <Select label="Network" value={form.Network} onChange={(v) => set("Network", v)} options={options.map((n) => ({ value: n, label: n }))} />
         : <Notice tone="caution">This tenant has no networks yet. Create one with <code>cradle network new {fullName("dev", tenant)}</code>.</Notice>}
-      {field({ key: "Image", label: "Image", placeholder: graph.defaultImage })}
+      {field({ key: "Image", label: "Image", placeholder: node ? "None, keeps the disk" : graph.defaultImage })}
       {BOX_FIELDS.map(field)}
       <fieldset>
         <legend className="cy-mark">Environment variables</legend>
@@ -817,7 +835,7 @@ function Slots({ node }) {
                   aria-label={`${slot.from ? "Override" : "Set"} ${slot.name} for ${node.name}`}
                   onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}
                 >
-                  <ActionIcon name="edit" />
+                  <ActionIcon name={slot.from ? "edit" : "route"} />
                 </Button>
               )}
             </li>
@@ -1119,7 +1137,7 @@ function Panel() {
   const [note, setNote] = useState(null); // status banner for the last action
   const removed = useRef(false);
   const main = useRef(null);
-  const searchRef = useRef(null);
+  const bar = useRef(null);
   const finish = (failure, text) => {
     removed.current = !!(dialog?.remove || dialog?.gone);
     setDialog(null);
@@ -1164,9 +1182,7 @@ function Panel() {
   useEffect(() => {
     if (!shown) return;
     const onKey = (e) => {
-      if (dialog || e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = document.activeElement?.tagName;
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (dialog || takesKeys(e)) return;
       if (e.key === "Escape") {
         if (shown.selected) {
           e.preventDefault();
@@ -1174,10 +1190,9 @@ function Panel() {
         }
         return;
       }
-      if (typing) return;
       if (e.key === "/") {
         e.preventDefault();
-        searchRef.current?.focus();
+        bar.current?.querySelector("input[type=search]").focus();
         return;
       }
       const node = shown.selected && graph.nodes.find((n) => n.id === shown.selected);
@@ -1188,13 +1203,13 @@ function Panel() {
       } else if (e.key === "r" && node.actions.includes("route")) {
         e.preventDefault();
         shown.runAction(node, "route");
-      } else if ((e.key === "Delete" || e.key === "Backspace") && node.actions.includes("remove")) {
+      } else if (e.key === "Delete" && node.actions.includes("remove")) {
         e.preventDefault();
         shown.runAction(node, "remove");
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true); // before an open menu closes
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [shown, graph, dialog]);
 
   useEffect(() => {
@@ -1231,7 +1246,7 @@ function Panel() {
   };
   return (
     <>
-      <header className="cy-topbar bar">
+      <header className="cy-topbar bar" ref={bar}>
         <h1><a className="cy-topbar__name" href={PATH} dangerouslySetInnerHTML={{ __html: brand }} /></h1>
         {graph?.tenants.length > 1 ? (
           <Select aria-label="Tenant" block={false} value={graph.tenant} onChange={show} options={graph.tenants.map((t) => ({ value: t, label: t }))} />
@@ -1240,7 +1255,7 @@ function Panel() {
         {graph ? <Menu label="New" size="s" variant="primary" items={newItems} onSelect={openNew} /> : null}
         <InputGroup>
           <Addon><Icon name="search" /></Addon>
-          <Input ref={searchRef} type="search" aria-label="Search" placeholder="Search (/)" value={search} onChange={(e) => find(e.target.value)} />
+          <Input type="search" aria-label="Search" placeholder="Search (/)" value={search} onChange={(e) => find(e.target.value)} />
         </InputGroup>
       </header>
       {error ? <div className="failed" role="alert"><Notice tone="caution" label={graph ? "Out of date" : "Failed"}>{error}</Notice></div> : null}

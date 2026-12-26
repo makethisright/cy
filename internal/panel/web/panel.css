@@ -50,7 +50,7 @@ a { color: var(--info-text); }
 .slot-item__info { display: grid; min-width: 0; }
 .slot-item__meta { font-size: 12px; color: var(--ink-muted); }
 
-.context-menu { position: fixed; z-index: 1000; min-width: 180px; padding: var(--space-1) 0; border: var(--stroke-hair) solid var(--line-strong); background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+.context-menu { position: fixed; z-index: 1000; box-sizing: border-box; min-width: 180px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; padding: var(--space-1) 0; border: var(--stroke-hair) solid var(--line-strong); background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
 .context-menu__title { padding: var(--space-1) var(--space-3); color: var(--ink-muted); border-bottom: var(--stroke-hair) solid var(--hairline); margin-bottom: var(--space-1); }
 .context-menu__item { display: block; width: 100%; padding: var(--space-2) var(--space-3); border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .context-menu__item:hover, .context-menu__item:focus-visible { background: var(--surface-raised); outline: none; }
@@ -93,14 +93,21 @@ a { color: var(--info-text); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .icon-btn.cy-btn { padding: var(--space-1); min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn.cy-btn--xs { padding: 4px; min-width: 24px; min-height: 24px; }
+.icon-btn__label { display: none; }
+.details__head .actions { flex: none; }
+@media (hover: none) { /* touch screens show no titles */
+  .details__head { display: grid; }
+  .details__head .icon-btn { padding: var(--space-2); }
+  .icon-btn__label { display: inline; margin-left: var(--space-2); }
+}
 .names { display: grid; gap: var(--space-1); padding-left: 0; }
 .names li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 2px 0; }
 .names__label { min-width: 0; overflow-wrap: anywhere; }
 /* Opens the confirmation, whose own button is filled. */
 .remove.cy-btn { border-color: var(--alert); color: var(--alert-text); }
 .remove.cy-btn:hover { background: var(--alert); color: var(--on-signal); }
-.icon-btn.remove.cy-btn { border-color: transparent; color: var(--ink-muted); }
-.icon-btn.remove.cy-btn:hover { border-color: var(--alert); background: var(--alert); color: var(--on-signal); }
+.icon-btn.remove.cy-btn--ghost { border-color: transparent; color: var(--ink-muted); }
+.icon-btn.remove.cy-btn--ghost:hover { border-color: var(--alert); background: var(--alert); color: var(--on-signal); }
 .form { display: grid; gap: var(--space-4); }
 .form :is(p, ul) { margin: 0; padding: 0; list-style: none; }
 .form fieldset { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
