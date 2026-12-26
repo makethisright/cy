@@ -32,12 +32,14 @@ func (i *checkedImage) Layers() ([]v1.Layer, error) {
 		return nil, err
 	}
 	if len(layers) != len(i.want) {
-		return nil, fmt.Errorf("the image has %d layers, but its config has %d", len(layers), len(i.want))
+		i.err = fmt.Errorf("the image has %d layers, but its config has %d", len(layers), len(i.want))
+		return nil, i.err
 	}
+	out := make([]v1.Layer, len(layers))
 	for n, l := range layers {
-		layers[n] = checkedLayer{l, i, i.want[n]}
+		out[n] = checkedLayer{l, i, i.want[n]}
 	}
-	return layers, nil
+	return out, nil
 }
 
 // done fails unless every layer was read and has the digest in the config.
