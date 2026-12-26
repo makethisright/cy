@@ -71,6 +71,9 @@ a { color: var(--info-text); }
 
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .names .cy-btn { vertical-align: baseline; }
+/* Opens the confirmation, whose own button is filled. */
+.remove.cy-btn { border-color: var(--alert); color: var(--alert-text); }
+.remove.cy-btn:hover { background: var(--alert); color: var(--on-signal); }
 .form { display: grid; gap: var(--space-4); }
 .form :is(p, ul) { margin: 0; padding: 0; list-style: none; }
 .form fieldset { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }

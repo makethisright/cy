@@ -175,7 +175,7 @@ const Names = ({ edge }) => {
         <li key={n.name}>
           <code>{n.url ? <a href={n.url} target="_blank" rel="noreferrer">{n.url}</a> : nameText(n.name)}</code>
           {n.port ? ` ${n.name}, port ${n.port}` : null} {n.public ? <Badge tone="caution">Public</Badge> : null}
-          {edge.kind === "route" ? <Button size="xs" variant="ghost" aria-label={`Remove ${n.name}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button> : null}
+          {edge.kind === "route" ? <Button size="xs" className="remove" aria-label={`Remove ${n.name}`} onClick={() => open(RouteDialog, { from: edge.from, remove: n.name })}>Remove</Button> : null}
         </li>
       ))}
     </ul>
@@ -195,7 +195,7 @@ function Actions({ node }) {
   return node.actions ? (
     <div className="actions">
       {node.actions.map((action) => (
-        <Button key={action} size="s" onClick={dialogs[action] ?? (() => run(`/${path}/${name}/${action}`, `${node.name}: ${action} requested.`))}>
+        <Button key={action} size="s" className={action === "remove" ? "remove" : undefined} onClick={dialogs[action] ?? (() => run(`/${path}/${name}/${action}`, `${node.name}: ${action} requested.`))}>
           {action === "route" ? "Add route" : action}
         </Button>
       ))}
@@ -479,7 +479,7 @@ function Secrets() {
                 actions: (
                   <div className="actions">
                     <Button size="xs" aria-label={`Replace ${name}`} onClick={() => open(SecretDialog, { secret })}>Replace</Button>
-                    {secret.services ? null : <Button size="xs" variant="ghost" aria-label={`Remove ${name}`} onClick={() => open(RemoveSecret, { secret, remove: true })}>Remove</Button>}
+                    {secret.services ? null : <Button size="xs" className="remove" aria-label={`Remove ${name}`} onClick={() => open(RemoveSecret, { secret, remove: true })}>Remove</Button>}
                   </div>
                 ),
               };
