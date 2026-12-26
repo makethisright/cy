@@ -93,10 +93,47 @@ function edgeLabel(edge) {
   return names.length > 1 ? `${first} +${names.length - 1}` : first;
 }
 
+const formatBytes = (n) => {
+  if (!n) return "0B";
+  const units = ["B", "K", "M", "G", "T"];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)}${units[i]}`;
+};
+
+const pctOf = (used, total) => (total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : 0);
+const metricTone = (pct) => (pct >= 90 ? "alert" : pct >= 70 ? "caution" : "accent");
+
+// boxMetrics summarizes live metrics for a box node.
+function boxMetrics(node) {
+  const m = node.metrics;
+  if (!m) return null;
+  const cpus = Math.max(1, Number(node.settings?.find((s) => s.key === "CPU")?.value) || 1);
+  const load1 = m.load?.[0] ?? 0;
+  const loadPct = Math.min(100, Math.round((load1 / cpus) * 100));
+  const memUsed = Math.max(0, (m.mem_total ?? 0) - (m.mem_available ?? 0));
+  const memPct = pctOf(memUsed, m.mem_total ?? 0);
+  const disks = Object.entries(m.disks ?? {})
+    .sort(([a], [b]) => (a === "root" ? -1 : b === "root" ? 1 : a.localeCompare(b)))
+    .map(([name, d]) => {
+      const used = Math.max(0, (d.size ?? 0) - (d.free ?? 0));
+      const pct = pctOf(used, d.size ?? 0);
+      return { name, used, size: d.size ?? 0, pct, tone: metricTone(pct) };
+    });
+  return {
+    load: { value: load1.toFixed(2), all: (m.load ?? []).map((x) => x.toFixed(2)).join(" / "), pct: loadPct, tone: metricTone(loadPct) },
+    mem: { used: memUsed, total: m.mem_total ?? 0, pct: memPct, tone: metricTone(memPct) },
+    disks,
+    root: disks.find((d) => d.name === "root"),
+  };
+}
+
 function GraphNode({ data: node }) {
   const { selected, lit, select } = useContext(View);
   const connecting = useConnection((c) => c.inProgress);
   const canRoute = node.actions?.includes("route");
+  const m = boxMetrics(node);
   const state = [
     "node", `node--${node.kind}`, node.problems && "node--problem",
     selected === node.id && "node--selected", !lit.has(node.id) && "node--dim",
@@ -111,6 +148,24 @@ function GraphNode({ data: node }) {
         </span>
         <span className="node__name">{node.name}</span>
         <span className="node__detail">{describe(node)}</span>
+        {m ? (
+          <span className="node__metrics">
+            <span className={`node__stat node__stat--${m.load.tone}`} title={`Load ${m.load.all}`}>
+              <span className="node__stat-row"><span>LD</span><strong>{m.load.value}</strong></span>
+              <span className="node__stat-bar"><span style={{ width: `${m.load.pct}%` }} /></span>
+            </span>
+            <span className={`node__stat node__stat--${m.mem.tone}`} title={`Memory ${formatBytes(m.mem.used)} / ${formatBytes(m.mem.total)}`}>
+              <span className="node__stat-row"><span>MEM</span><strong>{m.mem.pct}%</strong></span>
+              <span className="node__stat-bar"><span style={{ width: `${m.mem.pct}%` }} /></span>
+            </span>
+            {m.root ? (
+              <span className={`node__stat node__stat--${m.root.tone}`} title={`Disk ${formatBytes(m.root.used)} / ${formatBytes(m.root.size)}`}>
+                <span className="node__stat-row"><span>DSK</span><strong>{m.root.pct}%</strong></span>
+                <span className="node__stat-bar"><span style={{ width: `${m.root.pct}%` }} /></span>
+              </span>
+            ) : null}
+          </span>
+        ) : null}
       </button>
       <Handle type="source" position={Position.Right} isConnectable={canRoute} className={canRoute ? "handle" : undefined} title={canRoute ? "Drag to a service to add a route" : undefined} />
     </>
@@ -1037,6 +1092,25 @@ const Edges = ({ title, edges, end }) => {
   ) : null;
 };
 
+function BoxMetrics({ node }) {
+  const m = boxMetrics(node);
+  if (!m) return null;
+  return (
+    <section className="details__section">
+      <h3 className="cy-mark">Metrics</h3>
+      <div className="box-metrics">
+        <div title={`1m / 5m / 15m: ${m.load.all}`}>
+          <Metric label="Load" value={m.load.value} percent={m.load.pct} tone={m.load.tone} />
+        </div>
+        <Metric label="Memory" value={`${formatBytes(m.mem.used)} / ${formatBytes(m.mem.total)}`} percent={m.mem.pct} tone={m.mem.tone} />
+        {m.disks.map((d) => (
+          <Metric key={d.name} label={d.name === "root" ? "Disk" : `${d.name} disk`} value={`${formatBytes(d.used)} / ${formatBytes(d.size)}`} percent={d.pct} tone={d.tone} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 // Details shows the selected node or edge.
 function Details() {
   const { graph, selected, select, name } = useContext(View);
@@ -1074,6 +1148,7 @@ function Details() {
         {problems?.map((text) => <p key={text} className="words">{text}</p>)}
         {node ? (
           <>
+            {node.kind === "box" ? <BoxMetrics node={node} /> : null}
             <Rows title="Units" rows={node.units} />
             <Edges title="Leads to" edges={graph.edges.filter((e) => e.from === node.id)} end="to" />
             {node.kind === "box" ? <Slots node={node} /> : null}

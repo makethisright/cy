@@ -1,7 +1,7 @@
 // Graph layout, filtering, and route-impact helpers for internal/panel/graph.go data.
 import { Graph, layout } from "@dagrejs/dagre";
 
-export const NODE = { width: 220, height: 92 };
+export const NODE = { width: 220, height: 108 };
 
 export const edgeID = (edge) => `${edge.from} > ${edge.to}`;
 

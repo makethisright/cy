@@ -49,6 +49,8 @@ type Node struct {
 	// Credentials are those that a box's image declares. They are left out if the
 	// box has no disk yet.
 	Credentials []api.CredentialSlot `json:"credentials,omitzero"`
+	// Metrics is the latest sample from a running box's guest agent.
+	Metrics *api.Metrics `json:"metrics,omitempty"`
 }
 
 // The kinds of an Edge.
@@ -241,6 +243,7 @@ func describeNetwork(n *Node, c *conf.Network) {
 func describeBox(n *Node, b api.Box) {
 	n.Detail = b.IP
 	n.Status = b.State.Phase
+	n.Metrics = b.Metrics
 	if b.State.Op != "" {
 		n.Status += ": " + b.State.Op
 	}

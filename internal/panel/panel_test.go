@@ -71,6 +71,10 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 		for i := range boxes {
 			if boxes[i].Name == "web" {
 				boxes[i].Unresponsive = true
+				boxes[i].Metrics = &api.Metrics{
+					Load: [3]float64{0.5, 0.25, 0.1}, MemTotal: 2 << 30, MemAvailable: 1 << 30,
+					Disks: map[string]api.Disk{"root": {Size: 50 << 30, Free: 25 << 30}},
+				}
 				boxes[i].Route = &api.Route{
 					URLs:      map[string]string{"app.web.x.test": "https://app.web.x.test/"},
 					Endpoints: map[string]string{"app.web.x.test": "local"},
@@ -169,6 +173,9 @@ func TestGraph(t *testing.T) {
 		"missing:api:up.com": {"", "no route", ""},
 	}; !reflect.DeepEqual(nodes, want) {
 		t.Errorf("nodes %+v", nodes)
+	}
+	if web := got.Nodes[slices.IndexFunc(got.Nodes, func(n *Node) bool { return n.ID == "box:web" })]; web.Metrics == nil || web.Metrics.MemTotal != 2<<30 {
+		t.Errorf("web metrics = %+v", web.Metrics)
 	}
 	var edges []string
 	for _, e := range got.Edges {

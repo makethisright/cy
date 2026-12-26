@@ -24,6 +24,7 @@ a { color: var(--info-text); }
 
 #panel .cy-table :is(td, th) { vertical-align: top; }
 #panel :is(.problems, .details) .cy-table :is(td, th) { padding-top: var(--space-2); padding-bottom: var(--space-2); }
+#panel .details .cy-table :is(td, th):first-child { white-space: nowrap; overflow-wrap: normal; }
 
 .problems { flex: none; max-height: 28vh; overflow: auto; padding: var(--space-3) var(--space-6); border-bottom: var(--stroke-hair) solid var(--hairline); }
 .problems summary { color: var(--alert-text); cursor: pointer; }
@@ -49,6 +50,10 @@ a { color: var(--info-text); }
 .slot-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .slot-item__info { display: grid; min-width: 0; }
 .slot-item__meta { font-size: 12px; color: var(--ink-muted); }
+.box-metrics { display: grid; gap: var(--space-2); }
+.box-metrics .cy-metric { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: var(--space-3); width: 100%; }
+.box-metrics .cy-metric__bar { width: 100%; height: 6px; }
+.box-metrics .cy-metric__value { font-size: 12px; text-align: right; white-space: nowrap; }
 
 .context-menu { position: fixed; z-index: 1000; box-sizing: border-box; min-width: 180px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; padding: var(--space-1) 0; border: var(--stroke-hair) solid var(--line-strong); background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
 .context-menu__title { padding: var(--space-1) var(--space-3); color: var(--ink-muted); border-bottom: var(--stroke-hair) solid var(--hairline); margin-bottom: var(--space-1); }
@@ -58,12 +63,23 @@ a { color: var(--info-text); }
 .context-menu__item--danger:hover, .context-menu__item--danger:focus-visible { background: var(--alert); color: var(--on-signal); }
 .context-menu__divider { height: 1px; margin: var(--space-1) 0; background: var(--hairline); }
 
-.node { box-sizing: border-box; display: grid; align-content: space-between; width: 100%; height: 92px; padding: var(--space-2) var(--space-3) var(--space-3); border: var(--stroke-hair) solid var(--line-strong); background: var(--surface); color: var(--ink); text-align: left; cursor: pointer; }
+.node { box-sizing: border-box; display: grid; align-content: space-between; width: 100%; height: 108px; padding: var(--space-2) var(--space-3); border: var(--stroke-hair) solid var(--line-strong); background: var(--surface); color: var(--ink); text-align: left; cursor: pointer; }
 .node > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node__kind { display: flex; align-items: center; gap: var(--space-2); height: 20px; }
 .node__kind .cy-badge { margin-left: auto; }
-.node__name { font: 700 16px/24px var(--font-sans); }
+.node__name { font: 700 16px/22px var(--font-sans); }
 .node__detail { font: 400 12px/16px var(--font-mono); color: var(--ink-muted); }
+.node__metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-2); padding-top: 2px; }
+.node__stat { display: grid; gap: 2px; min-width: 0; font: 400 10px/12px var(--font-mono); font-variant-numeric: tabular-nums; }
+.node__stat-row { display: flex; justify-content: space-between; gap: 4px; color: var(--ink-muted); }
+.node__stat-row strong { font-weight: 600; color: var(--ink); }
+.node__stat--accent .node__stat-row strong { color: var(--accent-text); }
+.node__stat--caution .node__stat-row strong { color: var(--caution-text); }
+.node__stat--alert .node__stat-row strong { color: var(--alert-text); }
+.node__stat-bar { height: 3px; background: var(--surface-raised); position: relative; overflow: hidden; }
+.node__stat-bar > span { position: absolute; inset: 0 auto 0 0; background: var(--accent-text); }
+.node__stat--caution .node__stat-bar > span { background: var(--caution); }
+.node__stat--alert .node__stat-bar > span { background: var(--alert); }
 .node--network { background: var(--surface-raised); }
 .node--missing { border-style: dashed; border-color: var(--alert); background: none; }
 .node--problem { border-color: var(--alert); box-shadow: inset var(--stroke-heavy) 0 0 var(--alert); }
