@@ -20,6 +20,8 @@ type Graph struct {
 	Nodes    []*Node  `json:"nodes"`
 	Edges    []*Edge  `json:"edges"`
 	Problems []string `json:"problems,omitempty"` // graph-wide errors
+	// DefaultImage is the Image= of a new box without one.
+	DefaultImage string `json:"defaultImage"`
 	// Types and Secrets populate service creation forms. Secrets is nil when
 	// secret management is unavailable.
 	Types   []conf.ServiceType `json:"types,omitempty"`
@@ -81,7 +83,7 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Graph{Tenant: tenant, Nodes: []*Node{}, Edges: []*Edge{}}
+	g := &Graph{Tenant: tenant, DefaultImage: conf.DefaultImage, Nodes: []*Node{}, Edges: []*Edge{}}
 	boxes, err := p.boxes.List(tenant)
 	if err != nil {
 		slog.Error("the admin panel: listing the boxes", "error", err)

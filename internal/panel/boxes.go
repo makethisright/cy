@@ -53,6 +53,7 @@ func (p *Plugin) addBox(r *http.Request, by map[string]string) error {
 	if err := setBox(&o, req.BoxChange); err != nil {
 		return err
 	}
+	core.SetDefaultImage(p.boxes, &o)
 	_, _, err = core.Update(p.objects, func(st *core.State) (core.Change, error) {
 		return addNew(st, o)
 	})
