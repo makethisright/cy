@@ -51,13 +51,13 @@ func TestSyncBoxFiles(t *testing.T) {
 	sc := credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}
 	setCred := func(v string) {
 		t.Helper()
-		if err := s.Credentials.Set(sc, "api-key", []byte(v)); err != nil {
+		if err := credentials(s).Set(sc, "api-key", []byte(v)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	rmCred := func() {
 		t.Helper()
-		if err := s.Credentials.Remove(sc, "api-key"); err != nil {
+		if err := credentials(s).Remove(sc, "api-key"); err != nil {
 			t.Fatal(err)
 		}
 	}

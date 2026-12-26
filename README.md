@@ -64,7 +64,7 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/proxy/plugin`, `internal/proxy/grants` | Plugin: endpoints, exposed ports, and the SQLite store of grants and tokens. |
 | `internal/pages` | HTML pages of the proxy and the daemon. |
 | `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
-| `internal/credential`, `internal/metrics` | Plugins: credentials for boxes, and box metrics. |
+| `internal/credential`, `internal/metrics`, `internal/export` | Plugins: credentials for boxes, box metrics, and exporting and importing boxes. |
 | `internal/mcp` | Plugin: the boxes' MCP servers, access requests with their SQLite store, and the page to approve them. |
 | `internal/sqlite` | Opens the SQLite databases of the core and the plugins. |
 | `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, and client. |

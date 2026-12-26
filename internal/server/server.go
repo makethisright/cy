@@ -1,6 +1,5 @@
 // Package server is the cradle daemon's API, except for what plugins add to
-// it. It also still has export and import, which become a plugin (see
-// docs/specs/separable-features.md). See package api for the API's paths.
+// it. See package api for the API's paths.
 package server
 
 import (
@@ -15,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -28,7 +26,6 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/boxes"
 	"github.com/makethisright/cradle/internal/core/objects"
-	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/sh"
@@ -39,14 +36,8 @@ type Server struct {
 	Objects   *objects.Objects
 	Boxes     *boxes.Boxes
 	Plugins   []core.Plugin
-	Run       *run.Runner // for commands, consoles, images and exports
+	Run       *run.Runner // for commands, consoles, images and reseeds
 	Systemctl units.Systemctl
-	// Credentials are for exports and imports.
-	Credentials credential.Store
-	// DefaultEndpoint is for imports that don't say where a port is exposed.
-	DefaultEndpoint string
-
-	importMu sync.Mutex // serializes imports
 }
 
 // Handlers returns the API, and the pages that plugins have on the root domain
@@ -74,8 +65,6 @@ func (s *Server) Handlers() (api, pages http.Handler) {
 	mux.HandleFunc("POST /v1/boxes/{name}/exec", s.exec)
 	mux.HandleFunc("POST /v1/boxes/{name}/console", s.console)
 	mux.HandleFunc("POST /v1/boxes/{name}/reseed", httpapi.JSON(s.reseed))
-	mux.HandleFunc("GET /v1/boxes/{name}/export", s.export)
-	mux.HandleFunc("POST /v1/boxes/import", httpapi.JSON(s.importBox))
 	mux.HandleFunc("PUT /v1/state/{kind}/{name}", httpapi.JSON(s.report))
 	mux.HandleFunc("POST /v1/images/prune", httpapi.JSON(s.prune))
 	return logRequests(mux), pageMux

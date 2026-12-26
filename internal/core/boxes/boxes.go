@@ -112,6 +112,10 @@ func (b *Boxes) State(name string) api.State {
 
 func (b *Boxes) Image(name string) *box.Record { return b.Run.Image(name) }
 
+func (b *Boxes) Export(name string) (*run.Export, error) { return b.Run.ExportBox(name) }
+
+func (b *Boxes) Import(name string) (*run.Import, error) { return b.Run.ImportBox(name) }
+
 func (b *Boxes) Dial(name string, port uint16) (c net.Conn, err error) {
 	st, err := b.Objects.Load()
 	if err != nil {

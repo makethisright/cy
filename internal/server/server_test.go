@@ -50,7 +50,6 @@ func testServer(t *testing.T) *Server {
 	objs := &objects.Objects{State: st, Run: rn, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cradle: "/bin/cradle"}
 	bx := &boxes.Boxes{Objects: objs, Run: rn}
 	fw := &firewall.Firewall{Objects: objs}
-	creds := credential.Store{Dir: t.TempDir()}
 	px, err := proxyplugin.New(proxyplugin.Options{
 		Endpoints: []proxyplugin.Endpoint{{Name: testEndpoint, Site: link.Site{Domain: "x.test"}}},
 	}, objs, fw, bx, store)
@@ -58,14 +57,18 @@ func testServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	s := &Server{
-		Objects: objs, Boxes: bx, Plugins: []core.Plugin{credential.New(creds, objs, bx), px},
-		Run: rn, Credentials: creds, DefaultEndpoint: testEndpoint,
+		Objects: objs, Boxes: bx, Run: rn,
 	}
+	s.Plugins = []core.Plugin{credential.New(credentials(s), objs, bx), px}
 	fakeSystemctl(s)
 	add(t, s, conf.KindNetwork, "dev")
 	add(t, s, conf.KindBox, "a", "Image=i", "Network=dev")
 	add(t, s, conf.KindBox, "b", "Image=i", "Network=dev")
 	return s
+}
+
+func credentials(s *Server) credential.Store {
+	return credential.Store{Dir: filepath.Join(s.Run.State, "credentials")}
 }
 
 // systemd is a systemctl that runs nothing but keeps what it was asked.
@@ -214,8 +217,8 @@ func TestCredentialSlots(t *testing.T) {
 		Credentials:     []string{"key", "ssh", "token"},
 		CredentialAbout: map[string]string{"token": "joins the tailnet"},
 	}})
-	s.Credentials.Set(credential.Scope{Tenant: "default"}, "key", []byte("all"))
-	s.Credentials.Set(credential.Scope{Tenant: "default", Box: "a"}, "ssh", []byte("a"))
+	credentials(s).Set(credential.Scope{Tenant: "default"}, "key", []byte("all"))
+	credentials(s).Set(credential.Scope{Tenant: "default", Box: "a"}, "ssh", []byte("a"))
 	mustCall(t, h, "GET", "/v1/boxes/a/credentials", nil, &slots)
 	want := []api.CredentialSlot{{Name: "key", From: "tenant"}, {Name: "ssh", From: "box"}, {Name: "token", About: "joins the tailnet"}}
 	if !slices.Equal(slots, want) {

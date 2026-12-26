@@ -22,6 +22,7 @@ import (
 	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/export"
 	"github.com/makethisright/cradle/internal/mcp"
 	"github.com/makethisright/cradle/internal/metrics"
 	"github.com/makethisright/cradle/internal/proxy/grants"
@@ -53,8 +54,6 @@ func daemonCore() fx.Option {
 			func(o *objects.Objects) core.Objects { return o },
 			func(b *boxes.Boxes) core.Boxes { return b },
 			func(o core.Objects) core.Firewall { return &firewall.Firewall{Objects: o} },
-			// Not only the plugin's: exports have credentials too.
-			func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} },
 		),
 		fx.Invoke(serveAPI, followBoxes, runPlugins),
 	)
@@ -63,7 +62,10 @@ func daemonCore() fx.Option {
 // daemonPlugins are the features that the daemon also runs without.
 func daemonPlugins() []fx.Option {
 	return []fx.Option{
-		plugin(credential.New),
+		fx.Options(
+			fx.Provide(func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} }),
+			plugin(credential.New, fx.As(new(export.Part))),
+		),
 		plugin(metrics.New),
 		fx.Options(
 			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) mcp.Approvers { return p }),
@@ -71,12 +73,14 @@ func daemonPlugins() []fx.Option {
 			fx.Invoke(serveLinks),
 		),
 		fx.Options(fx.Provide(openRequests), plugin(newMCP)),
+		plugin(newExport),
 	}
 }
 
-// plugin adds what constructor returns to the daemon's plugins.
-func plugin(constructor any) fx.Option {
-	return fx.Provide(fx.Annotate(constructor, fx.As(new(core.Plugin)), fx.ResultTags(`group:"plugins"`)))
+// plugin adds what constructor returns to the group of the daemon's plugins, and
+// also to the groups of that name for other types.
+func plugin(constructor any, also ...fx.Annotation) fx.Option {
+	return fx.Provide(fx.Annotate(constructor, append(also, fx.As(new(core.Plugin)), fx.ResultTags(`group:"plugins"`))...))
 }
 
 // daemon owns the state directory: it serves the API on the unix socket, and
@@ -175,23 +179,14 @@ func newBoxes(objs *objects.Objects, rn *run.Runner) *boxes.Boxes {
 type serverIn struct {
 	fx.In
 
-	Options     daemonOptions
-	Objects     *objects.Objects
-	Boxes       *boxes.Boxes
-	Credentials credential.Store
-	Run         *run.Runner
-	Plugins     []core.Plugin `group:"plugins"`
+	Objects *objects.Objects
+	Boxes   *boxes.Boxes
+	Run     *run.Runner
+	Plugins []core.Plugin `group:"plugins"`
 }
 
 func newServer(in serverIn) *server.Server {
-	s := &server.Server{
-		Objects: in.Objects, Boxes: in.Boxes, Plugins: in.Plugins,
-		Credentials: in.Credentials, Run: in.Run, Systemctl: units.Real,
-	}
-	if len(in.Options.Endpoints) > 0 {
-		s.DefaultEndpoint = in.Options.Endpoints[0].Name
-	}
-	return s
+	return &server.Server{Objects: in.Objects, Boxes: in.Boxes, Plugins: in.Plugins, Run: in.Run, Systemctl: units.Real}
 }
 
 type proxyIn struct {
@@ -222,6 +217,23 @@ type mcpIn struct {
 
 func newMCP(in mcpIn) *mcp.Plugin {
 	return mcp.New(in.Store, in.Objects, in.Firewall, in.Boxes, in.Approvers)
+}
+
+type exportIn struct {
+	fx.In
+
+	Options daemonOptions
+	Objects core.Objects
+	Boxes   core.Boxes
+	Parts   []export.Part `group:"plugins"`
+}
+
+func newExport(in exportIn) *export.Plugin {
+	var endpoint string
+	if len(in.Options.Endpoints) > 0 {
+		endpoint = in.Options.Endpoints[0].Name
+	}
+	return export.New(in.Objects, in.Boxes, in.Parts, endpoint)
 }
 
 func serveAPI(lc fx.Lifecycle, sh fx.Shutdowner, o daemonOptions, s *server.Server) {
