@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/makethisright/cradle/internal/driver"
 )
@@ -26,6 +27,9 @@ func TestStopWhileBooting(t *testing.T) {
 	t.Cleanup(func() { vmm.Process.Kill() })
 	if err := os.WriteFile(pidFile(m), []byte(strconv.Itoa(vmm.Process.Pid)), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	for !(Runtime{}).Running(m) { // its arguments show in /proc a moment later
+		time.Sleep(time.Millisecond)
 	}
 	ln, err := net.Listen("unix", vsock(m))
 	if err != nil {
