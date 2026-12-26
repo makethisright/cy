@@ -103,31 +103,32 @@ func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 // Set stores value as secret name, and restarts the running services that use
 // it.
 func (p *Plugin) Set(name string, value []byte) error {
-	return p.set(name, value, true, func(bool) error { return nil })
-}
-
-// Add is Set for a new secret. It fails if there is one of that name.
-func (p *Plugin) Add(name string, value []byte) error {
-	return p.set(name, value, true, func(exists bool) error {
-		if exists {
-			return fmt.Errorf("secret %s already exists", name)
-		}
-		return nil
-	})
+	return p.with(name, func(st *core.State, _ bool) error { return p.set(st, name, value, true) })
 }
 
 // Replace is Set for a secret that exists. It returns when systemd has accepted
 // the restarts.
 func (p *Plugin) Replace(name string, value []byte) error {
-	return p.set(name, value, false, func(exists bool) error {
+	return p.with(name, func(st *core.State, exists bool) error {
 		if !exists {
 			return fmt.Errorf("no secret %s", name)
 		}
-		return nil
+		return p.set(st, name, value, false)
 	})
 }
 
-func (p *Plugin) set(name string, value []byte, wait bool, check func(exists bool) error) error {
+// Add stores value as secret name. It fails if there is one.
+func (p *Plugin) Add(name string, value []byte) error {
+	return p.with(name, func(_ *core.State, exists bool) error {
+		if exists {
+			return fmt.Errorf("secret %s already exists", name)
+		}
+		return p.store.Set(name, value)
+	})
+}
+
+// with calls fn while nothing can change the state, if name's tenant exists.
+func (p *Plugin) with(name string, fn func(st *core.State, exists bool) error) error {
 	_, tenant, ok := conf.SplitName(name)
 	if !ok {
 		return fmt.Errorf("invalid name %q", name)
@@ -140,23 +141,24 @@ func (p *Plugin) set(name string, value []byte, wait bool, check func(exists boo
 		if err != nil {
 			return err
 		}
-		if err := check(exists); err != nil {
-			return err
-		}
-		if err := p.store.Set(name, value); err != nil {
-			return err
-		}
-		var errs []error
-		for _, s := range users(st, name) {
-			if st.Problem(conf.KindService, s) == nil {
-				errs = append(errs, p.services.RestartService(s, true, wait))
-			}
-		}
-		if err := errors.Join(errs...); err != nil {
-			return fmt.Errorf("%w: a service may still use the old value until cradle service restart: %w", core.ErrNotApplied, err)
-		}
-		return nil
+		return fn(st, exists)
 	})
+}
+
+func (p *Plugin) set(st *core.State, name string, value []byte, wait bool) error {
+	if err := p.store.Set(name, value); err != nil {
+		return err
+	}
+	var errs []error
+	for _, s := range users(st, name) {
+		if st.Problem(conf.KindService, s) == nil {
+			errs = append(errs, p.services.RestartService(s, true, wait))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w: a service may still use the old value until cradle service restart: %w", core.ErrNotApplied, err)
+	}
+	return nil
 }
 
 // Remove deletes secret name, if no service uses it.
