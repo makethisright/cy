@@ -21,15 +21,26 @@ Open the printed login link once in each browser that uses the panel. The token 
 | To | Do this |
 | :--- | :--- |
 | Add a route, or move one to another service | Drag from the square on a network or service to a service, or select the node and click **Add route**. |
-| Remove a route | Open **Routes**, or select the line, network, or service. Then click **Remove** next to the name. |
-| Make a box | Click **New box**. |
+| Remove a route | Open **Routes**, or select the line, network, or service. Then click **Remove** (the bin) next to the name. |
+| Make a box | Click **New**, then **Box**. |
 | Change or remove a box | Select the box. |
 | Start, stop or restart a box | Select the box. |
 | Restart a service with `Type=` or `Unit=` | Select the service. |
-| Make a service with `Type=` | Click **New service**. |
+| Make a service with `Type=` | Click **New**, then **Service**. |
 | Change or remove a service with `Type=` | Select the service. |
-| Add, replace or remove a secret | Open **Secrets**. |
+| Add a secret or a credential | Click **New**. |
+| Replace or remove a secret | Open **Secrets**. |
 | Set, replace or remove a credential | Select the box, or open **Secrets**. |
+
+Right-click a node, a line or the background of the graph for a menu with its actions. The page has these shortcuts:
+
+| Key | Does |
+| :--- | :--- |
+| `/` | Moves to the search. |
+| `f` | Fits the graph into the window. |
+| `e`, `r`, `Delete` | Edits the selected node, adds a route from it, or removes it. |
+| `Shift+F10` | Opens the menu of the focused node. |
+| `Esc` | Closes the menu, or clears the selection. |
 
 - These actions match the corresponding `cradle` commands. The daemon logs each action with the acting token or user, without secret values.
 - Before changing a route, the dialog shows which boxes are affected. Changing or removing a `default` route requires a second confirmation.
@@ -40,7 +51,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 
 ### Boxes
 
-**New box** takes the [settings](configuration.md#configuration-keys) of `cradle new`. The network has to exist: make one with `cradle network new`.
+**New box** (**New**, then **Box**) takes the [settings](configuration.md#configuration-keys) of `cradle new`. The network has to exist: make one with `cradle network new`.
 
 - A running box gets changed settings when it restarts.
 - If the root disk is from another image than `Image=`, the next start replaces it, unless `Root=` or the image's label is `keep`. See [Reseeding](boxes-and-runtimes.md#reseeding).
@@ -52,7 +63,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 
 ### Services
 
-**New service** takes the settings for a [prefab](networking-and-services.md#inject), a new or existing tenant secret, the exit for reaching its upstream, and the networks that can use it. The daemon saves the secret, service, and routes together so the service works right away.
+**New service** (**New**, then **Service**) takes the settings for a [prefab](networking-and-services.md#inject), a new or existing tenant secret, the exit for reaching its upstream, and the networks that can use it. The daemon saves the secret, service, and routes together so the service works right away.
 
 - If the daemon rejects the service, it saves nothing and deletes the new secret.
 - For file settings, the panel only accepts a secret, not a host path. Services using a host path, `Unit=`, or `Exit=` are read-only.
