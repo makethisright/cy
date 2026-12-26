@@ -54,8 +54,9 @@ func serviceCmd() *cobra.Command {
 own. With --exit, it forwards traffic, such as a VPN. Without, it accepts
 connections itself. The service "direct", which leaves through the host, always
 exists.`,
-		Example: `  cradle service new nanogpt --type inject --upstream https://nano-gpt.com/api/v1 \
-    --scheme Bearer --value-file /var/lib/secrets/nanogpt
+		Example: `  cradle secret set nanogpt
+  cradle service new nanogpt --type inject --upstream https://nano-gpt.com/api/v1 \
+    --scheme Bearer --value-file secret:nanogpt
   cradle attach service:nanogpt direct      # what it reaches the upstream by
   cradle attach dev nanogpt                 # http://nanogpt.cyac.internal`,
 	}

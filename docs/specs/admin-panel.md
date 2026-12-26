@@ -125,7 +125,7 @@ cradle service new nanogpt --type inject --upstream https://... --value-file sec
 - A name has the form of an object's name, `^[a-z][a-z0-9-]{0,30}$`, so it can't contain a path. Only the daemon writes to the directory. It replaces a file in one step, so a service never reads half of one.
 - A secret has up to **64 KiB**. A line break at its end is dropped.
 - The panel and the CLI show a secret's name, when it was set, and which services use it. Neither shows the value again.
-- Setting a secret again restarts the services that use it.
+- Setting a secret again restarts the running services that use it.
 - A secret that a service uses can't be removed. A service can't use one that doesn't exist. A tenant with secrets can't be removed.
 - An export of a box doesn't contain any.
 
@@ -188,9 +188,10 @@ type Admins interface {
 
 type Secrets interface {
 	List(tenant string) ([]api.Secret, error) // without the values
-	Add(tenant, name string, value []byte) error // fails if there is one of that name
-	Set(tenant, name string, value []byte) error
-	Remove(tenant, name string) error
+	// A name is a full one, such as nanogpt.acme.
+	Add(name string, value []byte) error // fails if there is one of that name
+	Set(name string, value []byte) error
+	Remove(name string) error
 }
 ```
 
@@ -208,8 +209,8 @@ Without `Secrets`, the panel makes no services.
 The core has to grow, because only `internal/server` can start and stop units now, and nothing reports the state of a service:
 
 - `core.Boxes` gets `Start`, `Stop` and `Restart`.
-- A new `core.Services` has `State` and `Restart`.
-- `conf` accepts `secret:<name>` where a type takes a file, and `units` turns it into the path in the tenant's directory. Whether the secret exists is checked by the plugin, as an observer.
+- A new `core.Services` restarts a service, and has the state of its units.
+- `conf` accepts `secret:<name>` where a type takes a file, and turns it into the path in the tenant's directory. Whether the secret exists is checked by the plugin, as an observer.
 
 `internal/server` then uses these as well.
 

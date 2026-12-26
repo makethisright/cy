@@ -313,4 +313,31 @@ func (o *Objects) updateService(before []*conf.Config, after *conf.Config, name 
 	return nil
 }
 
-var _ core.Objects = (*Objects)(nil)
+// RestartService is core.Services.RestartService. It can run while a change
+// does, or in View.
+func (o *Objects) RestartService(name string, onlyRunning bool) error {
+	st, err := o.State.Load()
+	if err != nil {
+		return err
+	}
+	if err := st.Problem(conf.KindService, name); err != nil {
+		return err
+	}
+	s := st.Config.Services[name]
+	switch {
+	case s == nil:
+		return fmt.Errorf("no %s", conf.Label(conf.KindService, name))
+	case s.Direct:
+		return fmt.Errorf("%s has nothing to restart", conf.Label(conf.KindService, name))
+	}
+	verb := "restart"
+	if onlyRunning {
+		verb = "try-restart"
+	}
+	return o.Systemctl(append([]string{verb}, units.OfService(s)...)...)
+}
+
+var (
+	_ core.Objects  = (*Objects)(nil)
+	_ core.Services = (*Objects)(nil)
+)

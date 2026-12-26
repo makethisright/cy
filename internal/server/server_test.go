@@ -26,20 +26,21 @@ import (
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/secret"
 	"github.com/makethisright/cradle/internal/state"
 )
 
 const testEndpoint = "home"
 
 // testServer has the network dev and the boxes a and b, and the plugins for
-// credentials and the proxy, with testEndpoint. Its services can have
+// credentials, secrets and the proxy, with testEndpoint. Its services can have
 // Type=echo. Its systemctl does nothing.
 func testServer(t *testing.T) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := state.Open(filepath.Join(dir, "state.db"), conf.ServiceType{
 		Name:     "echo",
-		Settings: []conf.TypeSetting{{Key: "Text"}},
+		Settings: []conf.TypeSetting{{Key: "Text"}, {Key: "Key", File: true}},
 		Process: func(s map[string]string) (conf.Process, error) {
 			return conf.Process{Program: "echo", Args: []string{s["Text"]}, Hosts: []string{"a.com"}}, nil
 		},
@@ -66,7 +67,7 @@ func testServer(t *testing.T) *Server {
 	s := &Server{
 		Objects: objs, Boxes: bx, Run: rn,
 	}
-	s.Plugins = []core.Plugin{credential.New(credentials(s), objs, bx), px}
+	s.Plugins = []core.Plugin{credential.New(credentials(s), objs, bx), secret.New(secrets(s), objs, objs), px}
 	fakeSystemctl(s)
 	add(t, s, conf.KindNetwork, "dev")
 	add(t, s, conf.KindBox, "a", "Image=i", "Network=dev")
@@ -76,6 +77,10 @@ func testServer(t *testing.T) *Server {
 
 func credentials(s *Server) credential.Store {
 	return credential.Store{Dir: filepath.Join(s.Run.State, "credentials")}
+}
+
+func secrets(s *Server) secret.Store {
+	return secret.Store{Dir: filepath.Join(s.Run.State, "secrets")}
 }
 
 // systemd is a systemctl that runs nothing but keeps what it was asked.

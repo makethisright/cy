@@ -16,6 +16,7 @@ import (
 	"go.uber.org/fx/fxevent"
 
 	"github.com/makethisright/cradle/internal/applog"
+	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/core/boxes"
 	"github.com/makethisright/cradle/internal/core/firewall"
@@ -29,6 +30,7 @@ import (
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
+	"github.com/makethisright/cradle/internal/secret"
 	"github.com/makethisright/cradle/internal/server"
 	"github.com/makethisright/cradle/internal/state"
 	"github.com/makethisright/cradle/internal/units"
@@ -52,6 +54,7 @@ func daemonCore() fx.Option {
 		fx.Provide(openState, newRunner, newObjects, newBoxes, newServer, func() synced { return make(synced) }),
 		fx.Provide(
 			func(o *objects.Objects) core.Objects { return o },
+			func(o *objects.Objects) core.Services { return o },
 			func(b *boxes.Boxes) core.Boxes { return b },
 			func(o core.Objects) core.Firewall { return &firewall.Firewall{Objects: o} },
 		),
@@ -65,6 +68,10 @@ func daemonPlugins() []fx.Option {
 		fx.Options(
 			fx.Provide(func() credential.Store { return credential.Store{Dir: filepath.Join(stateDir, "credentials")} }),
 			plugin(credential.New, fx.As(new(export.Part))),
+		),
+		fx.Options(
+			fx.Provide(func() secret.Store { return secret.Store{Dir: conf.SecretsDir} }),
+			plugin(secret.New),
 		),
 		plugin(metrics.New),
 		fx.Options(

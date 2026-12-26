@@ -131,8 +131,9 @@ cradle service new direct --uplink eth0 --dns 192.168.1.1
 This prefab is an HTTP proxy that adds a header with a secret to every request, so that boxes can use an API without having its key:
 
 ```sh
+cradle secret set nanogpt               # asks for the key
 cradle service new nanogpt --type inject --upstream https://nano-gpt.com/api/v1 \
-  --scheme Bearer --value-file /var/lib/secrets/nanogpt
+  --scheme Bearer --value-file secret:nanogpt
 cradle attach service:nanogpt direct    # what it reaches the upstream by
 cradle attach dev nanogpt               # also starts it
 ```
@@ -146,15 +147,32 @@ The upstream must have a public IPv4 address, or be another service. The router 
 | Flag | Is |
 | :--- | :--- |
 | `--upstream` | The `http` or `https` URL that requests go to. Required. |
-| `--value-file` | A file on the host with the header's value, as one line. Only root needs to be able to read it. The path can't contain spaces, quotes or backslashes. Required. |
+| `--value-file` | Where the header's value is, as one line: `secret:<secret>`, or the path of a file on the host. Only root needs to be able to read the file. The path can't contain spaces, quotes or backslashes. Required. |
 | `--header` | The header to set. The default is `Authorization`. |
 | `--scheme` | A word to put before the value, with a space after it. |
 
 - The proxy replaces the header if the box sent it, and removes `X-Forwarded-*` headers.
 - It streams responses.
-- It reads the file when it starts. After the secret changes, run `cradle service restart nanogpt`. Run it after an upgrade of `cradle` too, because the old version keeps running until then.
+- It reads the value when it starts. `cradle secret set` restarts it. After a change of a file of your own, run `cradle service restart nanogpt`. Run it after an upgrade of `cradle` too, because the old version keeps running until then.
 - If the file is missing, `cradle attach` fails, and `systemctl status cradle-service@nanogpt` shows why. The unit tries again every second.
 - `cradle service set nanogpt` changes the settings, and restarts the proxy. It also starts one that failed, if a route leads to it.
+
+### Secrets
+
+A secret belongs to a tenant, and only its services can use it, as `secret:<secret>`:
+
+```sh
+cradle secret set nanogpt               # asks for the value, or reads stdin
+cradle secret set nanogpt ./key         # reads a file
+cradle secret ls                        # also shows which services use them
+cradle secret rm nanogpt
+```
+
+- `cradle` keeps it in `/var/lib/cradle/secrets/<tenant>/<secret>` (directories **0700**, files **0600**), and never shows it again. It can have up to **64 KiB**. A line break at its end isn't part of it.
+- Setting it again restarts the running services that use it.
+- One that a service uses can't be removed, and neither can a tenant with secrets.
+- Boxes don't get secrets. What an image can ask for are [credentials](boxes-and-runtimes.md#credentials).
+- With sops-nix or agenix, use the path of the file that they write, such as `/run/secrets/nanogpt`.
 
 ### Your own units
 

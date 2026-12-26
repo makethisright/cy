@@ -30,6 +30,8 @@ func TestServiceType(t *testing.T) {
 		{"setting twice", "Type=echo,Text=hi,Text=ho", "given more than once"},
 		{"relative path", "Type=echo,Text=hi,Key=etc/key", "clean absolute path"},
 		{"path with a space", "Type=echo,Text=hi,Key=/etc/a key", "without spaces"},
+		{"secret in a path", "Type=echo,Text=hi,Key=secret:../key", "want secret:<name>"},
+		{"secret of another tenant", "Type=echo,Text=hi,Key=secret:key.acme", "want secret:<name>"},
 		{"refused by the type", "Type=echo,Text=bad", "bad text"},
 		{"unknown type", "Type=nope,Text=hi", "want one of: echo"},
 		{"with a unit", "Type=echo,Text=hi,Unit=x.service", "has no Unit= or Exit="},
@@ -57,6 +59,32 @@ func TestServiceType(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestSecret(t *testing.T) {
+	files := ServiceType{
+		Name:     "files",
+		Settings: []TypeSetting{{Key: "Key", File: true}},
+		Process: func(s map[string]string) (Process, error) {
+			return Process{Files: map[string]string{"-key": s["Key"]}}, nil
+		},
+	}
+	for name, want := range map[string]string{"api": SecretsDir + "/default/key", "api.acme": SecretsDir + "/acme/key"} {
+		c, probs := Build([]Object{{Kind: KindService, Name: name, Settings: []Setting{{"Type", "files"}, {"Key", "secret:key"}}}}, files)
+		if len(probs) > 0 {
+			t.Fatal(probs)
+		}
+		if got := c.Services[name].Process.Files["-key"]; got != want {
+			t.Errorf("%s: got %s, want %s", name, got, want)
+		}
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	o := Object{Kind: KindService, Name: "api.acme", Settings: []Setting{{"Unit", "secret:x.service"}, {"Key", "secret:key"}, {"File", "/etc/key"}}}
+	if got := o.Secrets(); !slices.Equal(got, []string{"key.acme"}) {
+		t.Errorf("got %v", got)
 	}
 }
 

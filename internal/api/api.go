@@ -49,6 +49,10 @@
 //	POST   /v1/requests/{id}/approve    → Request
 //	POST   /v1/requests/{id}/deny       → Request
 //
+//	GET    /v1/secrets[?tenant=<t>]     → []Secret
+//	PUT    /v1/secrets/{name}           SetSecret; restarts the running services that use it
+//	DELETE /v1/secrets/{name}           fails if a service uses it
+//
 // Errors come back as a non-2xx status with an Error body, except inside
 // the exec and console streams.
 package api
@@ -359,6 +363,18 @@ type Credential struct {
 	Name     string    `json:"name"`
 	Size     int64     `json:"size"`
 	Modified time.Time `json:"modified"`
+}
+
+// Secret is a stored secret, without its value. Services are those that use it.
+type Secret struct {
+	Name     string    `json:"name"`
+	Modified time.Time `json:"modified"`
+	Services []string  `json:"services,omitempty"`
+}
+
+// SetSecret stores secret {name} (PUT /v1/secrets/{name}).
+type SetSecret struct {
+	Value []byte `json:"value"`
 }
 
 // CredentialSlot is a credential a box's image asks for (GET

@@ -23,7 +23,7 @@ type setting struct {
 	many             bool     // it can be given more than once
 	yes              string   // the value of a flag that takes none
 	oneOf            []string // for completion
-	file             bool     // a path, which the daemon gets as an absolute one
+	file             bool     // secret:<secret>, or a path, which the daemon gets as an absolute one
 }
 
 // settings are the flags for each kind of object.
@@ -101,7 +101,7 @@ func given(cmd *cobra.Command, kind string) (patch api.Patch, err error) {
 		default:
 			var v string
 			v, err = cmd.Flags().GetString(s.flag)
-			if s.file && v != "" && err == nil {
+			if s.file && v != "" && !strings.HasPrefix(v, "secret:") && err == nil {
 				v, err = filepath.Abs(v)
 			}
 			values = []string{v}
