@@ -974,29 +974,168 @@ function Secrets() {
   );
 }
 
-// Ports lists the exposed ports of boxes.
+function PortDialog({ graph, node, ...dialog }) {
+  const endpoints = graph.endpoints ?? [];
+  const [name, setName] = useState("");
+  const [port, setPort] = useState("");
+  const [endpoint, setEndpoint] = useState(endpoints[0] ?? "");
+  const [pub, setPub] = useState(false);
+  const num = Number(port);
+  const valid = name.trim() && Number.isInteger(num) && num >= 1 && num <= 65535 && endpoint;
+  const send = async () => {
+    const full = node.id.split(":")[1];
+    await post(`/boxes/${full}/ports`, { name: name.trim(), port: num, endpoint, public: pub });
+    return `Exposed ${name.trim()} (:${num}) on ${node.name}.`;
+  };
+  return (
+    <Dialog {...dialog} send={send} title="Expose port" code={`Box ${node.name}`} button="Expose" disabled={!valid}>
+      <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} data-autofocus="" {...plain} code="Required" placeholder="http" />
+      <Field label="Port" value={port} onChange={(e) => setPort(e.target.value)} {...plain} code="Required" placeholder="8080" />
+      {endpoints.length > 1 ? (
+        <Select label="Endpoint" value={endpoint} onChange={setEndpoint} options={endpoints.map((ep) => ({ value: ep, label: ep }))} />
+      ) : null}
+      <Checkbox label="Public (no login required)" checked={pub} onChange={setPub} />
+    </Dialog>
+  );
+}
+
+// BoxPorts lists exposed and latent (image-defined) ports of a box.
+function BoxPorts({ node }) {
+  const { graph, name, run, open } = useContext(View);
+  const full = node.id.split(":")[1];
+  const exposed = graph.edges.filter((e) => e.kind === "port" && e.to === node.id)
+    .flatMap((edge) => (edge.names ?? []).map((n) => ({ endpoint: name(edge.from), ...n })));
+  const exposedNames = new Set(exposed.map((p) => p.name));
+  const latent = Object.entries(node.imagePorts ?? {})
+    .filter(([portName]) => !exposedNames.has(portName))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const canExpose = (graph.endpoints?.length ?? 0) > 0;
+  if (!exposed.length && !latent.length && !canExpose) return null;
+  return (
+    <section className="details__section">
+      <div className="section-head">
+        <h3 className="cy-mark">Ports</h3>
+        {canExpose ? (
+          <Button size="xs" variant="ghost" className="icon-btn" title="Expose port" aria-label={`Expose port on ${node.name}`} onClick={() => open(PortDialog, { node })}>
+            <ActionIcon name="route" />
+          </Button>
+        ) : null}
+      </div>
+      {exposed.length || latent.length ? (
+        <ul className="slot-list">
+          {exposed.map((p) => (
+            <li key={`${p.endpoint}:${p.name}`} className="slot-item">
+              <div className="slot-item__info">
+                <span>
+                  <code>{p.url ? <a href={p.url} target="_blank" rel="noreferrer">{p.url}</a> : `${p.name} :${p.port}`}</code>
+                  {p.public ? <> <Badge tone="caution">Public</Badge></> : null}
+                </span>
+                <span className="slot-item__meta">{p.name} :{p.port} / {p.endpoint}</span>
+              </div>
+              <Button
+                size="xs" variant="ghost" className="icon-btn remove"
+                title={`Unexpose ${p.name}`} aria-label={`Unexpose ${p.name}`}
+                onClick={() => run(`/boxes/${full}/ports/remove`, `Unexposed ${p.name} on ${node.name}.`, { name: p.name, endpoint: p.endpoint })}
+              >
+                <ActionIcon name="remove" />
+              </Button>
+            </li>
+          ))}
+          {latent.map(([portName, portNum]) => (
+            <li key={`latent:${portName}`} className="slot-item">
+              <div className="slot-item__info">
+                <code>{portName} :{portNum}</code>
+                <span className="slot-item__meta">Image port (not exposed)</span>
+              </div>
+              {canExpose ? (
+                <Button
+                  size="xs" variant="secondary"
+                  title={`Expose ${portName} :${portNum}`}
+                  onClick={() => run(`/boxes/${full}/ports`, `Exposed ${portName} (:${portNum}) on ${node.name}.`, { name: portName, port: portNum })}
+                >
+                  Expose
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="subhead">No ports exposed.</p>}
+    </section>
+  );
+}
+
+// Ports lists the exposed and latent (image-defined) ports of boxes.
 function Ports() {
-  const { graph, search, name } = useContext(View);
+  const { graph, search, name, run } = useContext(View);
   const words = search.toLowerCase().split(/\s+/);
   const ports = graph.edges.filter((e) => e.kind === "port").flatMap((edge) => (edge.names ?? []).map((n) => ({ edge, n })))
     .filter(({ edge, n }) => {
       const text = [name(edge.from), name(edge.to), n.name, n.port, n.url, n.public && "public"].join(" ").toLowerCase();
       return words.every((word) => text.includes(word));
     });
+  const exposedByBox = new Map();
+  for (const edge of graph.edges.filter((e) => e.kind === "port")) {
+    const set = exposedByBox.get(edge.to) ?? new Set();
+    for (const n of edge.names ?? []) set.add(n.name);
+    exposedByBox.set(edge.to, set);
+  }
+  const canExpose = (graph.endpoints?.length ?? 0) > 0;
+  const latent = graph.nodes.filter((n) => n.kind === "box" && n.imagePorts)
+    .flatMap((box) => Object.entries(box.imagePorts)
+      .filter(([portName]) => !exposedByBox.get(box.id)?.has(portName))
+      .map(([portName, portNum]) => ({ box, portName, portNum })))
+    .filter(({ box, portName, portNum }) => words.every((w) => [box.name, portName, portNum].join(" ").toLowerCase().includes(w)));
   return (
     <div className="list">
       <section>
         <h2 className="cy-mark"><Icon name="external" /> Exposed ports</h2>
         {ports.length ? (
           <Table
-            label="Exposed ports" columns={[{ key: "url", label: "URL", width: "45%" }, { key: "box", label: "Box" }, { key: "port", label: "Port" }, { key: "endpoint", label: "Endpoint" }]}
-            rows={ports.map(({ edge, n }) => ({
-              url: <>{n.url ? <code><a href={n.url} target="_blank" rel="noreferrer">{n.url}</a></code> : "not served"} {n.public ? <Badge tone="caution">Public</Badge> : null}{n.url ? null : <Problem texts={edge.problems?.filter((text) => text.startsWith(`Port ${n.name} `))} />}</>,
-              box: <Link id={edge.to}>{name(edge.to)}</Link>, port: <code>{n.name} :{n.port}</code>, endpoint: <Link id={edge.from}>{name(edge.from)}</Link>,
-            }))}
+            label="Exposed ports" columns={[{ key: "url", label: "URL", width: "45%" }, { key: "box", label: "Box" }, { key: "port", label: "Port" }, { key: "endpoint", label: "Endpoint" }, { key: "actions", label: "Actions" }]}
+            rows={ports.map(({ edge, n }) => {
+              const full = edge.to.split(":")[1];
+              const ep = name(edge.from);
+              return {
+                url: <>{n.url ? <code><a href={n.url} target="_blank" rel="noreferrer">{n.url}</a></code> : "not served"} {n.public ? <Badge tone="caution">Public</Badge> : null}{n.url ? null : <Problem texts={edge.problems?.filter((text) => text.startsWith(`Port ${n.name} `))} />}</>,
+                box: <Link id={edge.to}>{name(edge.to)}</Link>, port: <code>{n.name} :{n.port}</code>, endpoint: <Link id={edge.from}>{ep}</Link>,
+                actions: (
+                  <Button
+                    size="xs" variant="ghost" className="icon-btn remove"
+                    title={`Unexpose ${n.name}`} aria-label={`Unexpose ${n.name} on ${name(edge.to)}`}
+                    onClick={() => run(`/boxes/${full}/ports/remove`, `Unexposed ${n.name} on ${name(edge.to)}.`, { name: n.name, endpoint: ep })}
+                  >
+                    <ActionIcon name="remove" />
+                  </Button>
+                ),
+              };
+            })}
           />
         ) : <p className="empty-state">{graph.edges.some((e) => e.kind === "port") ? "Nothing matches." : "No box has an exposed port."}</p>}
       </section>
+      {latent.length ? (
+        <section>
+          <h2 className="cy-mark"><Icon name="terminal" /> Image ports</h2>
+          <p className="subhead">Declared by box images and ready to expose in one click.</p>
+          <Table
+            label="Image ports" columns={[{ key: "box", label: "Box" }, { key: "port", label: "Port" }, { key: "actions", label: "Actions" }]}
+            rows={latent.map(({ box, portName, portNum }) => {
+              const full = box.id.split(":")[1];
+              return {
+                box: <Link id={box.id}>{box.name}</Link>,
+                port: <code>{portName} :{portNum}</code>,
+                actions: canExpose ? (
+                  <Button
+                    size="xs" variant="secondary"
+                    onClick={() => run(`/boxes/${full}/ports`, `Exposed ${portName} (:${portNum}) on ${box.name}.`, { name: portName, port: portNum })}
+                  >
+                    Expose
+                  </Button>
+                ) : null,
+              };
+            })}
+          />
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -1144,6 +1283,7 @@ function Details() {
             {node.kind === "box" ? <BoxMetrics node={node} /> : null}
             <Rows title="Units" rows={node.units} />
             <Edges title="Leads to" edges={graph.edges.filter((e) => e.from === node.id)} end="to" />
+            {node.kind === "box" ? <BoxPorts node={node} /> : null}
             {node.kind === "box" ? <Slots node={node} /> : null}
             {node.kind === "box" ? graph.edges.filter((e) => e.kind === "member" && e.from === node.id).map(({ to }) => (
               <Edges key={to} title={`Routes of network ${name(to)}`} edges={graph.edges.filter((e) => e.kind === "route" && e.from === to)} end="to" />
@@ -1218,7 +1358,7 @@ function Panel() {
     removed.current = false;
     (document.querySelector(".details") ?? main.current)?.focus(); // previous trigger button was removed
   }, [dialog]);
-  const run = (path, text) => post(path).then(() => finish(null, text), finish);
+  const run = (path, text, body) => post(path, body).then(() => finish(null, text), finish);
 
   const shown = useMemo(() => {
     if (!graph) return null;

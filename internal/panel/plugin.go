@@ -68,6 +68,8 @@ func (p *Plugin) Routes(_, pages *http.ServeMux) {
 	pages.HandleFunc("POST "+Path+"/boxes", p.action(p.addBox))
 	pages.HandleFunc("POST "+Path+"/boxes/{name}", p.action(p.changeBox))
 	pages.HandleFunc("POST "+Path+"/boxes/{name}/remove", p.action(p.removeBox))
+	pages.HandleFunc("POST "+Path+"/boxes/{name}/ports", p.action(p.exposePort))
+	pages.HandleFunc("POST "+Path+"/boxes/{name}/ports/remove", p.action(p.unexposePort))
 	pages.HandleFunc("POST "+Path+"/boxes/{name}/{action}", p.action(p.runBox))
 	pages.HandleFunc("GET "+Path+"/boxes/{name}/shell", p.admin(p.boxShell))
 	pages.HandleFunc("POST "+Path+"/services/{name}/restart", p.action(p.restartService))
