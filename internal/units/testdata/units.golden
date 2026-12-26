@@ -50,6 +50,7 @@ After=cradle.service cradle-network@dev.service
 [Service]
 Type=simple
 ExecStart=/bin/cradle run start box a
+KillMode=mixed
 ExecStopPost=/bin/cradle run stop box a
 
 ==> cradle-dns@acme.service <==

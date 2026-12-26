@@ -9,6 +9,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -112,6 +113,11 @@ func switchRoot() (agent.Config, error) {
 	if err := agent.WriteNetConfig("/newroot", cfg); err != nil {
 		return cfg, err
 	}
+	// Not every image runs networkd, whose config says the same.
+	const noIPv6 = "/newroot/proc/sys/net/ipv6/conf/eth0/disable_ipv6"
+	if err := os.WriteFile(noIPv6, []byte("1"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logf("disable IPv6 on eth0: %v", err)
+	}
 	if err := os.Chdir("/newroot"); err != nil {
 		return cfg, err
 	}
@@ -123,6 +129,8 @@ func switchRoot() (agent.Config, error) {
 	}
 	return cfg, os.Chdir("/")
 }
+
+var volumes []string // where the data disk is mounted
 
 // mountVolumes bind-mounts each of paths into /newroot from the data disk (/dev/vdb).
 func mountVolumes(paths []string) error {
@@ -145,6 +153,7 @@ func mountVolumes(paths []string) error {
 			return fmt.Errorf("volume %s: %w", p, err)
 		}
 	}
+	volumes = paths
 	// The bind mounts keep the data disk mounted.
 	return syscall.Unmount(data, 0)
 }
@@ -343,17 +352,32 @@ func lookup(file, key string) []string {
 
 func atoi(s string) uint32 { n, _ := strconv.ParseUint(s, 10, 32); return uint32(n) }
 
-// powerOff ends the box: it stops everything, syncs, and powers off,
-// which ends the VMM.
+// powerOff ends the box: it stops everything, syncs, makes the disks
+// read-only, and powers off, which ends the VMM.
 func powerOff(reason string) {
 	fmt.Fprintf(os.Stderr, "cradle-init: powering off: %s\n", reason)
 	syscall.Kill(-1, syscall.SIGTERM)
 	time.Sleep(2 * time.Second)
 	syscall.Kill(-1, syscall.SIGKILL)
 	syscall.Sync()
-	syscall.Mount("", "/", "", syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
+	for _, dir := range append([]string{"/"}, volumes...) {
+		if err := remountReadOnly(dir); err != nil {
+			logf("remount %s read-only: %v", dir, err)
+		}
+	}
 	syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 	select {}
+}
+
+// remountReadOnly retries while killed processes still have files open.
+func remountReadOnly(dir string) (err error) {
+	for range 20 {
+		if err = syscall.Mount("", dir, "", syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != syscall.EBUSY {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return err
 }
 
 func logf(format string, args ...any) {

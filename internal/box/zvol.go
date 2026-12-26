@@ -86,7 +86,11 @@ func (s Store) HasDataset(name string) (bool, error) { return exists(s.dataset(n
 
 // DestroyAll destroys name's dataset, with its disks and files.
 func (s Store) DestroyAll(name string) error {
-	return sh.Run("zfs", "destroy", "-r", s.dataset(name))
+	if err := sh.Run("zfs", "destroy", "-r", s.dataset(name)); err != nil {
+		return err
+	}
+	os.Remove(s.Files(name)) // the mount point, which zfs can leave behind
+	return nil
 }
 
 // exists reports whether ds exists, failing when zfs can't say.

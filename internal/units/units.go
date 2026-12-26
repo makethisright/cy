@@ -132,6 +132,8 @@ func box(b *conf.Box, cradle string) string {
 	u.section("Service")
 	u.set("Type", "simple")
 	u.set("ExecStart", run(cradle, "start", conf.KindBox, b.Name))
+	// Cloud Hypervisor exits on SIGTERM without shutting the guest down.
+	u.set("KillMode", "mixed")
 	u.set("ExecStopPost", run(cradle, "stop", conf.KindBox, b.Name))
 	return u.b.String()
 }

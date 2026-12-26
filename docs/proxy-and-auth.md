@@ -115,5 +115,5 @@ Pass `--local-ca`, or pass both `--ca-cert` and `--ca-key`, to issue on-demand c
 
 - With `--local-ca`, the first start creates a **10-year** CA in `<state>/ca` (directory mode **0700**, `ca.crt` mode **0644**, `ca.key` mode **0600**), name-constrained to the root domains of all sites.
 - Leaf certificates stay in memory for **30 days** and renew **7 days** before expiry.
-- Fetch `http://<root domain>/ca.crt` (or copy `<state>/ca/ca.crt`) and verify its SHA-256 against the proxy startup log.
+- Fetch `http://<root domain>/ca.crt` (or copy `<state>/ca/ca.crt`) and compare its fingerprint with `sha256=` in the proxy's startup log. `sha256sum` of the PEM file gives a different value, so use `openssl x509 -in ca.crt -outform der | sha256sum`.
 - If a site is added or its root domain changes, delete `<state>/ca` to regenerate the CA. The proxy refuses to start with a CA that doesn't cover every site.
