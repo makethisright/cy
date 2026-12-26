@@ -7,52 +7,37 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
-	"github.com/makethisright/cradle/internal/credential"
-	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/units"
+	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/httpapi"
+	"github.com/makethisright/cradle/internal/render"
 )
 
-func (s *Server) listTenants(*http.Request) (any, error) { return s.State.Tenants() }
+func (s *Server) listTenants(*http.Request) (any, error) {
+	st, err := s.Objects.Load()
+	if err != nil {
+		return nil, err
+	}
+	return st.Tenants, nil
+}
 
 func (s *Server) addTenant(r *http.Request) (any, error) {
 	name := r.PathValue("name")
-	if err := s.State.AddTenant(name); err != nil {
+	if _, err := s.Objects.Apply(core.Change{AddTenants: []string{name}}); err != nil {
 		return nil, err
 	}
 	slog.Info("added tenant", "tenant", name)
 	return nil, nil
 }
 
-// removeTenant removes a tenant with nothing left in it. Its tokens and
-// credentials would otherwise be those of a later tenant of that name.
+// removeTenant removes a tenant with nothing left in it.
 func (s *Server) removeTenant(r *http.Request) (any, error) {
 	name := r.PathValue("name")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	toks, err := s.Tokens.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, t := range toks {
-		if t.Tenant == name {
-			return nil, fmt.Errorf("tenant %s still has token %d", name, t.ID)
-		}
-	}
-	if err := s.hasTenant(name); err != nil {
-		return nil, err
-	}
-	creds, err := s.Credentials.List(name)
-	if err != nil {
-		return nil, err
-	}
-	if len(creds) > 0 {
-		return nil, fmt.Errorf("tenant %s still has credential %s", name, creds[0].Name)
-	}
-	if err := s.State.RemoveTenant(name); err != nil {
+	if _, err := s.Objects.Apply(core.Change{RemoveTenants: []string{name}}); err != nil {
 		return nil, err
 	}
 	slog.Info("removed tenant", "tenant", name)
@@ -61,34 +46,58 @@ func (s *Server) removeTenant(r *http.Request) (any, error) {
 
 // hasTenant fails if there is no tenant name.
 func (s *Server) hasTenant(name string) error {
-	all, err := s.State.Tenants()
+	st, err := s.Objects.Load()
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(all, name) {
-		return fmt.Errorf("no tenant %q", name)
+	return st.HasTenant(name)
+}
+
+// checkChange refuses to remove a tenant with tokens, which would otherwise be
+// those of a later tenant of that name.
+func (s *Server) checkChange(e *core.Event) error {
+	if len(e.RemoveTenants) == 0 {
+		return nil
+	}
+	toks, err := s.Tokens.List()
+	if err != nil {
+		return err
+	}
+	for _, t := range toks {
+		if slices.Contains(e.RemoveTenants, t.Tenant) {
+			return fmt.Errorf("tenant %s still has token %d", t.Tenant, t.ID)
+		}
 	}
 	return nil
 }
 
-// scopeTenant checks the scope a request names, a box that exists or a
-// tenant there is, and returns its tenant. A box's tenant comes from its
-// name; a tenant given with it must be the same.
-func (s *Server) scopeTenant(tenant, box string) (string, error) {
-	switch {
-	case box != "":
-		if _, err := s.box(box); err != nil {
-			return "", err
+// removed deletes the exposed ports of the boxes that e removes, and the tokens
+// of those that it purges.
+func (s *Server) removed(e *core.Event) error {
+	for _, k := range e.Remove {
+		if k.Kind != conf.KindBox {
+			continue
 		}
-		t := conf.TenantOf(box)
-		if tenant != "" && tenant != t {
-			return "", fmt.Errorf("box %s is in tenant %q", box, t)
+		exposed, err := s.State.Exposed()
+		if err != nil {
+			return err
 		}
-		return t, nil
-	case tenant == "":
-		return "", errors.New("name a box, or the tenant for every box")
+		if _, ok := exposed[k.Name]; ok {
+			if err := s.removePorts(k.Name, nil, nil); err != nil {
+				return err
+			}
+			// Now, because a later step can fail.
+			if err := s.notifyRoutes(); err != nil {
+				return err
+			}
+		}
+		if e.Purge {
+			if err := s.Tokens.DropBox(k.Name); err != nil {
+				return err
+			}
+		}
 	}
-	return tenant, s.hasTenant(tenant)
+	return nil
 }
 
 // object is the kind and name that r is about.
@@ -100,30 +109,17 @@ func object(r *http.Request) (kind, name string, err error) {
 	return kind, name, nil
 }
 
-// objects lists the objects that match, each with its problem, if any.
-func (s *Server) objects(match func(conf.Object) bool) ([]api.Object, error) {
-	objs, err := s.State.Objects()
-	if err != nil {
-		return nil, err
+// shown is o as the API shows it, with its problem, if any.
+func shown(st *core.State, o conf.Object) api.Object {
+	v := api.Object{Kind: o.Kind, Name: o.Name, Settings: []api.Setting{}}
+	for _, set := range o.Settings {
+		v.Settings = append(v.Settings, api.Setting(set))
 	}
-	_, probs := conf.Build(objs)
-	out := []api.Object{}
-	for _, o := range objs {
-		if !match(o) {
-			continue
-		}
-		v := api.Object{Kind: o.Kind, Name: o.Name, Settings: []api.Setting{}}
-		for _, st := range o.Settings {
-			v.Settings = append(v.Settings, api.Setting(st))
-		}
-		for _, p := range probs {
-			if p.Kind == o.Kind && p.Name == o.Name {
-				v.Error = p.Err.Error()
-			}
-		}
-		out = append(out, v)
+	var p conf.Problem
+	if errors.As(st.Problem(o.Kind, o.Name), &p) {
+		v.Error = p.Err.Error()
 	}
-	return out, nil
+	return v
 }
 
 func (s *Server) listObjects(r *http.Request) (any, error) {
@@ -131,10 +127,18 @@ func (s *Server) listObjects(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, err := s.Objects.Load()
+	if err != nil {
+		return nil, err
+	}
 	tenant := r.URL.Query().Get("tenant") // "": every tenant's
-	return s.objects(func(o conf.Object) bool {
-		return o.Kind == kind && (tenant == "" || conf.TenantOf(o.Name) == tenant)
-	})
+	out := []api.Object{}
+	for _, o := range st.Objects {
+		if o.Kind == kind && (tenant == "" || conf.TenantOf(o.Name) == tenant) {
+			out = append(out, shown(st, o))
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) showObject(r *http.Request) (any, error) {
@@ -142,26 +146,46 @@ func (s *Server) showObject(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	objs, err := s.objects(func(o conf.Object) bool { return o.Kind == kind && o.Name == name })
+	st, err := s.Objects.Load()
 	if err != nil {
 		return nil, err
 	}
-	if len(objs) == 0 {
-		return nil, fmt.Errorf("no %s", conf.Label(kind, name))
+	o, err := st.Object(kind, name)
+	if err != nil {
+		return nil, err
 	}
-	return objs[0], nil
+	return shown(st, o), nil
 }
 
-// changed applies fn to the objects and answers r's request to do so.
-func (s *Server) changed(r *http.Request, fn func(state.Objects) error) (any, error) {
-	ch, err := s.change(fn)
-	if ch != nil {
+// change makes the change that fn returns, and answers r's request to do so.
+func (s *Server) change(r *http.Request, fn func(*core.State) (core.Change, error)) (any, error) {
+	before, after, err := core.Update(s.Objects, fn)
+	if after != nil {
 		slog.Info("changed object", "method", r.Method, "kind", r.PathValue("kind"), "name", r.PathValue("name"))
 	}
 	if err != nil {
 		return nil, err
 	}
-	return api.Changed{Restart: s.outdated(ch)}, nil
+	return api.Changed{Restart: s.outdated(before.Config, after.Config)}, nil
+}
+
+// outdated lists the running boxes that a change from before to after changes,
+// but that only follow once they restart.
+func (s *Server) outdated(before, after *conf.Config) []string {
+	setup := func(c *conf.Config, b *conf.Box) []any {
+		return []any{b.Workload, b.Volumes, b.DataMB, render.Box(c, b), render.Networkd(c, b)}
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(after.Boxes)) {
+		old := before.Boxes[name]
+		if old == nil || s.Boxes.State(name).Phase == api.Stopped {
+			continue
+		}
+		if !reflect.DeepEqual(setup(before, old), setup(after, after.Boxes[name])) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func (s *Server) addObject(r *http.Request) (any, error) {
@@ -169,7 +193,7 @@ func (s *Server) addObject(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := decodeJSON[[]api.Setting](r.Body)
+	settings, err := httpapi.Decode[[]api.Setting](r.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +201,31 @@ func (s *Server) addObject(r *http.Request) (any, error) {
 	for _, st := range settings {
 		o.Settings = append(o.Settings, conf.Setting(st))
 	}
-	return s.changed(r, func(objs state.Objects) error { return objs.Add(o) })
+	return s.change(r, addNew(o))
+}
+
+// addNew is the change that adds o. It fails if there is one of that name.
+func addNew(o conf.Object) func(*core.State) (core.Change, error) {
+	return func(st *core.State) (core.Change, error) {
+		if _, err := st.Object(o.Kind, o.Name); err == nil {
+			return core.Change{}, fmt.Errorf("%s already exists", conf.Label(o.Kind, o.Name))
+		}
+		return core.Change{Put: []conf.Object{o}}, nil
+	}
+}
+
+// edit is the change that fn makes of object kind/name.
+func edit(kind, name string, fn func(*core.State, *conf.Object) error) func(*core.State) (core.Change, error) {
+	return func(st *core.State) (core.Change, error) {
+		o, err := st.Object(kind, name)
+		if err != nil {
+			return core.Change{}, err
+		}
+		if err := fn(st, &o); err != nil {
+			return core.Change{}, err
+		}
+		return core.Change{Put: []conf.Object{o}}, nil
+	}
 }
 
 func (s *Server) patchObject(r *http.Request) (any, error) {
@@ -185,21 +233,16 @@ func (s *Server) patchObject(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	patch, err := decodeJSON[api.Patch](r.Body)
+	patch, err := httpapi.Decode[api.Patch](r.Body)
 	if err != nil {
 		return nil, err
 	}
-	return s.changed(r, func(objs state.Objects) error {
-		o, err := objs.Get(kind, name)
-		if err != nil {
-			return err
-		}
+	return s.change(r, edit(kind, name, func(_ *core.State, o *conf.Object) error {
 		for _, key := range slices.Sorted(maps.Keys(patch)) {
 			o.Set(key, patch[key]...)
 		}
-		objs.Put(o)
 		return nil
-	})
+	}))
 }
 
 func (s *Server) removeObject(r *http.Request) (any, error) {
@@ -211,63 +254,9 @@ func (s *Server) removeObject(r *http.Request) (any, error) {
 	if purge && kind != conf.KindBox {
 		return nil, errors.New("only a box can be purged")
 	}
-	if _, err := s.showObject(r); err != nil {
-		return nil, err
-	}
-	// The box goes last, so that a removal that failed can be repeated.
-	if purge {
-		if err := s.purge(name); err != nil {
-			return nil, err
-		}
-	}
-	if kind == conf.KindBox {
-		if err := s.unexposeAll(name); err != nil {
-			return nil, err
-		}
-	}
-	return s.changed(r, func(objs state.Objects) error { return objs.Remove(kind, name) })
-}
-
-// unexposeAll removes the exposed ports of box name, if it has any.
-func (s *Server) unexposeAll(name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	exposed, err := s.State.Exposed()
-	if err != nil {
-		return err
-	}
-	if _, ok := exposed[name]; !ok {
-		return nil
-	}
-	return s.removePorts(name, nil, nil)
-}
-
-// purge stops box name and destroys its disks, credentials and tokens.
-func (s *Server) purge(name string) error {
-	if err := systemctl("stop", units.Name(conf.KindBox, name)); err != nil {
-		return err
-	}
-	if err := s.Run.DestroyDisks(name); err != nil {
-		return err
-	}
-	tenant := conf.TenantOf(name)
-	creds, err := s.Credentials.List(tenant)
-	if err != nil {
-		return err
-	}
-	for _, c := range creds {
-		if c.Box != name {
-			continue
-		}
-		if err := s.Credentials.Remove(credential.Scope{Tenant: tenant, Box: name}, c.Name); err != nil {
-			return err
-		}
-	}
-	if err := s.Tokens.DropBox(name); err != nil {
-		return err
-	}
-	slog.Info("purged box", "box", name)
-	return nil
+	return s.change(r, func(*core.State) (core.Change, error) {
+		return core.Change{Remove: []conf.Key{{Kind: kind, Name: name}}, Purge: purge}, nil
+	})
 }
 
 func (s *Server) attach(r *http.Request) (any, error) {
@@ -275,31 +264,23 @@ func (s *Server) attach(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	req, err := decodeJSON[api.Attach](r.Body)
+	req, err := httpapi.Decode[api.Attach](r.Body)
 	if err != nil {
 		return nil, err
 	}
-	return s.changed(r, func(objs state.Objects) error {
-		o, err := objs.Get(kind, name)
-		if err != nil {
-			return err
-		}
+	return s.change(r, edit(kind, name, func(st *core.State, o *conf.Object) error {
 		names := req.Names
 		if len(names) == 0 {
 			service := conf.FullName(req.Service, conf.TenantOf(name))
-			sv, err := objs.Get(conf.KindService, service)
+			sv, err := st.Object(conf.KindService, service)
 			if err != nil && req.Service != conf.DirectService {
 				return err
 			}
 			sv.Name = cmp.Or(sv.Name, service)
 			names = []string{sv.RouteName()}
 		}
-		if err := o.Attach(req.Service, names, req.Replace); err != nil {
-			return err
-		}
-		objs.Put(o)
-		return nil
-	})
+		return o.Attach(req.Service, names, req.Replace)
+	}))
 }
 
 func (s *Server) detach(r *http.Request) (any, error) {
@@ -308,17 +289,9 @@ func (s *Server) detach(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	return s.changed(r, func(objs state.Objects) error {
-		o, err := objs.Get(kind, name)
-		if err != nil {
-			return err
-		}
-		if err := o.Detach(q.Get("service"), q["name"]); err != nil {
-			return err
-		}
-		objs.Put(o)
-		return nil
-	})
+	return s.change(r, edit(kind, name, func(_ *core.State, o *conf.Object) error {
+		return o.Detach(q.Get("service"), q["name"])
+	}))
 }
 
 // unitConfig answers `cradle run`, which starts unit kind/name, with every
@@ -328,37 +301,22 @@ func (s *Server) unitConfig(r *http.Request) (any, error) {
 	if kind == conf.KindNetns || kind == conf.KindAttach {
 		kind = conf.KindService
 	}
-	c, probs, err := s.State.Load()
+	st, err := s.Objects.Load()
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range probs {
-		if p.Kind == kind && p.Name == name {
-			return nil, p
-		}
+	if err := st.Problem(kind, name); err != nil {
+		return nil, err
 	}
-	return c, nil
+	return st.Config, nil
 }
 
-// box returns the box name.
-func (s *Server) box(name string) (*conf.Box, error) {
-	_, b, err := s.loadBox(name)
-	return b, err
-}
-
-// loadBox is box, with the Config that has it, and so also its network.
-func (s *Server) loadBox(name string) (*conf.Config, *conf.Box, error) {
-	c, probs, err := s.State.Load()
+// hasBox fails if there is no box name that can be used.
+func (s *Server) hasBox(name string) error {
+	st, err := s.Objects.Load()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	for _, p := range probs {
-		if p.Kind == conf.KindBox && p.Name == name {
-			return nil, nil, p
-		}
-	}
-	if b := c.Boxes[name]; b != nil {
-		return c, b, nil
-	}
-	return nil, nil, fmt.Errorf("no box %q", name)
+	_, err = st.Box(name)
+	return err
 }

@@ -39,8 +39,6 @@ import (
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/client"
 	"github.com/makethisright/cradle/internal/conf"
-	"github.com/makethisright/cradle/internal/credential"
-	"github.com/makethisright/cradle/internal/decision"
 	"github.com/makethisright/cradle/internal/dns"
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/egress"
@@ -50,10 +48,6 @@ import (
 	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/runtime/cloudhypervisor"
-	"github.com/makethisright/cradle/internal/server"
-	"github.com/makethisright/cradle/internal/state"
-	"github.com/makethisright/cradle/internal/token"
-	"github.com/makethisright/cradle/internal/units"
 )
 
 // version is the release, set at build time from VERSION (the Nix package
@@ -121,7 +115,10 @@ func hostCmds() []*cobra.Command {
 to boxes on the broker socket. Writes the units of every box, network and
 service to /run/systemd/system.`,
 		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error { return daemon(env("CRADLE_SOCKET", api.DefaultSocket), d) },
+		RunE: func(*cobra.Command, []string) error {
+			d.Socket, d.Dataset = env("CRADLE_SOCKET", api.DefaultSocket), os.Getenv("CRADLE_ZFS")
+			return daemon(d)
+		},
 	}
 	f := daemonCmd.Flags()
 	f.StringVar(&d.Domain, "domain", "", "root domain; box b's port p answers at p.b.<domain> (required)")
@@ -390,154 +387,6 @@ func env(key, def string) string {
 		return v
 	}
 	return def
-}
-
-type daemonOptions struct {
-	Domain     string
-	Group      string // of the API socket
-	ProxyGroup string // of the broker socket
-	Broker     string
-	EdgeGroup  string // of the edge broker socket
-	EdgeBroker string
-	ModelKey   string // file with the API key for decision models
-	HTTPSPort  int    // the proxy's
-}
-
-// daemon owns the state directory: it serves the API on the unix socket,
-// and the proxy its routes and connections to boxes on the broker
-// socket (see proxy.ServeBroker).
-func daemon(socket string, o daemonOptions) error {
-	if err := checkDomain(&o.Domain); err != nil {
-		return err
-	}
-	setupLog()
-	ds := os.Getenv("CRADLE_ZFS")
-	if ds == "" {
-		return errNoDataset
-	}
-
-	dir := stateDir
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	rt, err := newRuntime(dir)
-	if err != nil {
-		return err
-	}
-	lockFile, err := lock(dir)
-	if err != nil {
-		return err
-	}
-	defer lockFile.Close()
-	slog.Info("cradle daemon starting", "version", version, "state_dir", dir, "socket", socket)
-	st, err := state.Open(filepath.Join(dir, "state.db"))
-	if err != nil {
-		return err
-	}
-	tokens, err := token.Open(filepath.Join(dir, "tokens.db"))
-	if err != nil {
-		return err
-	}
-	table := &proxy.Table{Source: st, Tokens: tokens, Domain: o.Domain, Edge: proxy.LocalEdge}
-	var edgeTablesMu sync.Mutex
-	edgeTables := map[string]*proxy.Table{}
-	reloadTables := func() error {
-		if err := table.Reload(); err != nil {
-			return err
-		}
-		edgeTablesMu.Lock()
-		ets := slices.Collect(maps.Values(edgeTables))
-		edgeTablesMu.Unlock()
-		for _, et := range ets {
-			if err := et.Reload(); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := reloadTables(); err != nil {
-		return err
-	}
-	rn := &run.Runner{Dir: run.Dir, State: dir, Dataset: ds, Runtime: rt}
-
-	ln, err := listenUnix(socket, o.Group)
-	if err != nil {
-		return err
-	}
-	srv := &server.Server{
-		State: st, Domain: o.Domain, HTTPSPort: o.HTTPSPort, RoutesChanged: reloadTables, Tokens: tokens, Run: rn,
-		Credentials: credential.Store{Dir: filepath.Join(dir, "credentials")},
-		Units:       units.Dir, Zones: dns.Dir,
-		// Not self: the Nix package wraps cradle, for its PATH.
-		Cradle: filepath.Join(filepath.Dir(self), "cradle"),
-	}
-	if o.ModelKey != "" {
-		srv.Decider = decision.Anthropic{KeyFile: o.ModelKey}
-	}
-	edgeTableFor := func(edge string) (*proxy.Table, error) {
-		if edge == "" {
-			edge = proxy.RemoteEdge
-		}
-		if !conf.ValidName(edge) || edge == proxy.LocalEdge {
-			return nil, fmt.Errorf("invalid edge name %q", edge)
-		}
-		edgeTablesMu.Lock()
-		defer edgeTablesMu.Unlock()
-		if et, ok := edgeTables[edge]; ok {
-			return et, nil
-		}
-		et := &proxy.Table{
-			Source: st, Tokens: tokens, Edge: edge,
-			HostFunc: func(box, port string) (string, bool) { return srv.EndpointHost(edge, box, port) },
-		}
-		if err := et.Reload(); err != nil {
-			return nil, err
-		}
-		edgeTables[edge] = et
-		return et, nil
-	}
-	every(context.Background(), 5*time.Second, srv.SyncBoxFiles)
-	every(context.Background(), 5*time.Second, srv.SyncMCP)
-	every(context.Background(), server.MetricsEvery, srv.PollMetrics)
-	slog.Info("API listening", "socket", socket)
-	hs := &http.Server{Handler: srv.Handler(), ConnContext: server.ConnContext}
-	go func() { log.Fatal(hs.Serve(ln)) }()
-	go func() {
-		if err := rn.Supervised(srv.Recovered); err != nil {
-			slog.Error("asking supervisors", "err", err)
-		}
-	}()
-
-	dialBox := func(t proxy.Target) (net.Conn, error) { return rn.Dial(t.Box, t.Addr) }
-	bl, err := listenUnix(o.Broker, o.ProxyGroup)
-	if err != nil {
-		return err
-	}
-	slog.Info("proxy broker listening", "socket", o.Broker)
-	go func() { log.Fatal(proxy.ServeBroker(bl, table, dialBox, srv)) }()
-	if o.EdgeBroker != "" {
-		ebl, err := listenUnix(o.EdgeBroker, o.EdgeGroup)
-		if err != nil {
-			return err
-		}
-		slog.Info("edge broker listening", "socket", o.EdgeBroker)
-		go func() { log.Fatal(proxy.ServeBrokerFunc(ebl, edgeTableFor, dialBox)) }()
-	}
-
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
-	if err := srv.Sync(); err != nil {
-		// What runs is still served, and the next change tries again.
-		slog.Error("updating the units", "error", err)
-	}
-	if err := ready(); err != nil {
-		return err
-	}
-
-	// Boxes are their units' business; they outlive the daemon.
-	slog.Info("exiting", "signal", <-sigs)
-	return nil
 }
 
 func every(ctx context.Context, d time.Duration, fn func()) {

@@ -9,17 +9,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/archive"
 	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/credential"
+	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/run"
-	"github.com/makethisright/cradle/internal/state"
 )
 
 // An export file (see package archive) holds, after its manifest:
@@ -36,18 +36,18 @@ import (
 // export streams box {name} as an export file.
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if _, err := s.box(name); err != nil {
-		reply(w, nil, err)
+	if err := s.hasBox(name); err != nil {
+		httpapi.Reply(w, nil, err)
 		return
 	}
 	files, err := s.exportFiles(name, r.URL.Query().Get("credentials") == "yes")
 	if err != nil {
-		reply(w, nil, err)
+		httpapi.Reply(w, nil, err)
 		return
 	}
 	exp, err := s.Run.ExportBox(name)
 	if err != nil {
-		reply(w, nil, err)
+		httpapi.Reply(w, nil, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
@@ -82,15 +82,15 @@ type file struct {
 
 // exportFiles are the files of box name's export, all but its dataset.
 func (s *Server) exportFiles(name string, credentials bool) ([]file, error) {
-	objs, err := s.State.Objects()
+	st, err := s.Objects.Load()
 	if err != nil {
 		return nil, err
 	}
-	i := slices.IndexFunc(objs, func(o conf.Object) bool { return o.Kind == conf.KindBox && o.Name == name })
-	if i < 0 {
-		return nil, fmt.Errorf("no box %q", name)
+	o, err := st.Object(conf.KindBox, name)
+	if err != nil {
+		return nil, err
 	}
-	files := []file{{"box.ini", []byte(objs[i].String())}}
+	files := []file{{"box.ini", []byte(o.String())}}
 	routes, err := s.State.Exposed()
 	if err != nil {
 		return nil, err
@@ -229,7 +229,8 @@ func (s *Server) readBox(name string, r io.Reader) (*conf.Object, error) {
 		return nil, err
 	}
 	o := conf.Object{Kind: conf.KindBox, Name: name, Settings: settings}
-	return &o, s.State.Check(s.Run.InUse, func(objs state.Objects) error { return objs.Add(o) })
+	_, err = s.State.Check(s.Run.InUse, core.Change{Put: []conf.Object{o}})
+	return &o, err
 }
 
 // checkRoute checks an export's route as expose would have made it: at
@@ -252,20 +253,15 @@ func (s *Server) importable(name string) error {
 	if !conf.ValidFullName(name) {
 		return fmt.Errorf("invalid name %q", name)
 	}
-	if err := s.hasTenant(conf.TenantOf(name)); err != nil {
-		return err
-	}
-	objs, err := s.State.Objects()
+	st, err := s.Objects.Load()
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(objs, func(o conf.Object) bool { return o.Kind == conf.KindBox && o.Name == name }) {
-		return fmt.Errorf("box %s already exists", name)
-	}
-	if routes, err := s.State.Exposed(); err != nil {
+	if err := st.HasTenant(conf.TenantOf(name)); err != nil {
 		return err
-	} else if _, ok := routes[name]; ok {
-		return fmt.Errorf("%s is still exposed: cradle unexpose %s", name, name)
+	}
+	if _, err := st.Object(conf.KindBox, name); err == nil {
+		return fmt.Errorf("box %s already exists", name)
 	}
 	infos, err := s.Credentials.List(conf.TenantOf(name))
 	if err != nil {
@@ -280,8 +276,9 @@ func (s *Server) importable(name string) error {
 }
 
 // adopt saves what an imported box keeps outside its dataset: its
-// credentials, its route and, last, its settings, which make it a box.
-// notApplied is why the host doesn't follow what was saved.
+// credentials, its settings, which make it a box, and its route.
+// notApplied is why the host doesn't follow what was saved, or why the box has
+// no route.
 func (s *Server) adopt(decl conf.Object, route *proxy.Route, creds map[string][]byte) (notApplied, err error) {
 	name := decl.Name
 	sc := credential.Scope{Tenant: conf.TenantOf(name), Box: name}
@@ -297,21 +294,24 @@ func (s *Server) adopt(decl conf.Object, route *proxy.Route, creds map[string][]
 			return nil, err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if route != nil {
-		if err := s.State.SaveExposed(name, route); err != nil {
-			return nil, err
-		}
-		defer func() {
-			if err != nil {
-				s.State.SaveExposed(name, nil)
-			}
-		}()
+	_, after, err := core.Update(s.Objects, addNew(decl))
+	if after == nil {
+		return nil, err
 	}
-	ch, err := s.change(func(objs state.Objects) error { return objs.Add(decl) })
-	if ch != nil {
+	if route == nil {
 		return err, nil
 	}
-	return nil, err
+	exposeErr := s.Objects.View(func(st *core.State) error {
+		if _, err := st.Box(name); err != nil {
+			return err
+		}
+		return s.State.SaveExposed(name, route)
+	})
+	if exposeErr == nil {
+		exposeErr = s.notifyRoutes()
+	}
+	if exposeErr != nil {
+		exposeErr = fmt.Errorf("%w: the exposed ports: %w", core.ErrNotApplied, exposeErr)
+	}
+	return errors.Join(err, exposeErr), nil
 }

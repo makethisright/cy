@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -19,12 +18,16 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/lease"
 	"github.com/makethisright/cradle/internal/proxy"
 )
 
 // Store is the database.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db      *sql.DB
+	version int64 // of the objects (see core.State); only a transaction may use it
+}
 
 const schema = `
 CREATE TABLE tenants (
@@ -75,7 +78,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db}
+	s := &Store{db: db, version: 1}
 	if err := s.tx(create); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -132,15 +135,7 @@ func each(tx *sql.Tx, query string, fn func(*sql.Rows) error, args ...any) error
 	return rows.Err()
 }
 
-// Tenants lists the tenants, sorted.
-func (s *Store) Tenants() (out []string, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
-		out, err = tenants(tx)
-		return err
-	})
-	return out, err
-}
-
+// tenants lists the tenants, sorted.
 func tenants(tx *sql.Tx) (out []string, err error) {
 	err = each(tx, `SELECT name FROM tenants ORDER BY name`, func(r *sql.Rows) error {
 		var name string
@@ -151,69 +146,12 @@ func tenants(tx *sql.Tx) (out []string, err error) {
 	return out, err
 }
 
-// AddTenant adds tenant name.
-func (s *Store) AddTenant(name string) error {
-	if !conf.ValidName(name) {
-		return fmt.Errorf("invalid name %q", name)
-	}
-	return s.tx(func(tx *sql.Tx) error {
-		all, err := tenants(tx)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(all, name) {
-			return fmt.Errorf("tenant %s already exists", name)
-		}
-		return addTenant(tx, name)
-	})
-}
-
 func addTenant(tx *sql.Tx, name string) error {
 	_, err := tx.Exec(`INSERT INTO tenants (name) VALUES (?) ON CONFLICT DO NOTHING`, name)
 	return err
 }
 
-// RemoveTenant removes tenant name, which must have no objects.
-func (s *Store) RemoveTenant(name string) error {
-	if name == conf.DefaultTenant {
-		return fmt.Errorf("tenant %s always exists", name)
-	}
-	return s.tx(func(tx *sql.Tx) error {
-		objs, err := objects(tx)
-		if err != nil {
-			return err
-		}
-		var in []string
-		for _, o := range objs {
-			if conf.TenantOf(o.Name) == name {
-				in = append(in, conf.Label(o.Kind, o.Name))
-			}
-		}
-		if len(in) > 0 {
-			return fmt.Errorf("tenant %s has %s", name, strings.Join(in, ", "))
-		}
-		res, err := tx.Exec(`DELETE FROM tenants WHERE name = ?`, name)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return fmt.Errorf("no tenant %q", name)
-		}
-		return nil
-	})
-}
-
-// Objects lists every object, sorted by kind and name.
-func (s *Store) Objects() (out []conf.Object, err error) {
-	err = s.tx(func(tx *sql.Tx) error {
-		out, err = objects(tx)
-		return err
-	})
-	return out, err
-}
-
+// objects lists every object, sorted by kind and name.
 func objects(tx *sql.Tx) (out []conf.Object, err error) {
 	err = each(tx, `SELECT o.kind, o.name, s.key, s.value FROM objects o LEFT JOIN settings s USING (kind, name)
 		ORDER BY o.kind, o.name, s.position`, func(r *sql.Rows) error {
@@ -234,7 +172,7 @@ func objects(tx *sql.Tx) (out []conf.Object, err error) {
 }
 
 func saveObject(tx *sql.Tx, o conf.Object) error {
-	if err := removeObject(tx, keyOf(o)); err != nil {
+	if err := removeObject(tx, o.Key()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO objects (kind, name, tenant) VALUES (?, ?, ?)`, o.Kind, o.Name, conf.TenantOf(o.Name)); err != nil {
@@ -248,25 +186,36 @@ func saveObject(tx *sql.Tx, o conf.Object) error {
 	return nil
 }
 
-func removeObject(tx *sql.Tx, k Key) error {
+func removeObject(tx *sql.Tx, k conf.Key) error {
 	_, err := tx.Exec(`DELETE FROM objects WHERE kind = ? AND name = ?`, k.Kind, k.Name)
 	return err
 }
 
-// Load returns the objects that can be used, with their leases, and why the
-// others can't.
-func (s *Store) Load() (c *conf.Config, probs []conf.Problem, err error) {
+// Load returns what is saved.
+func (s *Store) Load() (st *core.State, err error) {
 	err = s.tx(func(tx *sql.Tx) error {
-		objs, err := objects(tx)
-		if err != nil {
-			return err
-		}
-		c, probs = conf.Build(objs)
-		held, err := leases(tx)
-		held.Read(c)
+		st, err = s.load(tx)
 		return err
 	})
-	return c, probs, err
+	return st, err
+}
+
+func (s *Store) load(tx *sql.Tx) (*core.State, error) {
+	st := &core.State{Version: s.version}
+	var err error
+	if st.Tenants, err = tenants(tx); err != nil {
+		return nil, err
+	}
+	if st.Objects, err = objects(tx); err != nil {
+		return nil, err
+	}
+	held, err := leases(tx)
+	if err != nil {
+		return nil, err
+	}
+	st.Config, st.Problems = conf.Build(st.Objects)
+	held.Read(st.Config)
+	return st, nil
 }
 
 // Live reports whether the owner of a lease still uses it, although it may
@@ -275,16 +224,14 @@ type Live func(kind, name string) bool
 
 // Assign is Load that first gives every object its leases, and frees
 // those that nothing uses.
-func (s *Store) Assign(live Live) (c *conf.Config, probs []conf.Problem, err error) {
+func (s *Store) Assign(live Live) (st *core.State, err error) {
 	err = s.tx(func(tx *sql.Tx) error {
-		objs, err := objects(tx)
-		if err != nil {
+		if st, err = s.load(tx); err != nil {
 			return err
 		}
-		c, probs = conf.Build(objs)
-		return assign(tx, c, live)
+		return assign(tx, st.Config, live)
 	})
-	return c, probs, err
+	return st, err
 }
 
 func assign(tx *sql.Tx, c *conf.Config, live Live) error {
@@ -349,152 +296,146 @@ func saveLeases(tx *sql.Tx, before, after lease.Pools) error {
 	return nil
 }
 
-// Key is what an object goes by.
-type Key struct{ Kind, Name string }
+// Change saves c, and gives the objects their leases. It saves nothing if an
+// object that c changes can't be used, or if another one no longer can.
+func (s *Store) Change(live Live, c core.Change) (*core.Event, error) {
+	return s.change(live, c, nil)
+}
 
-func keyOf(o conf.Object) Key { return Key{o.Kind, o.Name} }
-
-// Objects is every object, as a change sees and edits them (see
-// Store.Change).
-type Objects map[Key]conf.Object
-
-// Get returns object kind/name.
-func (objs Objects) Get(kind, name string) (conf.Object, error) {
-	o, ok := objs[Key{kind, name}]
-	if !ok {
-		return o, fmt.Errorf("no %s", conf.Label(kind, name))
+// Check returns what Change would, but saves nothing.
+func (s *Store) Check(live Live, c core.Change) (*core.Event, error) {
+	undo := errors.New("undo")
+	var ev *core.Event
+	if _, err := s.change(live, c, func(_ *sql.Tx, e *core.Event) error { ev = e; return undo }); err != undo {
+		return nil, err
 	}
-	return o, nil
-}
-
-// Add adds o, which must not exist yet.
-func (objs Objects) Add(o conf.Object) error {
-	if _, ok := objs[keyOf(o)]; ok {
-		return fmt.Errorf("%s already exists", conf.Label(o.Kind, o.Name))
-	}
-	objs[keyOf(o)] = o
-	return nil
-}
-
-// Put replaces o.
-func (objs Objects) Put(o conf.Object) { objs[keyOf(o)] = o }
-
-// Remove removes object kind/name.
-func (objs Objects) Remove(kind, name string) error {
-	if _, err := objs.Get(kind, name); err != nil {
-		return err
-	}
-	delete(objs, Key{kind, name})
-	return nil
-}
-
-func (objs Objects) build() (*conf.Config, []conf.Problem) {
-	return conf.Build(slices.SortedFunc(maps.Values(objs), func(a, b conf.Object) int {
-		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
-	}))
-}
-
-// Change is what Store.Change did: the objects that can be used before and
-// after it, with their leases, and why the others can't.
-type Change struct {
-	Before, After *conf.Config
-	Problems      []conf.Problem
-}
-
-// Change saves what fn does to the objects, and gives them their leases. It
-// saves nothing if fn fails, if an object that fn changed can't be used, or
-// if another one no longer can.
-func (s *Store) Change(live Live, fn func(Objects) error) (*Change, error) {
-	return s.change(live, fn, nil)
-}
-
-// Check fails if Change would, but saves nothing.
-func (s *Store) Check(live Live, fn func(Objects) error) error {
-	ok := errors.New("ok")
-	if _, err := s.change(live, fn, func(*sql.Tx) error { return ok }); err != ok {
-		return err
-	}
-	return nil
+	return ev, nil
 }
 
 // change is Change, except that then, if it isn't nil, runs last in the same
 // transaction. If it fails, nothing is saved.
-func (s *Store) change(live Live, fn func(Objects) error, then func(*sql.Tx) error) (*Change, error) {
-	ch := &Change{}
+func (s *Store) change(live Live, c core.Change, then func(*sql.Tx, *core.Event) error) (*core.Event, error) {
+	ev := &core.Event{Change: c}
 	err := s.tx(func(tx *sql.Tx) error {
-		list, err := objects(tx)
-		if err != nil {
+		var err error
+		if ev.Before, err = s.load(tx); err != nil {
 			return err
 		}
-		before := Objects{}
-		for _, o := range list {
-			before[keyOf(o)] = o
+		if c.Version != 0 && c.Version != ev.Before.Version {
+			return core.ErrChanged
 		}
-		after := maps.Clone(before)
-		if err := fn(after); err != nil {
+		if ev.After, err = changed(ev.Before, c); err != nil {
 			return err
-		}
-		changed := map[Key]bool{}
-		for k, o := range after {
-			if old, ok := before[k]; !ok || !reflect.DeepEqual(old, o) {
-				changed[k] = true
-			}
 		}
 
-		held, err := leases(tx)
-		if err != nil {
-			return err
-		}
-		var oldProbs []conf.Problem
-		ch.Before, oldProbs = before.build()
-		held.Read(ch.Before)
-		ch.After, ch.Problems = after.build()
-		for _, p := range ch.Problems {
-			if changed[Key{p.Kind, p.Name}] {
-				return p
-			}
-		}
-		for _, p := range ch.Problems {
-			if !slices.ContainsFunc(oldProbs, func(old conf.Problem) bool { return old.Kind == p.Kind && old.Name == p.Name }) {
-				return fmt.Errorf("this would break %w", p)
-			}
-		}
-
-		all, err := tenants(tx)
-		if err != nil {
-			return err
-		}
-		var goneBoxes []string
-		for k := range before {
-			if _, ok := after[k]; !ok {
-				if err := removeObject(tx, k); err != nil {
-					return err
-				}
-				if k.Kind == conf.KindBox {
-					goneBoxes = append(goneBoxes, k.Name)
-				}
-			}
-		}
-		for k := range changed {
-			if t := conf.TenantOf(k.Name); !slices.Contains(all, t) {
-				return fmt.Errorf("no tenant %q", t)
-			}
-			if err := saveObject(tx, after[k]); err != nil {
+		for _, name := range c.AddTenants {
+			if err := addTenant(tx, name); err != nil {
 				return err
 			}
 		}
-		if err := forget(tx, ch.After, goneBoxes); err != nil {
+		var goneBoxes []string
+		for _, k := range c.Remove {
+			if err := removeObject(tx, k); err != nil {
+				return err
+			}
+			if k.Kind == conf.KindBox {
+				goneBoxes = append(goneBoxes, k.Name)
+			}
+		}
+		for _, o := range c.Put {
+			if err := saveObject(tx, o); err != nil {
+				return err
+			}
+		}
+		if err := forget(tx, ev.After.Config, goneBoxes); err != nil {
 			return err
 		}
-		if err := assign(tx, ch.After, live); err != nil || then == nil {
+		for _, name := range c.RemoveTenants {
+			if _, err := tx.Exec(`DELETE FROM tenants WHERE name = ?`, name); err != nil {
+				return err
+			}
+		}
+		if err := assign(tx, ev.After.Config, live); err != nil {
 			return err
 		}
-		return then(tx)
+		if then != nil {
+			if err := then(tx, ev); err != nil {
+				return err
+			}
+		}
+		s.version = ev.After.Version
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return ch, nil
+	return ev, nil
+}
+
+// changed is the state after c, without the leases, or why c can't be made.
+func changed(before *core.State, c core.Change) (*core.State, error) {
+	after := &core.State{Version: before.Version + 1, Tenants: slices.Clone(before.Tenants)}
+	for _, name := range c.AddTenants {
+		if !conf.ValidName(name) {
+			return nil, fmt.Errorf("invalid name %q", name)
+		}
+		if slices.Contains(after.Tenants, name) {
+			return nil, fmt.Errorf("tenant %s already exists", name)
+		}
+		after.Tenants = append(after.Tenants, name)
+	}
+	slices.Sort(after.Tenants)
+
+	objs := map[conf.Key]conf.Object{}
+	for _, o := range before.Objects {
+		objs[o.Key()] = o
+	}
+	for _, k := range c.Remove {
+		if _, ok := objs[k]; !ok {
+			return nil, fmt.Errorf("no %s", conf.Label(k.Kind, k.Name))
+		}
+		delete(objs, k)
+	}
+	for _, o := range c.Put {
+		objs[o.Key()] = o
+	}
+	after.Objects = slices.SortedFunc(maps.Values(objs), func(a, b conf.Object) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
+	})
+	after.Config, after.Problems = conf.Build(after.Objects)
+	for _, o := range c.Put {
+		if err := after.Problem(o.Kind, o.Name); err != nil {
+			return nil, err
+		}
+		if err := after.HasTenant(conf.TenantOf(o.Name)); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range after.Problems {
+		if before.Problem(p.Kind, p.Name) == nil {
+			return nil, fmt.Errorf("this would break %w", p)
+		}
+	}
+
+	for _, name := range c.RemoveTenants {
+		if name == conf.DefaultTenant {
+			return nil, fmt.Errorf("tenant %s always exists", name)
+		}
+		if err := after.HasTenant(name); err != nil {
+			return nil, err
+		}
+		var in []string
+		for _, o := range after.Objects {
+			if conf.TenantOf(o.Name) == name {
+				in = append(in, conf.Label(o.Kind, o.Name))
+			}
+		}
+		if len(in) > 0 {
+			return nil, fmt.Errorf("tenant %s has %s", name, strings.Join(in, ", "))
+		}
+		after.Tenants = slices.DeleteFunc(after.Tenants, func(t string) bool { return t == name })
+	}
+	return after, nil
 }
 
 // Exposed returns the exposed ports of each box, by full name.

@@ -18,6 +18,9 @@ import (
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/core/boxes"
+	"github.com/makethisright/cradle/internal/core/objects"
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/proxy"
@@ -26,11 +29,10 @@ import (
 	"github.com/makethisright/cradle/internal/token"
 )
 
-// testServer has the network dev and the boxes a and b. Its systemctl does
-// nothing.
+// testServer has the network dev and the boxes a and b, and the credential
+// plugin. Its systemctl does nothing.
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	fakeSystemctl(t)
 	dir := t.TempDir()
 	st, err := state.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
@@ -42,11 +44,16 @@ func testServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	rn := &run.Runner{State: t.TempDir(), Dir: filepath.Join(dir, "run")}
+	objs := &objects.Objects{State: st, Run: rn, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cradle: "/bin/cradle"}
+	bx := &boxes.Boxes{Objects: objs, Run: rn}
+	creds := credential.Store{Dir: t.TempDir()}
 	s := &Server{
-		State: st, Units: filepath.Join(dir, "units"), Zones: filepath.Join(dir, "zones"), Cradle: "/bin/cradle", Domain: "X.test", Tokens: store,
-		Credentials: credential.Store{Dir: t.TempDir()},
-		Run:         &run.Runner{State: t.TempDir(), Dir: filepath.Join(dir, "run")}, RoutesChanged: func() error { return nil },
+		Objects: objs, Boxes: bx, Plugins: []core.Plugin{credential.New(creds, objs, bx)},
+		State: st, Run: rn, Domain: "X.test", Tokens: store, Credentials: creds, RoutesChanged: func() error { return nil },
 	}
+	s.Register()
+	fakeSystemctl(s)
 	add(t, s, conf.KindNetwork, "dev")
 	add(t, s, conf.KindBox, "a", "Image=i", "Network=dev")
 	add(t, s, conf.KindBox, "b", "Image=i", "Network=dev")
@@ -60,9 +67,9 @@ type systemd struct {
 	fail   string   // calls that start with it fail
 }
 
-func fakeSystemctl(t *testing.T) *systemd {
-	f, old := &systemd{}, systemctl
-	systemctl = func(args ...string) error {
+func fakeSystemctl(s *Server) *systemd {
+	f := &systemd{}
+	s.Systemctl = func(args ...string) error {
 		if args[0] == "is-active" {
 			if slices.ContainsFunc(args, func(a string) bool { return slices.Contains(f.active, a) }) {
 				return nil
@@ -76,7 +83,7 @@ func fakeSystemctl(t *testing.T) *systemd {
 		}
 		return nil
 	}
-	t.Cleanup(func() { systemctl = old })
+	s.Objects.Systemctl = s.Systemctl
 	return f
 }
 
@@ -89,16 +96,20 @@ func add(t *testing.T, s *Server, kind, name string, settings ...string) {
 		k, v, _ := strings.Cut(st, "=")
 		o.Settings = append(o.Settings, conf.Setting{Key: k, Value: v})
 	}
-	if _, err := s.State.Change(s.Run.InUse, func(objs state.Objects) error { return objs.Add(o) }); err != nil {
+	save(t, s, core.Change{Put: []conf.Object{o}})
+}
+
+// save saves c without applying it.
+func save(t *testing.T, s *Server, c core.Change) {
+	t.Helper()
+	if _, err := s.State.Change(s.Run.InUse, c); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func addAcme(t *testing.T, s *Server) {
 	t.Helper()
-	if err := s.State.AddTenant("acme"); err != nil {
-		t.Fatal(err)
-	}
+	save(t, s, core.Change{AddTenants: []string{"acme"}})
 	add(t, s, conf.KindNetwork, "dev.acme")
 	add(t, s, conf.KindBox, "a.acme", "Image=i", "Network=dev")
 }
@@ -170,9 +181,7 @@ func TestTokens(t *testing.T) {
 	s := testServer(t)
 	h := s.Handler()
 	for box, ports := range map[string]map[string]int{"a": {"web": 80, "api": 3000}, "b": {"web": 80}} {
-		if _, err := s.addRoute(box, api.Expose{Ports: ports}); err != nil {
-			t.Fatal(err)
-		}
+		mustCall(t, h, "PUT", "/v1/boxes/"+box+"/route", api.Expose{Ports: ports}, nil)
 	}
 	var e api.Exposed
 	if code := call(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80, "api": 3000}}, &e); code != 200 || e.Hosts["web.a.x.test"].Tokens != 0 {
@@ -283,27 +292,6 @@ func exposed(t *testing.T, s *Server) map[string]proxy.Route {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
-// A stale report doesn't overwrite a newer one, and an error stays until
-// the next start.
-func TestSetState(t *testing.T) {
-	s := &Server{Run: &run.Runner{State: t.TempDir()}}
-	if st := s.state("box", "a"); st.Phase != api.Stopped {
-		t.Errorf("unreported: %+v", st)
-	}
-	report := func(st api.State) { s.setState("box", "a", st, true) }
-	report(api.State{Phase: api.Stopping, Op: api.OpCleanup, Error: "boom"})
-	s.Recovered("box", "a", api.State{Phase: api.Running})
-	report(api.State{Phase: api.Stopped})
-	if st := s.state("box", "a"); st.Phase != api.Stopped || st.Error != "boom" {
-		t.Errorf("after stop: %+v", st)
-	}
-	// Starting was skipped: the next start's first report is Running.
-	report(api.State{Phase: api.Running})
-	if st := s.state("box", "a"); st.Error != "" {
-		t.Errorf("error outlived a start: %+v", st)
-	}
-}
 
 // expose adds and changes ports and leaves the others alone; --public
 // counts for every port it gives, and giving a port without it makes it

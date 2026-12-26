@@ -7,6 +7,7 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 )
 
 func request1(box string, names ...string) api.Request {
@@ -22,17 +23,10 @@ func addRequest(t *testing.T, s *Store, r api.Request) api.Request {
 	return r
 }
 
-// setRoutes changes what the network name routes.
-func setRoutes(t *testing.T, s *Store, name string, routes ...string) {
+// routes changes what the network dev routes.
+func routes(t *testing.T, s *Store, routes ...string) core.Change {
 	t.Helper()
-	if _, err := s.Change(none, func(objs Objects) error {
-		o, err := objs.Get(conf.KindNetwork, name)
-		o.Set("Route", routes...)
-		objs.Put(o)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	return with(t, s, conf.KindNetwork, "dev", "Route", routes...)
 }
 
 func TestRequests(t *testing.T) {
@@ -47,12 +41,7 @@ func TestRequests(t *testing.T) {
 	}
 
 	approve := func(id int64) error {
-		_, err := s.Approve(none, id, "me", "fine", func(objs Objects) error {
-			o, err := objs.Get(conf.KindNetwork, "dev")
-			o.Set("Route", append(o.Get("Route"), "a.com service:direct", "b.com service:direct")...)
-			objs.Put(o)
-			return err
-		})
+		_, err := s.Approve(none, id, "me", "fine", routes(t, s, "default service:direct", "a.com service:direct", "b.com service:direct"))
 		return err
 	}
 	// Neither the routes nor the decision is saved without the other.
@@ -82,16 +71,14 @@ func TestRequests(t *testing.T) {
 
 	// An approval ends with its route, also if the name then goes to another
 	// service.
-	setRoutes(t, s, "dev", "default service:direct", "b.com service:direct")
-	setRoutes(t, s, "dev", "default service:direct", "b.com service:direct", "a.com service:direct")
+	change(t, s, routes(t, s, "default service:direct", "b.com service:direct"))
+	change(t, s, routes(t, s, "default service:direct", "b.com service:direct", "a.com service:direct"))
 	if ok, _ := s.Approvals(); len(ok) != 1 || ok[0].Name != "b.com" {
 		t.Errorf("approvals %+v", ok)
 	}
 
 	// The requests go with the box, and the approvals stay with the network.
-	if _, err := s.Change(none, func(objs Objects) error { return objs.Remove(conf.KindBox, "web") }); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, remove(conf.KindBox, "web"))
 	if all, _ := s.Requests(); len(all) != 0 {
 		t.Errorf("left %+v", all)
 	}
@@ -142,9 +129,7 @@ func TestRequestLimits(t *testing.T) {
 
 func TestPolicy(t *testing.T) {
 	s := open(t, nil)
-	if err := s.AddTenant("lab"); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, core.Change{AddTenants: []string{"lab"}})
 	if p, err := s.Policy("lab"); p != nil || err != nil {
 		t.Errorf("%+v, %v", p, err)
 	}
@@ -157,12 +142,8 @@ func TestPolicy(t *testing.T) {
 		}
 	}
 	// A later tenant of the same name doesn't get it.
-	if err := s.RemoveTenant("lab"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddTenant("lab"); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, core.Change{RemoveTenants: []string{"lab"}})
+	change(t, s, core.Change{AddTenants: []string{"lab"}})
 	if p, err := s.Policy("lab"); p != nil || err != nil {
 		t.Errorf("kept %+v, %v", p, err)
 	}

@@ -15,8 +15,8 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/driver"
-	"github.com/makethisright/cradle/internal/state"
 )
 
 // listenRuntime runs the boxes in up, whose sockets are in dir.
@@ -174,9 +174,7 @@ func TestSyncMCP(t *testing.T) {
 	if s.SyncMCP(); !answers("a") {
 		t.Error("a restarted box has no server")
 	}
-	if _, err := s.State.Change(s.Run.InUse, func(objs state.Objects) error { return objs.Remove(conf.KindBox, "b") }); err != nil {
-		t.Fatal(err)
-	}
+	save(t, s, core.Change{Remove: []conf.Key{{Kind: conf.KindBox, Name: "b"}}})
 	if s.SyncMCP(); answers("b") {
 		t.Error("a removed box has a server")
 	}

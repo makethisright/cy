@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/token"
 )
 
@@ -40,12 +41,12 @@ type source struct {
 	exposed map[string]Route
 }
 
-func (s *source) Load() (*conf.Config, []conf.Problem, error) {
+func (s *source) Load() (*core.State, error) {
 	c := &conf.Config{Boxes: map[string]*conf.Box{}}
 	for i, b := range s.boxes {
 		c.Boxes[b] = &conf.Box{Name: b, Address: netip.AddrFrom4([4]byte{10, 44, 0, byte(3 + i)})}
 	}
-	return c, nil, nil
+	return &core.State{Config: c}, nil
 }
 
 func (s *source) Exposed() (map[string]Route, error) { return s.exposed, nil }

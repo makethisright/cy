@@ -21,6 +21,11 @@ type Object struct {
 	Settings []Setting `json:"settings"`
 }
 
+// Key is what an object goes by.
+type Key struct{ Kind, Name string }
+
+func (o Object) Key() Key { return Key{o.Kind, o.Name} }
+
 // String is o in the format that Parse reads.
 func (o Object) String() string {
 	var b strings.Builder

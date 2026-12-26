@@ -63,13 +63,11 @@ func TestExportImport(t *testing.T) {
 	s := testServer(t)
 	s.Run.Dataset = "tank"
 	h := s.Handler()
-	systemd := fakeSystemctl(t)
+	systemd := fakeSystemctl(s)
 
 	imgPath := writeImageRecord(t, s, "a", box.Record{Name: "a", Image: "i", MachineID: "0123456789abcdef0123456789abcdef"})
 	log := fakeHost(t, imgPath)
-	if _, err := s.addRoute("a", api.Expose{Ports: map[string]int{"web": 80}, Public: true}); err != nil {
-		t.Fatal(err)
-	}
+	mustCall(t, h, "PUT", "/v1/boxes/a/route", api.Expose{Ports: map[string]int{"web": 80}, Public: true}, nil)
 	s.Credentials.Set(credential.Scope{Tenant: "default", Box: "a"}, "ssh", []byte("secret"))
 
 	export := func(query string) []byte {
@@ -94,7 +92,7 @@ func TestExportImport(t *testing.T) {
 	if b := s.Run.Image("c"); b == nil || b.Name != "c" || b.MachineID == "" || b.MachineID == "0123456789abcdef0123456789abcdef" {
 		t.Errorf("image record %+v", b)
 	}
-	if _, err := s.box("c"); err != nil {
+	if err := s.hasBox("c"); err != nil {
 		t.Error(err)
 	}
 	if data, _, _ := s.Credentials.For("default", "c", "ssh"); string(data) != "secret" {
@@ -145,7 +143,7 @@ func TestExportImport(t *testing.T) {
 			t.Errorf("imported with %q", query)
 		}
 	}
-	if _, err := s.box("e"); err == nil {
+	if err := s.hasBox("e"); err == nil {
 		t.Error("a failed import left its box")
 	}
 
@@ -154,7 +152,7 @@ func TestExportImport(t *testing.T) {
 	if code, body := importAs(withCreds, "name=f"); code != 500 || !strings.Contains(body, "saved, but not applied") {
 		t.Errorf("import that wasn't applied: %d %s", code, body)
 	}
-	if _, err := s.box("f"); err != nil || s.Run.Image("f") == nil {
+	if err := s.hasBox("f"); err != nil || s.Run.Image("f") == nil {
 		t.Errorf("import that wasn't applied: %v", err)
 	}
 }

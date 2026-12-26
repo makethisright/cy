@@ -38,11 +38,12 @@ const mcpInstructions = `This box reaches only the DNS names that its network ha
 func (s *Server) SyncMCP() {
 	s.mcpMu.Lock()
 	defer s.mcpMu.Unlock()
-	c, _, err := s.State.Load()
+	st, err := s.Objects.Load()
 	if err != nil {
 		slog.Error("MCP servers", "error", err)
 		return
 	}
+	c := st.Config
 	if s.mcpFor == nil {
 		s.mcpFor = map[string]net.Listener{}
 	}
@@ -231,10 +232,15 @@ func addTool[In, Out any](srv *mcp.Server, calls chan struct{}, t *mcp.Tool, fn 
 }
 
 func (s *Server) accessOf(box string) (accessResult, error) {
-	c, b, err := s.loadBox(box)
+	st, err := s.Objects.Load()
 	if err != nil {
 		return accessResult{}, err
 	}
+	b, err := st.Box(box)
+	if err != nil {
+		return accessResult{}, err
+	}
+	c := st.Config
 	requests, err := s.State.Requests()
 	if err != nil {
 		return accessResult{}, err

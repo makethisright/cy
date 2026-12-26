@@ -1,0 +1,142 @@
+// Package boxes is core.Boxes. It keeps what the boxes' supervisors report, and
+// reaches into the boxes that run.
+package boxes
+
+import (
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/makethisright/cradle/internal/api"
+	"github.com/makethisright/cradle/internal/box"
+	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/driver"
+	"github.com/makethisright/cradle/internal/run"
+)
+
+// Boxes is core.Boxes.
+type Boxes struct {
+	Objects core.Objects
+	Run     *run.Runner
+
+	addFiles []func(box string) ([]core.File, error)
+	describe []func([]api.Box) error
+
+	syncMu sync.Mutex // serializes SyncFiles
+
+	mu     sync.Mutex
+	states map[string]api.State // by box, as supervisors report them
+	// files is what SyncFiles last wrote into each running box, by box and
+	// path; a box that starts or stops loses its entry.
+	files map[string]map[string]write
+}
+
+// List lists the boxes of tenant, or every box if tenant is "".
+func (b *Boxes) List(tenant string) ([]api.Box, error) {
+	st, err := b.Objects.Load()
+	if err != nil {
+		return nil, err
+	}
+	out := []api.Box{}
+	for _, name := range slices.Sorted(maps.Keys(st.Config.Boxes)) {
+		if tenant != "" && conf.TenantOf(name) != tenant {
+			continue
+		}
+		c := st.Config.Boxes[name]
+		v := api.Box{Name: name, Image: c.Workload.Image, Network: c.Network, State: b.State(name)}
+		if c.Address.IsValid() {
+			v.IP = c.Address.String()
+		}
+		out = append(out, v)
+	}
+	for _, fn := range b.describe {
+		if err := fn(out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (b *Boxes) Describe(fn func([]api.Box) error) { b.describe = append(b.describe, fn) }
+
+// Report takes a supervisor's word for what its box is doing.
+func (b *Boxes) Report(name string, st api.State) { b.setState(name, st, true) }
+
+// Recovered takes a state the daemon asked a supervisor for when it
+// started (see run.Runner.Supervised). A report that arrived meanwhile is
+// newer, so it wins.
+func (b *Boxes) Recovered(_, name string, st api.State) { b.setState(name, st, false) }
+
+// setState records st for box name; a recovered one only if there is none yet.
+// An Error stays while the box stops, until it starts again.
+func (b *Boxes) setState(name string, st api.State, reported bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.states == nil {
+		b.states = map[string]api.State{}
+	}
+	old, ok := b.states[name]
+	if ok && !reported {
+		return
+	}
+	if st.Error == "" && (st.Phase == api.Stopping || st.Phase == api.Stopped) {
+		st.Error = old.Error
+	}
+	if st.Phase != old.Phase {
+		delete(b.files, name) // a new run has a new /run
+		slog.Info("state", "kind", conf.KindBox, "name", name, "phase", st.Phase, "error", st.Error)
+	}
+	b.states[name] = st
+}
+
+// State is box name's last reported state. One no supervisor has spoken for is
+// stopped, unless its runtime says it runs: a box started before its
+// supervisor could report.
+func (b *Boxes) State(name string) api.State {
+	b.mu.Lock()
+	st, ok := b.states[name]
+	b.mu.Unlock()
+	if ok {
+		return st
+	}
+	if rt, _ := b.Run.Running(name); rt != nil {
+		return api.State{Phase: api.Running}
+	}
+	return api.State{Phase: api.Stopped}
+}
+
+func (b *Boxes) Image(name string) *box.Record { return b.Run.Image(name) }
+
+func (b *Boxes) Metrics(name string) (m api.Metrics, err error) {
+	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {
+		m, err = rt.Metrics(vm)
+		return err
+	})
+	return m, err
+}
+
+func (b *Boxes) BalloonInfo(name string) (info driver.BalloonInfo, err error) {
+	err = b.reach(name, func(rt driver.Runtime, vm *driver.Machine) (err error) {
+		info, err = rt.BalloonInfo(vm)
+		return err
+	})
+	return info, err
+}
+
+func (b *Boxes) ResizeBalloon(name string, bytes uint64) error {
+	return b.reach(name, func(rt driver.Runtime, vm *driver.Machine) error { return rt.ResizeBalloon(vm, bytes) })
+}
+
+// reach calls fn with what reaches box name, if it runs.
+func (b *Boxes) reach(name string, fn func(driver.Runtime, *driver.Machine) error) error {
+	rt, vm := b.Run.Running(name)
+	if rt == nil {
+		return fmt.Errorf("%s: %w", name, core.ErrNotRunning)
+	}
+	return fn(rt, vm)
+}
+
+var _ core.Boxes = (*Boxes)(nil)

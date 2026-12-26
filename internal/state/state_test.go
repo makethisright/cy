@@ -10,10 +10,44 @@ import (
 	"testing"
 
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/proxy"
 )
 
 func none(string, string) bool { return false }
+
+func load(t *testing.T, s *Store) *core.State {
+	t.Helper()
+	st, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func change(t *testing.T, s *Store, c core.Change) *core.Event {
+	t.Helper()
+	ev, err := s.Change(none, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+// with changes object kind/name to have values for key.
+func with(t *testing.T, s *Store, kind, name, key string, values ...string) core.Change {
+	t.Helper()
+	o, err := load(t, s).Object(kind, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Set(key, values...)
+	return core.Change{Put: []conf.Object{o}}
+}
+
+func remove(kind, name string) core.Change {
+	return core.Change{Remove: []conf.Key{{Kind: kind, Name: name}}}
+}
 
 var objs = []conf.Object{
 	{Kind: conf.KindNetwork, Name: "dev", Settings: []conf.Setting{{Key: "Route", Value: "default service:direct"}}},
@@ -46,7 +80,7 @@ func open(t *testing.T, objs []conf.Object) *Store {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Assign(none); err != nil {
+	if _, err := s.Assign(none); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -61,17 +95,15 @@ func TestReopen(t *testing.T) {
 	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("database: %v, %v", fi.Mode(), err)
 	}
-	if err := s.AddTenant("lab"); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, core.Change{AddTenants: []string{"lab"}})
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if s, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Tenants(); err != nil || !slices.Equal(got, []string{"default", "lab"}) {
-		t.Errorf("tenants %v, %v", got, err)
+	if got := load(t, s).Tenants; !slices.Equal(got, []string{"default", "lab"}) {
+		t.Errorf("tenants %v", got)
 	}
 	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
 		t.Fatal(err)
@@ -84,50 +116,48 @@ func TestReopen(t *testing.T) {
 
 func TestChange(t *testing.T) {
 	s := open(t, objs)
-	add := func(kind, name string, settings ...conf.Setting) func(Objects) error {
-		return func(objs Objects) error { return objs.Add(conf.Object{Kind: kind, Name: name, Settings: settings}) }
+	add := func(kind, name string, settings ...conf.Setting) core.Change {
+		return core.Change{Put: []conf.Object{{Kind: kind, Name: name, Settings: settings}}}
 	}
 	dev := conf.Setting{Key: "Network", Value: "dev"}
 
-	ch, err := s.Change(none, add(conf.KindBox, "new", dev))
-	if err != nil {
-		t.Fatal(err)
+	ev := change(t, s, add(conf.KindBox, "new", dev))
+	if ev.Before.Config.Boxes["new"] != nil || ev.After.Config.Boxes["new"].Address.String() != "10.44.0.4" {
+		t.Errorf("new box: %+v", ev.After.Config.Boxes["new"])
 	}
-	if ch.Before.Boxes["new"] != nil || ch.After.Boxes["new"].Address.String() != "10.44.0.4" {
-		t.Errorf("new box: %+v", ch.After.Boxes["new"])
+	before := load(t, s)
+	if !reflect.DeepEqual(before, ev.After) {
+		t.Errorf("Change returned %+v, but saved %+v", ev.After, before)
 	}
-	before, _ := s.Objects()
+	stale := add(conf.KindBox, "late", dev)
+	stale.Version = ev.Before.Version
 	for name, tc := range map[string]struct {
-		fn   func(Objects) error
+		c    core.Change
 		want string
 	}{
-		"exists":     {add(conf.KindBox, "web", dev), "box web already exists"},
 		"no tenant":  {add(conf.KindNetwork, "dev.nope"), `no tenant "nope"`},
 		"invalid":    {add(conf.KindBox, "x"), "box x: needs Network="},
 		"unknown":    {add("router", "x"), "unknown kind"},
 		"bad name":   {add(conf.KindBox, "../x", dev), "invalid name"},
-		"no object":  {func(objs Objects) error { return objs.Remove(conf.KindBox, "nope") }, "no box nope"},
-		"dependency": {func(objs Objects) error { return objs.Remove(conf.KindNetwork, "dev") }, "this would break box new: network dev: not usable"},
+		"no object":  {remove(conf.KindBox, "nope"), "no box nope"},
+		"dependency": {remove(conf.KindNetwork, "dev"), "this would break box new: network dev: not usable"},
+		"stale":      {stale, core.ErrChanged.Error()},
 	} {
-		if _, err := s.Change(none, tc.fn); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := s.Change(none, tc.c); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
 	}
-	if after, _ := s.Objects(); !reflect.DeepEqual(before, after) {
-		t.Errorf("a refused change was saved: %v", after)
+	if ev, err := s.Check(none, add(conf.KindBox, "late", dev)); err != nil || ev.After.Config.Boxes["late"] == nil {
+		t.Errorf("check: %+v, %v", ev, err)
+	}
+	if after := load(t, s); !reflect.DeepEqual(before, after) {
+		t.Errorf("a refused or checked change was saved: %v", after)
 	}
 
 	// An object that was invalid before can be repaired and removed.
-	if _, err := s.Change(none, func(objs Objects) error {
-		o, err := objs.Get(conf.KindBox, "bad")
-		o.Set("Network", "dev")
-		objs.Put(o)
-		return err
-	}); err != nil {
-		t.Error(err)
-	}
+	change(t, s, with(t, s, conf.KindBox, "bad", "Network", "dev"))
 	running := func(kind, name string) bool { return name == "web" }
-	if _, err := s.Change(running, func(objs Objects) error { return objs.Remove(conf.KindBox, "web") }); err != nil {
+	if _, err := s.Change(running, remove(conf.KindBox, "web")); err != nil {
 		t.Fatal(err)
 	}
 	owns := func() bool {
@@ -140,26 +170,22 @@ func TestChange(t *testing.T) {
 	if !owns() {
 		t.Error("web lost its address while it still runs")
 	}
-	if _, _, err := s.Assign(none); err != nil || owns() {
+	if _, err := s.Assign(none); err != nil || owns() {
 		t.Errorf("web kept its address: %v", err)
 	}
 }
 
 func TestTenants(t *testing.T) {
 	s := open(t, objs)
-	if err := s.AddTenant("lab"); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, core.Change{AddTenants: []string{"lab"}})
 	for _, name := range []string{"lab", "Not valid"} {
-		if s.AddTenant(name) == nil {
+		if _, err := s.Change(none, core.Change{AddTenants: []string{name}}); err == nil {
 			t.Errorf("added %q", name)
 		}
 	}
-	if err := s.RemoveTenant("lab"); err != nil {
-		t.Error(err)
-	}
+	change(t, s, core.Change{RemoveTenants: []string{"lab"}})
 	for name, want := range map[string]string{"lab": "no tenant", "default": "always exists", "acme": "has network dev.acme"} {
-		if err := s.RemoveTenant(name); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := s.Change(none, core.Change{RemoveTenants: []string{name}}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("remove %s: %v, want %q", name, err, want)
 		}
 	}

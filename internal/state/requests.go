@@ -10,6 +10,7 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 )
 
 const requestsSchema = `
@@ -151,10 +152,10 @@ func (s *Store) Deny(id int64, by, note string) error {
 	})
 }
 
-// Approve makes pending request id approved, together with the change fn,
-// which adds its routes. They are recorded as its approvals.
-func (s *Store) Approve(live Live, id int64, by, note string, fn func(Objects) error) (*Change, error) {
-	return s.change(live, fn, func(tx *sql.Tx) error {
+// Approve makes pending request id approved, together with the change c, which
+// adds its routes. They are recorded as its approvals.
+func (s *Store) Approve(live Live, id int64, by, note string, c core.Change) (*core.Event, error) {
+	return s.change(live, c, func(tx *sql.Tx, _ *core.Event) error {
 		r, err := decide(tx, id, api.Approved, by, note)
 		if err != nil {
 			return err

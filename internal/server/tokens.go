@@ -13,6 +13,8 @@ import (
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/proxy"
 	"github.com/makethisright/cradle/internal/token"
 )
@@ -78,47 +80,55 @@ func (s *Server) apiToken(t token.Token, routes map[string]proxy.Route) api.Toke
 }
 
 func (s *Server) createToken(r *http.Request) (any, error) {
-	req, err := decodeJSON[api.NewToken](r.Body)
+	req, err := httpapi.Decode[api.NewToken](r.Body)
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// In View, so that the box or tenant isn't removed meanwhile.
+	var v api.Token
+	err = s.Objects.View(func(st *core.State) (err error) {
+		v, err = s.newToken(st, req)
+		return err
+	})
+	return v, err
+}
+
+func (s *Server) newToken(st *core.State, req api.NewToken) (v api.Token, err error) {
 	// Routes first: a token made but not shown would be lost.
 	routes, err := s.State.Exposed()
 	if err != nil {
-		return nil, err
+		return v, err
 	}
-	tenant, err := s.scopeTenant(req.Tenant, req.Box)
+	tenant, err := st.Scope(req.Tenant, req.Box)
 	if err != nil {
-		return nil, err
+		return v, err
 	}
 	for _, e := range req.Edges {
 		if !conf.ValidName(e) {
-			return nil, fmt.Errorf("unsupported edge name %q", e)
+			return v, fmt.Errorf("unsupported edge name %q", e)
 		}
 	}
 	sc := token.Scope{Tenant: tenant, Box: req.Box, Port: req.Port, Edges: token.NormalizeEdges(req.Edges), Approve: req.Approve}
 	switch {
 	case sc.Approve && (sc.Box != "" || sc.Port != "" || len(sc.Edges) > 0):
-		return nil, errors.New("a token for approving is for a tenant, and takes no box, port or edge")
+		return v, errors.New("a token for approving is for a tenant, and takes no box, port or edge")
 	case sc.Port != "" && sc.Box == "":
-		return nil, errors.New("a port needs its box")
+		return v, errors.New("a port needs its box")
 	case sc.Port != "" && !conf.ValidName(sc.Port):
-		return nil, fmt.Errorf("invalid port name %q", sc.Port)
+		return v, fmt.Errorf("invalid port name %q", sc.Port)
 	case !req.Expires.IsZero() && !req.Expires.After(time.Now()):
-		return nil, errors.New("that expiry has passed")
+		return v, errors.New("that expiry has passed")
 	}
 	t, err := s.Tokens.Create(sc, req.Note, req.Expires)
 	if err != nil {
-		return nil, err
+		return v, err
 	}
 	slog.Info("created token", "id", t.ID, "scope", sc.String(), "expires", t.Expires)
 	return s.apiToken(t, routes), nil
 }
 
 func (s *Server) expireToken(r *http.Request) (any, error) {
-	req, err := decodeJSON[api.Expire](r.Body)
+	req, err := httpapi.Decode[api.Expire](r.Body)
 	if err != nil {
 		return nil, err
 	}

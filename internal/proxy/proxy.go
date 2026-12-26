@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/makethisright/cradle/internal/conf"
+	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/token"
 )
 
@@ -108,7 +109,7 @@ type Target struct {
 // Source is the daemon's state (see state.Store).
 type Source interface {
 	// Load returns the objects that can be used, with their addresses.
-	Load() (*conf.Config, []conf.Problem, error)
+	Load() (*core.State, error)
 	// Exposed returns the exposed ports of each box.
 	Exposed() (map[string]Route, error)
 }
@@ -153,7 +154,7 @@ func (t *Table) hostFor(box, port string) (string, bool) {
 func (t *Table) Reload() error {
 	t.reloadMu.Lock()
 	defer t.reloadMu.Unlock()
-	c, _, err := t.Source.Load()
+	st, err := t.Source.Load()
 	if err != nil {
 		return err
 	}
@@ -164,7 +165,7 @@ func (t *Table) Reload() error {
 	edge := t.edge()
 	hosts := map[string]Target{}
 	for name, r := range exposed {
-		b := c.Boxes[name]
+		b := st.Config.Boxes[name]
 		if b == nil || !b.Address.IsValid() {
 			continue
 		}
