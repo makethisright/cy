@@ -209,6 +209,14 @@ export function TerminalPanel({ box, label, onClose }) {
     };
     startRef.current = start;
 
+    const restyle = () => {
+      const css = getComputedStyle(document.documentElement);
+      term.options.fontFamily = css.getPropertyValue("--font-mono").trim() || "monospace";
+      term.options.theme = themeFromTokens();
+      void document.fonts?.ready.then(() => !disposed && refit());
+    };
+    window.addEventListener("themechange", restyle);
+
     const onData = term.onData((data) => send({ type: "input", data }));
     const ro = new ResizeObserver(() => refit());
     ro.observe(host);
@@ -218,6 +226,7 @@ export function TerminalPanel({ box, label, onClose }) {
 
     return () => {
       disposed = true;
+      window.removeEventListener("themechange", restyle);
       ro.disconnect();
       onData.dispose();
       ws?.close();

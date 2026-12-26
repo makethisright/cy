@@ -15,6 +15,8 @@
   pages,
   # The look of the proxy's pages: any theme cy-design-system has.
   theme ? "cy",
+  # The themes the admin panel offers besides it.
+  panelThemes ? pages.themes,
 }:
 
 let
@@ -31,6 +33,7 @@ let
     wireguard-tools # wg, for cradle-wg
   ];
   version = lib.fileContents ../VERSION;
+  otherThemes = lib.remove theme (lib.unique panelThemes);
 in
 buildGoModule {
   pname = "cradle";
@@ -64,6 +67,12 @@ buildGoModule {
   preBuild = ''
     install -Dm644 -t internal/pages/html ${pages}/${theme}/*.html
     install -Dm644 -t internal/panel/html ${pages}/${theme}/panel/*
+    brands=
+    for other in ${toString otherThemes}; do
+      install -Dm644 ${pages}/$other/panel/panel.css internal/panel/html/themes/$other.css
+      brands+=$(< ${pages}/$other/panel/brand.html)
+    done
+    substituteInPlace internal/panel/html/panel.html --replace-fail '<!-- themes -->' "$brands"
   '';
   # Completion scripts ask `cradle __complete` for box, port, tenant, token
   # and credential names when they run, so they need no rebuild.
@@ -73,9 +82,11 @@ buildGoModule {
       --fish <($out/bin/cradle completion fish) \
       --zsh <($out/bin/cradle completion zsh)
   '' + ''
-    if [ -d ${pages}/${theme}/licenses ]; then
-      install -Dm644 -t $out/share/doc/cradle/fonts ${pages}/${theme}/licenses/*
-    fi
+    for embedded in ${toString ([ theme ] ++ otherThemes)}; do
+      if [ -d ${pages}/$embedded/licenses ]; then
+        install -Dm644 -t $out/share/doc/cradle/fonts/$embedded ${pages}/$embedded/licenses/*
+      fi
+    done
     install -Dm644 -t $out/share/doc/cradle/panel ${pages}/panel-licenses/*
     mkdir -p $out/libexec/cradle
     mv $out/bin/cradle-init $out/libexec/cradle/

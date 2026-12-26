@@ -16,6 +16,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 - **List** shows the same information as text. Phones open in **List** view by default.
 - **Ports** lists the exposed ports with their URLs, and the ports that images declare but that aren't exposed. The details of a box show its ports and the routes of its network.
 - The page refreshes the graph every **5 seconds** while visible. Dragged nodes reset their position on reload.
+- **Settings**, at the right of the status bar, picks the theme of the panel. The browser keeps the choice. The host decides [which themes there are](installation.md).
 
 ## Actions
 

@@ -130,7 +130,8 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
-        inherit (cfg.proxy) theme;
+        theme = cfg.proxy.theme.default;
+        panelThemes = cfg.proxy.theme.selectable;
       };
       defaultText = lib.literalMD "the flake's `cradle`, built with `proxy.theme`";
       description = "The cradle package. Its wrapper already carries cloud-hypervisor, iproute2, nftables and friends.";
@@ -200,16 +201,30 @@ in
         '';
       };
 
-      theme = lib.mkOption {
-        type = lib.types.enum (lib.attrNames self.inputs.cy-design-system.themes);
-        default = "cy";
-        example = "cyberacme";
-        description = ''
-          Look of the proxy's own pages (login, box unavailable, root
-          domain) and of the admin panel: any theme of cy-design-system. It is
-          built into the default package, so it does nothing if you set
-          package.
-        '';
+      # Both are built into the default package, so they do nothing if you
+      # set package.
+      theme = {
+        default = lib.mkOption {
+          type = lib.types.enum (lib.attrNames self.inputs.cy-design-system.themes);
+          default = "cy";
+          example = "cyberacme";
+          description = ''
+            Look of the proxy's own pages (login, box unavailable, root
+            domain), and of the admin panel until a browser picks another:
+            any theme of cy-design-system.
+          '';
+        };
+
+        selectable = lib.mkOption {
+          type = lib.types.listOf (lib.types.enum (lib.attrNames self.inputs.cy-design-system.themes));
+          default = lib.attrNames self.inputs.cy-design-system.themes;
+          defaultText = lib.literalMD "every theme of cy-design-system";
+          example = [ "cyberacme" ];
+          description = ''
+            Themes the admin panel's settings offer besides the default one.
+            With none, the panel has no settings.
+          '';
+        };
       };
 
       localCA = {

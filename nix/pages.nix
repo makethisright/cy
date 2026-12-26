@@ -1,7 +1,7 @@
 # The HTML pages (internal/pages/web), rendered with cy-design-system's
 # components into Go templates for go:embed, and the admin panel
 # (internal/panel/web): one directory for each theme the design system has.
-# package.nix picks one.
+# package.nix picks the ones to embed.
 {
   lib,
   stdenvNoCC,
@@ -75,4 +75,6 @@ stdenvNoCC.mkDerivation {
     node build.mjs ${cy-design-system} ${writeText "themes.json" (builtins.toJSON themes)} fonts ../../bundled $out
   '';
   dontInstall = true;
+
+  passthru.themes = lib.attrNames themes;
 }

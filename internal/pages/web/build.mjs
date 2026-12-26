@@ -177,8 +177,12 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   };
   mkdirSync(join(out, theme.id, "panel"), { recursive: true });
   for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, theme.id, `${file}.html`), content);
-  const brand = html(h("template", { id: "brand", dangerouslySetInnerHTML: { __html: logo(theme) } }));
-  writeFileSync(join(out, theme.id, "panel", "panel.html"), read(panel, "panel.html").replace("<!-- brand -->", () => brand));
+  // One for each theme the panel offers. package.nix adds the others' at the
+  // marker.
+  const brand = html(h("template", { className: "brand", "data-id": theme.id, dangerouslySetInnerHTML: { __html: logo(theme) } }));
+  writeFileSync(join(out, theme.id, "panel", "brand.html"), brand);
+  writeFileSync(join(out, theme.id, "panel", "panel.html"),
+    read(panel, "panel.html").replace("<!-- brand -->", () => `${brand}\n<!-- themes -->`));
   copyFileSync(join(panel, "panel.js"), join(out, theme.id, "panel", "panel.js"));
   writeFileSync(join(out, theme.id, "panel", "panel.css"), [...base, read(panel, "panel.css")].join("\n"));
 }

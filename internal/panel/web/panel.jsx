@@ -1341,8 +1341,60 @@ const count = (n) => String(n).padStart(2, "0");
 
 const VIEWS = [{ value: "graph", label: "Graph" }, { value: "list", label: "List" }, { value: "ports", label: "Ports" }, { value: "secrets", label: "Secrets" }];
 
+// The themes this build has, the host's default first, each with its logo.
+const THEMES = [...document.querySelectorAll("template.brand")].map((t) => ({ id: t.dataset.id, logo: t.innerHTML }));
+const THEME_KEY = "cradle.theme";
+
+// useTheme keeps the browser's theme and loads its stylesheet.
+function useTheme() {
+  const [id, setID] = useState(() => {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (THEMES.some((t) => t.id === saved)) return saved;
+    } catch {
+      // No storage: the default.
+    }
+    return THEMES[0]?.id;
+  });
+  useEffect(() => {
+    const sheets = () => [...document.querySelectorAll('link[rel="stylesheet"]')];
+    const href = !id || id === THEMES[0].id ? `${PATH}/panel.css` : `${PATH}/themes/${id}.css`;
+    const last = sheets().at(-1);
+    if (last.getAttribute("href") === href) return;
+    // The old sheet stays until the new one has loaded.
+    const next = last.cloneNode();
+    next.href = href;
+    next.onload = () => {
+      for (const old of sheets()) {
+        if (old === next) break;
+        old.remove();
+      }
+      window.dispatchEvent(new Event("themechange"));
+    };
+    last.after(next);
+  }, [id]);
+  const choose = (next) => {
+    setID(next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // It applies until the page is reloaded.
+    }
+  };
+  return [THEMES.find((t) => t.id === id), choose];
+}
+
+// Settings holds what this browser keeps for itself.
+function Settings({ theme, choose, close }) {
+  return (
+    <Modal open onClose={close} size="s" title="Settings" code="This browser" footer={<Button onClick={close}>Close</Button>}>
+      <Select label="Theme" value={theme.id} onChange={choose} options={THEMES.map((t) => ({ value: t.id, label: t.id }))} />
+    </Modal>
+  );
+}
+
 // Bar shows problem counts and running box/service totals.
-function Bar({ graph, at, problems }) {
+function Bar({ graph, at, problems, onSettings }) {
   const running = (kind) => {
     const all = graph.nodes.filter((n) => n.kind === kind && n.status);
     return `${count(all.filter((n) => n.status === "running").length)}/${count(all.length)}`;
@@ -1355,7 +1407,10 @@ function Bar({ graph, at, problems }) {
         <Metric label="Boxes running" value={running("box")} />,
         <Metric label="Services running" value={running("service")} />,
       ]}
-      right={[<Metric label="Updated" value={at.toLocaleTimeString("en-GB")} />]}
+      right={[
+        <Metric label="Updated" value={at.toLocaleTimeString("en-GB")} />,
+        ...(THEMES.length > 1 ? [<Button size="xs" variant="ghost" onClick={onSettings}>Settings</Button>] : []),
+      ]}
     />
   );
 }
@@ -1369,6 +1424,8 @@ function Panel() {
   const [dialog, setDialog] = useState(null); // active dialog component (Is) and props
   const [note, setNote] = useState(null); // status banner for the last action
   const [shell, setShell] = useState(null); // { id: fullBoxName, name: shortBoxName }
+  const [settings, setSettings] = useState(false);
+  const [theme, chooseTheme] = useTheme();
   const removed = useRef(false);
   const main = useRef(null);
   const bar = useRef(null);
@@ -1422,7 +1479,7 @@ function Panel() {
         setShell(null);
         return;
       }
-      if (dialog || takesKeys(e)) return;
+      if (dialog || settings || takesKeys(e)) return;
       if (e.key === "Escape") {
         if (shown.selected) {
           e.preventDefault();
@@ -1453,7 +1510,7 @@ function Panel() {
     };
     window.addEventListener("keydown", onKey, true); // before an open menu closes
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [shown, graph, dialog, shell]);
+  }, [shown, graph, dialog, settings, shell]);
 
   useEffect(() => {
     if (!shown || !selected || shown.selected) return;
@@ -1491,7 +1548,7 @@ function Panel() {
   return (
     <>
       <header className="cy-topbar bar" ref={bar}>
-        <h1><a className="cy-topbar__name" href={PATH} dangerouslySetInnerHTML={{ __html: brand }} /></h1>
+        <h1><a className="cy-topbar__name" href={PATH} dangerouslySetInnerHTML={{ __html: theme?.logo ?? "cradle" }} /></h1>
         {graph?.tenants.length > 1 ? (
           <Select aria-label="Tenant" block={false} value={graph.tenant} onChange={show} options={graph.tenants.map((t) => ({ value: t, label: t }))} />
         ) : null}
@@ -1527,15 +1584,13 @@ function Panel() {
             <Details />
           </div>
           {shell ? <TerminalPanel key={shell.id} box={shell.id} label={shell.name} onClose={() => setShell(null)} /> : null}
-          <Bar graph={graph} at={at} problems={all.length} />
+          <Bar graph={graph} at={at} problems={all.length} onSettings={() => setSettings(true)} />
           {dialog ? <dialog.Is {...dialog} close={() => setDialog(null)} saved={finish} /> : null}
+          {settings ? <Settings theme={theme} choose={chooseTheme} close={() => setSettings(false)} /> : null}
         </View.Provider>
       ) : error ? null : <div className="empty"><Loader label="Loading" /></div>}
     </>
   );
 }
-
-// Theme logo HTML injected by nix/pages.nix.
-const brand = document.getElementById("brand")?.innerHTML ?? "cradle";
 
 createRoot(document.getElementById("panel")).render(<Panel />);
