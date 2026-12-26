@@ -206,16 +206,22 @@ func (c *Config) parseNetwork(name string, ref func(string) string, f *fields) e
 	return nil
 }
 
-func (c *Config) parseService(name string, ref func(string) string, f *fields) error {
+func (c *Config) parseService(name string, ref func(string) string, f *fields, types []ServiceType) error {
 	kind := f.one("Kind")
 	s := &Service{
 		Name:   name,
 		Units:  f.all("Unit"),
+		Type:   f.one("Type"),
 		Exit:   f.one("Exit"),
 		DNS:    f.one("DNS"),
 		Uplink: f.one("Uplink"),
 		Routes: parseRoutes(f, ref),
 		Direct: kind == "direct" || NameOf(name) == DirectService,
+	}
+	if s.Type != "" {
+		s.Process = parseType(s.Type, types, f)
+	} else {
+		needsType(types, f)
 	}
 	if err := f.done(); err != nil {
 		return err
@@ -227,15 +233,20 @@ func (c *Config) parseService(name string, ref func(string) string, f *fields) e
 		if !unitName.MatchString(u) {
 			return bad("Unit", u, "want a .service unit; a template needs an instance")
 		}
+		if strings.HasPrefix(u, "cradle-service@") {
+			return bad("Unit", u, "cradle writes that unit, for a service with Type=")
+		}
 		if slices.Contains(s.Units[:i], u) {
 			return bad("Unit", u, "given twice")
 		}
 	}
 	switch {
-	case s.Direct && (len(s.Units) > 0 || s.Exit != "" || len(s.Routes) > 0):
-		return fmt.Errorf("a direct service has no Unit=, Exit= or Route=")
-	case !s.Direct && len(s.Units) == 0:
-		return fmt.Errorf("needs Unit=")
+	case s.Direct && (len(s.Units) > 0 || s.Type != "" || s.Exit != "" || len(s.Routes) > 0):
+		return fmt.Errorf("a direct service has no Unit=, Type=, Exit= or Route=")
+	case s.Type != "" && (len(s.Units) > 0 || s.Exit != ""):
+		return fmt.Errorf("a service with Type= has no Unit= or Exit=")
+	case !s.Direct && s.Type == "" && len(s.Units) == 0:
+		return fmt.Errorf("needs Type= or Unit=")
 	case !s.Direct && s.Uplink != "":
 		return bad("Uplink", s.Uplink, "only applies to Kind=direct")
 	case !s.IsExit() && s.DNS != "":

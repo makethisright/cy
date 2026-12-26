@@ -8,7 +8,7 @@
 | :--- | :--- | :--- |
 | `box` | `cradle new`, `set`, `show`, `rm`, `ls` | A VM with a persistent disk on one network. |
 | `network` | `cradle network new`, `set`, `show`, `rm`, `ls` | An IPv4 `/24` bridge in `10.44.0.0/16`, and the routes that say what its boxes reach. |
-| `service` | `cradle service new`, `set`, `show`, `rm`, `ls` | Where a route leads: systemd units in a network namespace, or the exit through the host. |
+| `service` | `cradle service new`, `set`, `show`, `rm`, `ls`, `restart` | Where a route leads: a prefab or systemd units in a network namespace, or the exit through the host. |
 
 ### Example
 
@@ -68,7 +68,7 @@ With context `acme`, `cradle exec web` targets `web.acme`, and `web.default` tar
 | :--- | :--- |
 | `box` | `Image=` (required until a disk exists), `Root=` (`keep` or `replace`; defaults to image label `cyac.nullvoid.space/root`, else `replace`), `Exec=` (replaces image `ENTRYPOINT`+`CMD`), `Env=KEY=VALUE` (repeatable), `WorkingDirectory=`, `User=`, `CPU=` (**1**–**256**, default **1**), `Memory=` (default **1G**), `DiskSize=` (default **50G**), `Network=` (required), `Autostart=` (`yes`/`true`/`1` or `no`/`false`/`0`, default **false**), `MemoryMin=` (lower bound for VM memory ballooning; default `min(Memory, max(256M, Memory/4))`, set equal to `Memory=` to disable active inflation), `Volume=/path` (repeatable; stored on the data disk with image `VOLUME` entries), `DataSize=` (default: box `DiskSize=`) |
 | `network` | `Route=<name>\|default service:<service>` (repeatable), `Egress=` (`audit` or `enforce`, default **audit**, needs a `Route=`; see [Egress Audit](networking-and-services.md#egress-audit)) |
-| `service` | `Unit=<unit>.service` (repeatable, required unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `network`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
+| `service` | `Type=` (a prefab: [`inject`](networking-and-services.md#inject), with `Upstream=`, `ValueFile=`, `Header=` and `Scheme=`), `Unit=<unit>.service` (repeatable, required without `Type=` unless `direct`), `Exit=<interface>` (forwards packets instead of accepting connections), `DNS=` (an exit's IPv4 resolver; defaults to **1.1.1.1** and **1.0.0.1**), `Route=` (as in `network`), `Kind=direct`, `Uplink=<host interface>` (`direct` only) |
 
 - `Image=` accepts a registry reference or an absolute path to an uncompressed `docker save` tarball.
 - `Memory=`, `MemoryMin=`, `DiskSize=`, and `DataSize=` accept `G` (GiB), `M` (MiB), or bare MiB integers.
@@ -82,11 +82,12 @@ The daemon writes these units to `/run/systemd/system` when it starts and after 
 | :--- | :--- | :--- |
 | `cradle-box@<box>` | each box | Runs the box. |
 | `cradle-network@<network>` | each network | Creates the bridge. |
-| `cradle-router@<tenant>` | each tenant with a route or a service with `Unit=` | Creates the router. |
+| `cradle-router@<tenant>` | each tenant with a route or a service other than `direct` | Creates the router. |
 | `cradle-dns@<tenant>`, `cradle-map@<tenant>`, `cradle-egress@<tenant>` | the same tenants | Run the resolver and its helpers. |
-| `cradle-netns@<service>` | each service with `Unit=` | Creates the service's network namespace. |
-| `cradle-attach@<service>` | each service with `Unit=` | Adds the routes to the service while its units run. |
-| `<unit>.d/50-cradle.conf` | each `Unit=` | Puts the unit in the service's namespace. |
+| `cradle-netns@<service>` | each service other than `direct` | Creates the service's network namespace. |
+| `cradle-attach@<service>` | the same services | Adds the routes to the service while its units run. |
+| `cradle-service@<service>` | each service with `Type=` | Runs the prefab. |
+| `<unit>.d/50-cradle.conf` | each `Unit=` and `cradle-service@<service>` | Puts the unit in the service's namespace. |
 
 - After a boot, the daemon starts `cradle.target`, which starts every box with `Autostart=yes`.
 - A box starts its network, a network its tenant's router and the services its routes lead to, and a service those of its own routes. Boxes don't wait for services.

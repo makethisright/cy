@@ -1,0 +1,5 @@
+[Service]
+Type=test
+Text=100% "a\b" $HOME
+File=/etc/50%/key
+Route=default service:direct

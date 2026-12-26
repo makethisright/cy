@@ -144,7 +144,9 @@ func daemon(o daemonOptions) error {
 // Nothing closes the databases before the process ends, because requests and
 // plugins can still use them.
 
-func openState() (*state.Store, error) { return state.Open(filepath.Join(stateDir, "state.db")) }
+func openState() (*state.Store, error) {
+	return state.Open(filepath.Join(stateDir, "state.db"), serviceTypes...)
+}
 
 func openGrants() (*grants.Store, error) { return grants.Open(filepath.Join(stateDir, "tokens.db")) }
 

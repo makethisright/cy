@@ -8,7 +8,7 @@
 
 - **`box`**: A Cloud Hypervisor VM backed by a persistent ext4 ZFS zvol.
 - **`network`**: An IPv4 `/24` bridge in `10.44.0.0/16`, with routes that send DNS names, or everything else, to services.
-- **`service`**: Where a route leads: systemd units in a network namespace, such as a WireGuard tunnel or a key-injecting proxy. `direct`, the exit through the host, is built in.
+- **`service`**: Where a route leads: a prefab, such as a key-injecting proxy, or systemd units of your own, such as a WireGuard tunnel, in a network namespace. `direct`, the exit through the host, is built in.
 
 The daemon writes a systemd unit for each object, serves the local API, and syncs box metadata and credentials. The `cradle` CLI changes objects through that API. `cradle-proxy` terminates TLS and forwards to exposed ports over connections that the daemon passes to it. It can also run on another host.
 
@@ -41,7 +41,7 @@ Run `cradle help <command>` for full CLI options, or `cradle completion bash|zsh
 
 - [Configuration and Lifecycle](docs/configuration.md) — object kinds, tenants, key reference, systemd units, leases, states, resizing, and removal.
 - [Boxes, Disks, and VMs](docs/boxes-and-runtimes.md) — ZFS zvol seeding, reseeding, volumes, execution modes, `cradle-init`, shell/console, `box.json`, and credentials.
-- [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, access requests, egress audit, services, WireGuard, `cradle-inject`, and DNS.
+- [Networking, DNS, and Services](docs/networking-and-services.md) — bridge isolation, routes, access requests, egress audit, services, the `inject` prefab, WireGuard, and DNS.
 - [Daemon, Proxy, and Authentication](docs/proxy-and-auth.md) — daemon and proxy flags, socket permissions, port exposure, grants and tokens, browser login, ACME, and local CA.
 - [A Proxy on Another Host](docs/remote-proxy.md) — endpoints, relays, keys, and the cryptographic policy of the tunnel.
 - [Installation, NixOS, and Project Status](docs/installation.md) — host and guest kernel requirements, Nix flake, NixOS module, releases, and current testing status.
@@ -67,6 +67,7 @@ The pipeline from settings to running box uses one package per stage. `conf`, `u
 | `internal/core` | What plugins use of the daemon: objects, the firewall and boxes. `core/objects` changes objects and updates the host, `core/firewall` has the rules that say who reaches what, `core/boxes` reports on running boxes. |
 | `internal/credential`, `internal/metrics`, `internal/export` | Plugins: credentials for boxes, box metrics, and exporting and importing boxes. |
 | `internal/mcp` | Plugin: the boxes' MCP servers, access requests with their SQLite store, and the page to approve them. |
+| `internal/servicetype/inject` | Service type: what `cradle service new --type inject` runs. |
 | `internal/sqlite` | Opens the SQLite databases of the core and the plugins. |
 | `internal/server`, `internal/api`, `internal/httpapi`, `internal/client` | Daemon Unix socket API, and client. |
 | `internal/agent`, `cmd/cradle-init` | Static VM PID 1, initramfs builder, and vsock exec/proxy agent. |

@@ -108,7 +108,7 @@ func network(c *conf.Config, n *conf.Network, cradle string) string {
 	return oneshot(u, cradle, conf.KindNetwork, n.Name)
 }
 
-// sandbox is for a router's resolver and its helpers.
+// sandbox is for the processes that cradle writes the units of.
 const sandbox = `NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

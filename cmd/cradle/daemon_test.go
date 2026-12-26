@@ -25,9 +25,10 @@ func TestDaemonParts(t *testing.T) {
 }
 
 // Plugins import the core, but the core no plugin, and no plugin another one.
+// The same is true for service types.
 func TestImports(t *testing.T) {
 	const internal = "github.com/makethisright/cradle/internal/"
-	plugins := []string{"credential", "export", "mcp", "metrics", "proxy/plugin"}
+	plugins := []string{"credential", "export", "mcp", "metrics", "proxy/plugin", "servicetype/inject"}
 	for _, pkg := range append([]string{"core/...", "server"}, plugins...) {
 		out, err := exec.Command("go", "list", "-deps", internal+pkg).Output()
 		if err != nil {

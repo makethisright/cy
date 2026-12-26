@@ -68,7 +68,8 @@ If step 4 or 5 fails, the change stays saved. The command prints the error and t
 | :--- | :--- |
 | Routes, including the first and the last route of a network, and services without `Exit=` | `systemctl reload cradle-router@<tenant>`. Connections stay open. |
 | An exit is added or removed, or the `DNS=` or `Uplink=` of `direct` changes | `systemctl restart cradle-router@<tenant>`. Connections through the router break. |
-| `Unit=` or `Exit=` of a service | Also `systemctl restart cradle-netns@<service>`, which restarts its units. |
+| `Unit=` or `Exit=` of a service, or `Type=` instead of `Unit=` | Also `systemctl restart cradle-netns@<service>`, which restarts its units. |
+| Another setting of a service with `Type=` | Only `systemctl restart cradle-service@<service>`. |
 | The first route to a service | Also starts `cradle-attach@<service>`, which starts its units. |
 
 `direct` is an exit of the router only while a route leads to it. Its first and last route therefore restart the router.
@@ -116,7 +117,7 @@ cradle rm web --purge                             # and destroys them
 | `cradle rm <box>` | Stops the box, and removes its settings and exposed ports. `--purge` also removes its disks, credentials and grants. The settings go last, so a removal that fails can be repeated. |
 | `cradle restart <box>` | Stops and starts a box. |
 | `cradle network ls\|new\|set\|show\|rm` | The same for networks. `set --egress audit\|enforce`. |
-| `cradle service ls\|new\|set\|show\|rm` | The same for services. |
+| `cradle service ls\|new\|set\|show\|rm\|restart` | The same for services. `restart` restarts what the service runs. |
 | `cradle attach <client> <service> [<name>...]` | Routes names to a service. `<client>` is a network, or `service:<name>`. Without names, an exit becomes the `default` route, and any other service gets `<service>.cyac.internal`. |
 | `cradle detach <client> <service> [<name>...]` | Removes these routes, or all routes from the client to the service. |
 | `cradle tenant ls\|new\|rm` | Tenants. A tenant that still has objects, grants or credentials can't be removed. |
@@ -129,6 +130,7 @@ cradle rm web --purge                             # and destroys them
 
 - The API socket gives access to root, and members of the daemon's `--group`. A member can create boxes and run commands in them, which is equivalent to root.
 - A `Unit=` can be any systemd service, and the unit's content is still a file that only root can write.
+- A service with `Type=` can read any file on the host that its settings contain, and send it to its upstream. This gives a member of `--group` nothing new.
 - An imported box can't add a service or a route. It can only refer to a network that exists.
 
 ## Acceptance tests

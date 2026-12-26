@@ -20,6 +20,7 @@
 //	DELETE /v1/objects/{kind}/{name}[?purge=yes]  → Changed; a box's disks, credentials and the grants for all of it stay unless purged
 //	PUT    /v1/objects/{kind}/{name}/routes  Attach → Changed
 //	DELETE /v1/objects/{kind}/{name}/routes?service=<s>[&name=<n>...]  → Changed; all routes to s if no n is given
+//	POST   /v1/objects/service/{name}/restart  systemctl restart, for the service's units
 //	GET    /v1/units/{kind}/{name}         → conf.Config, for `cradle run` to start the unit with
 //
 //	GET    /v1/boxes                 → []Box

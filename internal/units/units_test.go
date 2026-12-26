@@ -19,7 +19,13 @@ var update = flag.Bool("update", false, "rewrite testdata/units.golden")
 // with testdata/units.golden, which is meant to be read in review.
 func TestGenerate(t *testing.T) {
 	objs := conftest.Objects(t, "testdata/conf")
-	c, probs := conf.Build(objs)
+	c, probs := conf.Build(objs, conf.ServiceType{
+		Name:     "test",
+		Settings: []conf.TypeSetting{{Key: "Text"}, {Key: "File", File: true}},
+		Process: func(s map[string]string) (conf.Process, error) {
+			return conf.Process{Program: "program", Args: []string{"-text", s["Text"]}, Files: map[string]string{"-file": s["File"]}}, nil
+		},
+	})
 	o := Generate(c, probs, "/bin/cradle")
 	for _, names := range []map[string]string{o.Files, o.Symlinks} {
 		for name := range names {

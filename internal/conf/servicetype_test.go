@@ -1,0 +1,60 @@
+package conf
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestServiceType(t *testing.T) {
+	echo := ServiceType{
+		Name:     "echo",
+		Settings: []TypeSetting{{Key: "Text", Required: true}, {Key: "Key", File: true}},
+		Process: func(s map[string]string) (Process, error) {
+			if s["Text"] == "bad" {
+				return Process{}, errors.New("bad text")
+			}
+			return Process{Program: "echo", Args: []string{s["Text"]}, Files: map[string]string{"-key": s["Key"]}}, nil
+		},
+	}
+	for _, c := range []struct {
+		name, settings string // the settings are separated by commas
+		want           string // the problem
+	}{
+		{"works", "Type=echo,Text=hi,Key=/etc/key", ""},
+		{"no required setting", "Type=echo", "needs Text= for Type=echo"},
+		{"setting of no type", "Type=echo,Text=hi,Other=1", "unknown key Other="},
+		{"setting without its type", "Unit=x.service,Text=hi", "Text= needs Type=echo"},
+		{"setting twice", "Type=echo,Text=hi,Text=ho", "given more than once"},
+		{"relative path", "Type=echo,Text=hi,Key=etc/key", "clean absolute path"},
+		{"path with a space", "Type=echo,Text=hi,Key=/etc/a key", "without spaces"},
+		{"refused by the type", "Type=echo,Text=bad", "bad text"},
+		{"unknown type", "Type=nope,Text=hi", "want one of: echo"},
+		{"with a unit", "Type=echo,Text=hi,Unit=x.service", "has no Unit= or Exit="},
+		{"with an exit", "Type=echo,Text=hi,Exit=wg0", "has no Unit= or Exit="},
+		{"direct", "Type=echo,Text=hi,Kind=direct", "a direct service has no"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o := Object{Kind: KindService, Name: "x"}
+			for _, s := range strings.Split(c.settings, ",") {
+				k, v, _ := strings.Cut(s, "=")
+				o.Settings = append(o.Settings, Setting{k, v})
+			}
+			conf, probs := Build([]Object{o}, echo)
+			if c.want != "" {
+				if len(probs) != 1 || !strings.Contains(probs[0].Error(), c.want) {
+					t.Errorf("got %v, want %q", probs, c.want)
+				}
+				return
+			}
+			if len(probs) > 0 {
+				t.Fatal(probs)
+			}
+			want := &Process{Program: "echo", Args: []string{"hi"}, Files: map[string]string{"-key": "/etc/key"}}
+			if got := conf.Services["x"].Process; !reflect.DeepEqual(got, want) {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}

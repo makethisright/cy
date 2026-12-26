@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -21,6 +22,7 @@ type setting struct {
 	many             bool     // it can be given more than once
 	yes              string   // the value of a flag that takes none
 	oneOf            []string // for completion
+	file             bool     // a path, which the daemon gets as an absolute one
 }
 
 // settings are the flags for each kind of object.
@@ -44,13 +46,13 @@ var settings = map[string][]setting{
 	conf.KindNetwork: {
 		{flag: "egress", key: "Egress", usage: "only record connections to addresses that a box didn't look up (audit, the default), or also drop them (enforce)", oneOf: []string{conf.Audit, conf.Enforce}},
 	},
-	conf.KindService: {
-		{flag: "unit", key: "Unit", usage: "a systemd service to run in its network namespace", many: true},
-		{flag: "exit", key: "Exit", usage: "the interface that a unit creates and that traffic leaves by, such as wg0"},
-		{flag: "dns", key: "DNS", usage: "the resolver to use through this exit (default 1.1.1.1 and 1.0.0.1)"},
-		{flag: "direct", key: "Kind", usage: "leave through the host, without units", yes: "direct"},
-		{flag: "uplink", key: "Uplink", usage: "the only host interface that a direct service leaves by"},
-	},
+	conf.KindService: append(typeSettings(serviceTypes),
+		setting{flag: "unit", key: "Unit", usage: "a systemd service of your own to run in its network namespace", many: true},
+		setting{flag: "exit", key: "Exit", usage: "the interface that a unit creates and that traffic leaves by, such as wg0"},
+		setting{flag: "dns", key: "DNS", usage: "the resolver to use through this exit (default 1.1.1.1 and 1.0.0.1)"},
+		setting{flag: "direct", key: "Kind", usage: "leave through the host, without units", yes: "direct"},
+		setting{flag: "uplink", key: "Uplink", usage: "the only host interface that a direct service leaves by"},
+	),
 }
 
 // addFlags adds the flags for kind to cmd.
@@ -65,6 +67,7 @@ func addFlags(cmd *cobra.Command, kind string) {
 			cmd.Flags().String(s.flag, "", s.usage)
 		}
 		switch {
+		case s.file: // the shell completes paths
 		case s.oneOf != nil:
 			cmd.RegisterFlagCompletionFunc(s.flag, cobra.FixedCompletions(s.oneOf, cobra.ShellCompDirectiveNoFileComp))
 		case s.flag == "network":
@@ -97,6 +100,9 @@ func given(cmd *cobra.Command, kind string) (patch api.Patch, err error) {
 		default:
 			var v string
 			v, err = cmd.Flags().GetString(s.flag)
+			if s.file && v != "" && err == nil {
+				v, err = filepath.Abs(v)
+			}
 			values = []string{v}
 		}
 		if err != nil {
@@ -339,21 +345,7 @@ credentials and the grants for all of it stay, unless --purge is given.`
 		showCmd(conf.KindNetwork, "network"),
 		rmCmd(conf.KindNetwork, "network"),
 	)
-	service := &cobra.Command{
-		Use: "service", GroupID: "network", Short: "Manage services",
-		Long: `Manages services: where the routes of networks lead. A service is systemd units
-in a network namespace of their own. With --exit, it forwards traffic, such
-as a VPN. Without, it accepts connections itself. The service "direct",
-which leaves through the host, always exists.`,
-	}
-	service.AddCommand(
-		lsCmd(conf.KindService, "service", "UNITS\tEXIT\tROUTES", "Unit", "Exit", "Route"),
-		newCmd(conf.KindService, "service", nil, nil),
-		setCmd(conf.KindService, "service"),
-		showCmd(conf.KindService, "service"),
-		rmCmd(conf.KindService, "service"),
-	)
-	return append(cmds, network, service, attachCmd(), detachCmd(), tenantCmd())
+	return append(cmds, network, serviceCmd(), attachCmd(), detachCmd(), tenantCmd())
 }
 
 // routeClient is the kind and name of the object whose routes attach and

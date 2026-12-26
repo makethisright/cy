@@ -4,7 +4,6 @@
 package objects
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -40,8 +39,9 @@ type Objects struct {
 	mu        sync.Mutex
 	reloadDue bool // systemd hasn't read the units since they changed
 	// behind has the routers and services (conf.Label) that the last change
-	// failed to update, with the Config they still follow.
-	behind map[string]*conf.Config
+	// failed to update, with the Config they still follow, and then any that
+	// failed since.
+	behind map[string][]*conf.Config
 }
 
 func (o *Objects) Load() (*core.State, error) { return o.State.Load() }
@@ -207,10 +207,10 @@ func (o *Objects) writeUnits(st *core.State) error {
 func (o *Objects) apply(ev *core.Event) error {
 	after := ev.After.Config
 	// Every router and service is behind until its update below succeeds.
-	behind := map[string]*conf.Config{}
+	behind := map[string][]*conf.Config{}
 	note := func(kind, name string) {
 		label := conf.Label(kind, name)
-		behind[label] = cmp.Or(o.behind[label], ev.Before.Config)
+		behind[label] = append(o.behind[label], ev.Before.Config)
 	}
 	for _, tenant := range after.RouterTenants() {
 		note(conf.KindRouter, tenant)
@@ -227,7 +227,7 @@ func (o *Objects) apply(ev *core.Event) error {
 		return err
 	}
 	var errs []error
-	update := func(kind, name string, fn func(before, after *conf.Config, name string) error) {
+	update := func(kind, name string, fn func(before []*conf.Config, after *conf.Config, name string) error) {
 		label := conf.Label(kind, name)
 		if err := fn(behind[label], after, name); err != nil {
 			errs = append(errs, err)
@@ -236,7 +236,9 @@ func (o *Objects) apply(ev *core.Event) error {
 		delete(behind, label)
 	}
 	for _, tenant := range after.RouterTenants() {
-		update(conf.KindRouter, tenant, o.updateRouter)
+		update(conf.KindRouter, tenant, func(before []*conf.Config, after *conf.Config, tenant string) error {
+			return o.updateRouter(before[0], after, tenant)
+		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(after.Services)) {
 		update(conf.KindService, name, o.updateService)
@@ -266,21 +268,30 @@ func (o *Objects) updateRouter(before, after *conf.Config, tenant string) error 
 }
 
 // updateService puts the units of service name in its netns, and starts them
-// if they have their first route. It runs after updateRouter.
-func (o *Objects) updateService(before, after *conf.Config, name string) error {
-	was, is := before.Services[name], after.Services[name]
+// if they have their first route. It runs after updateRouter. before has more
+// than one Config if changes failed: each may have left the units partly updated.
+func (o *Objects) updateService(before []*conf.Config, after *conf.Config, name string) error {
+	is := after.Services[name]
 	if is.Direct {
 		return nil // it has no units
 	}
 	tenant := conf.TenantOf(name)
-	moved := was == nil || was.Exit != is.Exit || !slices.Equal(was.Units, is.Units)
+	attached := func(c *conf.Config) bool { return slices.Contains(c.Attached(c.RoutesIn(tenant)), name) }
+	var moved, changed, readdressed, unattached bool
+	for _, c := range before {
+		was := c.Services[name]
+		moved = moved || was == nil || was.Exit != is.Exit || !slices.Equal(units.OfService(was), units.OfService(is))
+		changed = moved || changed || !reflect.DeepEqual(was.Process, is.Process)
+		readdressed = readdressed || !is.IsExit() && !slices.Equal(c.VIPsOf(name), after.VIPsOf(name))
+		unattached = unattached || !attached(c)
+	}
 	if moved && o.Run.Started(conf.KindNetns, name) {
 		// Its units restart with it.
 		if err := o.Systemctl("restart", units.Name(conf.KindNetns, name)); err != nil {
 			return err
 		}
-	} else if moved {
-		for _, u := range is.Units {
+	} else if changed {
+		for _, u := range units.OfService(is) {
 			if o.Systemctl("is-active", "--quiet", u) != nil {
 				continue
 			}
@@ -290,14 +301,13 @@ func (o *Objects) updateService(before, after *conf.Config, name string) error {
 		}
 	}
 
-	attached := func(c *conf.Config) bool { return slices.Contains(c.Attached(c.RoutesIn(tenant)), name) }
 	attach := units.Name(conf.KindAttach, name)
 	switch {
 	case !o.Run.Started(conf.KindRouter, tenant):
 		return nil // it starts the service
-	case !is.IsExit() && o.Run.Started(conf.KindAttach, name) && !slices.Equal(before.VIPsOf(name), after.VIPsOf(name)):
+	case readdressed && o.Run.Started(conf.KindAttach, name):
 		return o.Systemctl("restart", attach)
-	case attached(after) && (moved || !attached(before)):
+	case attached(after) && (changed || unattached || readdressed && len(before) > 1): // a failed restart leaves it stopped
 		return o.Systemctl("start", attach)
 	}
 	return nil

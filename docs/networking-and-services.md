@@ -106,11 +106,10 @@ In both modes, the router rejects ports 53 and 853 to anything but its own resol
 
 ## Services
 
-A `service` is a network namespace (`cradle-svc-<name>`) for systemd units that you write. `cradle` adds a drop-in to each `Unit=` that puts it in that namespace, with the router as its only way out and the router's resolver in `/etc/resolv.conf`. Everything else about the process is up to the unit: its sandbox, its secrets (`LoadCredential=`), its restarts.
+A `service` is a network namespace (`cradle-svc-<name>`) with something that runs in it. The router is its only way out, and `/etc/resolv.conf` has the router's resolver. What runs is one of these:
 
-In the examples below, `cradle`'s binaries are in `/usr/bin`. On NixOS, use `${config.services.cradle.package}/bin`.
-
-Don't enable these units. The routes that lead to a service start it, and without its `service` a unit runs in the host's namespace.
+- a prefab, with `--type`. `cradle` writes its unit, including the sandbox and the secrets;
+- [systemd units of your own](#your-own-units), with `--unit`.
 
 There are two kinds:
 
@@ -126,6 +125,40 @@ The services' own `Route=` lines say where their traffic goes, so services can b
 ```sh
 cradle service new direct --uplink eth0 --dns 192.168.1.1
 ```
+
+### `inject`
+
+This prefab is an HTTP proxy that adds a header with a secret to every request, so that boxes can use an API without having its key:
+
+```sh
+cradle service new nanogpt --type inject --upstream https://nano-gpt.com/api/v1 \
+  --scheme Bearer --value-file /var/lib/secrets/nanogpt
+cradle attach service:nanogpt direct    # what it reaches the upstream by
+cradle attach dev nanogpt               # also starts it
+```
+
+Boxes on `dev` then use `http://nanogpt.cyac.internal/...`, and the proxy appends the path to the upstream's.
+
+| Flag | Is |
+| :--- | :--- |
+| `--upstream` | The `http` or `https` URL that requests go to. Required. |
+| `--value-file` | A file on the host with the header's value, as one line. Only root needs to be able to read it. The path can't contain spaces, quotes or backslashes. Required. |
+| `--header` | The header to set. The default is `Authorization`. |
+| `--scheme` | A word to put before the value, with a space after it. |
+
+- The proxy replaces the header if the box sent it, and removes `X-Forwarded-*` headers.
+- It streams responses.
+- It reads the file when it starts. After the secret changes, run `cradle service restart nanogpt`. Run it after an upgrade of `cradle` too, because the old version keeps running until then.
+- If the file is missing, `cradle attach` fails, and `systemctl status cradle-service@nanogpt` shows why. The unit tries again every second.
+- `cradle service set nanogpt` changes the settings, and restarts the proxy. It also starts one that failed, if a route leads to it.
+
+### Your own units
+
+`cradle` adds a drop-in to each `Unit=` that puts it in the service's namespace. Everything else about the process is up to the unit: its sandbox, its secrets (`LoadCredential=`), its restarts.
+
+Don't enable these units. The routes that lead to a service start it, and without its `service` a unit runs in the host's namespace.
+
+In the example below, `cradle`'s binaries are in `/usr/bin`. On NixOS, use `${config.services.cradle.package}/bin`.
 
 ### WireGuard
 
@@ -154,45 +187,6 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 - Hooks (`PreUp=`, etc.), `Table=`, and `SaveConfig=` are rejected.
 - The encrypted packets follow the service's own routes. A public endpoint needs `Route=default service:direct`.
 - Two interfaces must not use the same key.
-
-### `cradle-inject`
-
-`cradle-inject` is a reverse proxy that adds one header (default `Authorization`) from a file to each request. It strips `X-Forwarded-*` headers, replaces any box-supplied value for the target header, and streams responses (`FlushInterval: -1`). Defaults are `-listen :8080` and `ReadHeaderTimeout: 30s`.
-
-```ini
-# nanogpt.service
-[Service]
-ExecStart=/usr/bin/cradle-inject -listen :80 -upstream https://nano-gpt.com/api/v1 -value-file %d/key -prefix "Bearer "
-LoadCredential=key:/var/lib/secrets/nanogpt
-Restart=on-failure
-DynamicUser=yes
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-RestrictNamespaces=yes
-LockPersonality=yes
-MemoryDenyWriteExecute=yes
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-MemoryMax=64M
-```
-
-To enable it:
-
-1. Write the unit as `/etc/systemd/system/nanogpt.service`, and run `systemctl daemon-reload`.
-2. Run `cradle service new nanogpt --unit nanogpt.service`.
-3. Run `cradle attach service:nanogpt direct`, so that it can reach its upstream.
-4. Run `cradle attach dev nanogpt`. This also starts the unit.
-5. Call `http://nanogpt.cyac.internal/...` from a box on `dev`.
-
-`cradle-inject` reads `-value-file` once at start; restart its unit after updating the secret.
 
 ## DNS
 

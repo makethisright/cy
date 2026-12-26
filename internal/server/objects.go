@@ -15,6 +15,7 @@ import (
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
 	"github.com/makethisright/cradle/internal/render"
+	"github.com/makethisright/cradle/internal/units"
 )
 
 func (s *Server) listTenants(*http.Request) (any, error) {
@@ -236,6 +237,26 @@ func (s *Server) detach(r *http.Request) (any, error) {
 	return s.change(r, edit(kind, name, func(_ *core.State, o *conf.Object) error {
 		return o.Detach(q.Get("service"), q["name"])
 	}))
+}
+
+// restartService restarts the units of a service, or starts them.
+func (s *Server) restartService(r *http.Request) (any, error) {
+	name := r.PathValue("name")
+	st, err := s.Objects.Load()
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Problem(conf.KindService, name); err != nil {
+		return nil, err
+	}
+	sv := st.Config.Services[name]
+	switch {
+	case sv == nil:
+		return nil, fmt.Errorf("no %s", conf.Label(conf.KindService, name))
+	case sv.Direct:
+		return nil, fmt.Errorf("%s has nothing to restart", conf.Label(conf.KindService, name))
+	}
+	return nil, s.Systemctl(append([]string{"restart"}, units.OfService(sv)...)...)
 }
 
 // unitConfig answers `cradle run`, which starts unit kind/name, with every
