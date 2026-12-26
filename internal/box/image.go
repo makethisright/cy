@@ -49,7 +49,7 @@ func (i Images) file(id v1.Hash) string     { return filepath.Join(i.Dir, id.Hex
 
 // lock holds id's lock until the returned func is called, so two
 // workloads seeded from a new image at once unpack it only once.
-func (i Images) lock(id v1.Hash) (func(), error) {
+func (i Images) lock(ctx context.Context, id v1.Hash) (func(), error) {
 	if err := os.MkdirAll(i.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -57,11 +57,20 @@ func (i Images) lock(id v1.Hash) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, err
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if err == syscall.EWOULDBLOCK {
+			err = ctx.Err()
+		}
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return func() { f.Close() }, nil
 }
 
 // get returns id's record and its zvol size, unpacking img first if id
@@ -89,8 +98,7 @@ func (i Images) get(ctx context.Context, img v1.Image, id v1.Hash) (*Image, int6
 		return nil, 0, err
 	}
 	if err := sh.Run("zfs", "snapshot", i.snapshot(id)); err != nil {
-		sh.Run("zfs", "destroy", i.volume(id))
-		return nil, 0, err
+		return nil, 0, errors.Join(err, discard(i.volume(id)))
 	}
 	// Written now, not once the workload's disk is made, so the image is
 	// complete even if that fails.
@@ -138,7 +146,7 @@ func (i Images) Prune(before time.Time) ([]string, error) {
 // workload seeded from it meanwhile has cloned it first or unpacks it
 // again after.
 func (i Images) prune(id v1.Hash, before time.Time) (bool, error) {
-	unlock, err := i.lock(id)
+	unlock, err := i.lock(context.Background(), id)
 	if err != nil {
 		return false, err
 	}

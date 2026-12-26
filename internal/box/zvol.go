@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -61,10 +62,23 @@ func formatExt4(ctx context.Context, vol string, size int64, mkfsArgs ...string)
 		return err
 	}
 	if err := sh.RunContext(ctx, "mkfs.ext4", append(mkfsArgs, device(vol))...); err != nil {
-		sh.Run("zfs", "destroy", vol)
-		return err
+		return errors.Join(err, discard(vol))
 	}
 	return nil
+}
+
+// discard destroys vol, a zvol that was just written. udev opens it for a
+// moment to probe it, and it is busy meanwhile.
+func discard(vol string) error {
+	var err error
+	for range 50 {
+		err = sh.Run("zfs", "destroy", vol)
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return err
 }
 
 // DevDir is where udev links zvols by name.
