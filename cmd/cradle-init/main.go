@@ -127,6 +127,7 @@ func switchRoot() (agent.Config, error) {
 	if err := syscall.Chroot("."); err != nil {
 		return cfg, err
 	}
+	volumes = cfg.Volumes
 	return cfg, os.Chdir("/")
 }
 
@@ -153,7 +154,6 @@ func mountVolumes(paths []string) error {
 			return fmt.Errorf("volume %s: %w", p, err)
 		}
 	}
-	volumes = paths
 	// The bind mounts keep the data disk mounted.
 	return syscall.Unmount(data, 0)
 }
@@ -198,6 +198,9 @@ func supervise(cfg agent.Config) {
 			if sig != syscall.SIGCHLD {
 				if cmd == nil {
 					powerOff("stopped")
+				}
+				if deadline != nil {
+					continue // the host repeats its request
 				}
 				logf("stopping: %v", sig)
 				cmd.Signal(syscall.SIGTERM)

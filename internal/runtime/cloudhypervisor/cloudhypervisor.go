@@ -37,8 +37,9 @@ import (
 var (
 	chBinary     = "cloud-hypervisor"
 	startRetries = 50
-	stopTimeout  = 30 * time.Second
 )
+
+const stopTimeout = 30 * time.Second
 
 // Runtime implements driver.Runtime.
 type Runtime struct {
@@ -170,28 +171,29 @@ func (r Runtime) Start(m *driver.Machine) error {
 func (r Runtime) Stop(m *driver.Machine) error {
 	// The agent asks PID 1 to power off (systemd or cradle-init alike). The
 	// ACPI power button covers a guest whose agent is gone, if systemd-logind
-	// runs there. Either way the VMM exits once the guest powers off. The
-	// agent of a guest that is still booting doesn't answer yet.
-	deadline := time.Now().Add(stopTimeout)
-	asked := agent.PowerOff(vsock(m)) == nil
+	// runs there. Either way the VMM exits once the guest powers off.
 	api(m, http.MethodPut, "vm.power-button", nil, nil)
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(stopTimeout); time.Now().Before(deadline); {
 		if pid(m) == 0 {
 			return nil
 		}
+		// Asked again each time: while the guest boots, the agent doesn't
+		// answer, or PID 1 ignores the signal.
+		agent.PowerOff(vsock(m))
 		time.Sleep(500 * time.Millisecond)
-		if !asked {
-			asked = agent.PowerOff(vsock(m)) == nil
-		}
 	}
 	return r.Kill(m)
 }
 
 func (Runtime) Kill(m *driver.Machine) error {
-	if p := pid(m); p > 0 {
-		return syscall.Kill(p, syscall.SIGKILL)
+	p := pid(m)
+	if p == 0 {
+		return nil
 	}
-	return nil
+	if err := syscall.Kill(p, syscall.SIGKILL); err != syscall.ESRCH {
+		return err
+	}
+	return nil // it ended meanwhile
 }
 
 // Dial goes through the agent in the VM (see agent.DialTCP).
