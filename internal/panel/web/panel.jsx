@@ -235,6 +235,7 @@ function Details() {
   }, [selected]);
   const close = () => {
     opener.current?.focus();
+    opener.current = null;
     select(null);
   };
   if (!node && !edge) return null;
@@ -342,7 +343,7 @@ function Panel() {
         <View.Provider value={shown}>
           <Problems all={all} />
           <div className="split">
-            <main className={view}>
+            <main className={view === "graph" ? "graph" : undefined}>
               <div role="tabpanel" aria-label={view === "graph" ? "Graph" : "List"}>
                 {graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
                   : view === "graph" ? <Flow key={graph.tenant} /> : <List />}
