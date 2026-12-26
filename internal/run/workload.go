@@ -92,6 +92,9 @@ func (r *Runner) run(ctx context.Context, m *driver.Machine, plan render.Plan, s
 	if fi, err := os.Stat(m.ConsoleLog); err == nil {
 		from = fi.Size()
 	}
+	if ctx.Err() != nil {
+		return nil // stopped meanwhile
+	}
 	log.Printf("starting %s", m.Name)
 	if err := r.Runtime.Start(m); err != nil {
 		return fmt.Errorf("start %s: %w\n%s", m.Name, err, consoleSince(m.ConsoleLog, from))
