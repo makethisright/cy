@@ -31,6 +31,7 @@ a { color: var(--info-text); }
 
 .split { flex: 1; min-height: 0; display: flex; }
 .split main { flex: 1; min-width: 0; overflow: auto; }
+.graph > div { height: 100%; }
 .details { box-sizing: border-box; flex: none; width: 400px; overflow: auto; padding: var(--space-4); border-left: var(--stroke-hair) solid var(--hairline); }
 .details:focus { outline: none; }
 .details .cy-panel__body > * + * { margin-top: var(--space-4); }
@@ -74,6 +75,7 @@ a { color: var(--info-text); }
   .bar > :last-child { margin-left: 0; }
   .problems { max-height: none; }
   .split { flex-direction: column-reverse; }
-  .split main { min-height: 60vh; }
+  .split main { flex: none; min-height: 60vh; }
+  .split .graph { height: 60vh; }
   .details { width: 100%; overflow: visible; border-left: 0; border-bottom: var(--stroke-hair) solid var(--hairline); }
 }

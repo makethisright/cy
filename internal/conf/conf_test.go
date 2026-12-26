@@ -126,6 +126,16 @@ func TestObjectString(t *testing.T) {
 	}
 }
 
+// No message has the value of an Env.
+func TestEnvInProblems(t *testing.T) {
+	for _, value := range []string{"hunter2", "=hunter2", `KEY=hunter2\`, "KEY=hunter2 ", "hunter2\nKEY=x"} {
+		_, probs := Build([]Object{{KindBox, "a", []Setting{{"Env", value}}}})
+		if len(probs) != 1 || !strings.Contains(probs[0].Error(), "Env=") || strings.Contains(probs[0].Error(), "hunter2") {
+			t.Errorf("%q: %v", value, probs)
+		}
+	}
+}
+
 func TestObjectSet(t *testing.T) {
 	o := Object{Settings: []Setting{{"Image", "i"}, {"Env", "A=1"}, {"CPU", "2"}, {"Env", "B=2"}}}
 	before := slices.Clone(o.Settings)

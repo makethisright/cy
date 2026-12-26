@@ -76,6 +76,7 @@ buildGoModule {
     if [ -d ${pages}/${theme}/licenses ]; then
       install -Dm644 -t $out/share/doc/cradle/fonts ${pages}/${theme}/licenses/*
     fi
+    install -Dm644 -t $out/share/doc/cradle/panel ${pages}/panel-licenses/*
     mkdir -p $out/libexec/cradle
     mv $out/bin/cradle-init $out/libexec/cradle/
     wrapProgram $out/bin/cradle --prefix PATH : ${lib.makeBinPath runtimeTools} \

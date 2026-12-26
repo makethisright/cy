@@ -1,7 +1,6 @@
 package panel
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -97,7 +96,10 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 		n := g.node(core.Ref{Kind: o.Kind, Name: o.Name})
 		n.Settings = settings(o)
 		if err := st.Problem(o.Kind, o.Name); err != nil {
-			n.Problems = append(n.Problems, problem(o, err))
+			if p, ok := errors.AsType[conf.Problem](err); ok {
+				err = p.Err // without the object
+			}
+			n.Problems = append(n.Problems, err.Error())
 			n.Status = "can't be used"
 		}
 		switch o.Kind {
@@ -243,37 +245,13 @@ func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, att
 	}
 }
 
-// settings are o's as the page shows them, without the values of Env.
+// settings are o's as the page shows them.
 func settings(o conf.Object) []api.Setting {
 	out := []api.Setting{}
 	for _, s := range o.Settings {
-		if s.Key == "Env" {
-			s.Value = variable(s.Value)
-		}
-		out = append(out, api.Setting(s))
+		out = append(out, api.Setting(s.WithoutSecret()))
 	}
 	return out
-}
-
-// problem is why o can't be used, also without the values of Env.
-func problem(o conf.Object, err error) string {
-	if p, ok := errors.AsType[conf.Problem](err); ok {
-		err = p.Err // without the object
-	}
-	msg := err.Error()
-	for _, v := range o.Get("Env") {
-		msg = strings.ReplaceAll(msg, "Env="+v, "Env="+variable(v))
-	}
-	return msg
-}
-
-// variable is the name in an Env=NAME=value. One without a name is all value.
-func variable(env string) string {
-	name, _, ok := strings.Cut(env, "=")
-	if !ok {
-		name = ""
-	}
-	return cmp.Or(name, "(not shown)")
 }
 
 // portOf identifies an exposed port by its endpoint, box and name.

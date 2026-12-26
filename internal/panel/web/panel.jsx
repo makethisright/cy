@@ -219,14 +219,24 @@ function Details() {
   const node = graph.nodes.find((n) => n.id === selected);
   const edge = graph.edges.find((e) => edgeID(e) === selected);
   const top = useRef(null);
-  useEffect(() => top.current?.focus(), [selected]);
+  const opener = useRef(null); // gets the focus back
+  useEffect(() => {
+    const at = document.activeElement;
+    if (!top.current) return;
+    if (at !== document.body && !top.current.contains(at)) opener.current = at;
+    top.current.focus();
+  }, [selected]);
+  const close = () => {
+    opener.current?.focus();
+    select(null);
+  };
   if (!node && !edge) return null;
   const { problems } = node ?? edge;
   return (
     <aside className="details" aria-label="Details" ref={top} tabIndex={-1}>
       <Box
         bar tone={problems ? "alert" : "neutral"} status={problems ? "Problem" : node?.status ?? ""} code={node?.kind ?? edge.kind}
-        title={node ? node.name : `${name(edge.from)} to ${name(edge.to)}`} onClose={() => select(null)}
+        title={node ? node.name : `${name(edge.from)} to ${name(edge.to)}`} onClose={close}
       >
         {node ? <p>{describe(node)}</p> : null}
         {problems?.map((text) => <p key={text} className="words">{text}</p>)}
@@ -298,6 +308,10 @@ function Panel() {
   }, [graph, search, selected]);
 
   const all = graph ? problems(graph) : [];
+  const find = (text) => {
+    select(null); // so that the graph shows what the search finds
+    setSearch(text);
+  };
   const show = (next) => {
     history.replaceState(null, "", `?${new URLSearchParams({ tenant: next })}`);
     select(null);
@@ -313,7 +327,7 @@ function Panel() {
         <Tabs label="View" indexed={false} value={view} onChange={setView} items={[{ value: "graph", label: "Graph" }, { value: "list", label: "List" }]} />
         <InputGroup>
           <Addon><Icon name="search" /></Addon>
-          <Input type="search" aria-label="Search" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <Input type="search" aria-label="Search" placeholder="Search" value={search} onChange={(e) => find(e.target.value)} />
         </InputGroup>
       </header>
       {error ? <div className="failed" role="alert"><Notice tone="caution" label={graph ? "Out of date" : "Failed"}>{error}</Notice></div> : null}
@@ -321,9 +335,11 @@ function Panel() {
         <View.Provider value={shown}>
           <Problems all={all} />
           <div className="split">
-            <main>
-              {graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
-                : view === "graph" ? <Flow key={graph.tenant} /> : <List />}
+            <main className={view}>
+              <div role="tabpanel" aria-label={view === "graph" ? "Graph" : "List"}>
+                {graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
+                  : view === "graph" ? <Flow key={graph.tenant} /> : <List />}
+              </div>
             </main>
             <Details />
           </div>

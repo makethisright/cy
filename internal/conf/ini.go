@@ -64,7 +64,7 @@ func newFields(settings []Setting) *fields {
 	for _, s := range settings {
 		// Parse would read these back as something else.
 		if s.Value != strings.TrimSpace(s.Value) || strings.ContainsAny(s.Value, "\r\n") || strings.HasSuffix(s.Value, `\`) {
-			f.fail(fmt.Errorf("%s=%q: want one line, without spaces around it or a backslash at the end", s.Key, s.Value))
+			f.fail(fmt.Errorf("%s=%q: want one line, without spaces around it or a backslash at the end", s.Key, s.WithoutSecret().Value))
 		}
 		f.byKey[s.Key] = append(f.byKey[s.Key], s.Value)
 	}

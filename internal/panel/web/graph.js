@@ -57,5 +57,5 @@ export function matches({ nodes, edges }, search) {
 export const problems = ({ nodes, edges, problems: general = [] }) => [
   ...general.map((text) => ({ text })),
   ...nodes.flatMap((node) => (node.problems ?? []).map((text) => ({ id: node.id, label: `${node.kind} ${node.name}`, text }))),
-  ...edges.flatMap((edge) => (edge.problems ?? []).map((text) => ({ id: edgeID(edge), label: "port", text }))),
+  ...edges.flatMap((edge) => (edge.problems ?? []).map((text) => ({ id: edgeID(edge), label: `port of ${nodes.find((n) => n.id === edge.to).name}`, text }))),
 ];

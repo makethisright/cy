@@ -192,22 +192,6 @@ func TestGraphWithoutStates(t *testing.T) {
 	}
 }
 
-// An object that can't be used is there with the reason, which can have the value
-// of an Env.
-func TestProblem(t *testing.T) {
-	o := conf.Object{Kind: conf.KindBox, Name: "web", Settings: []conf.Setting{{Key: "Env", Value: "hunter2"}}}
-	_, probs := conf.Build([]conf.Object{o})
-	if len(probs) != 1 || !strings.Contains(probs[0].Error(), "hunter2") {
-		t.Fatalf("%v", probs)
-	}
-	if got := problem(o, probs[0]); strings.Contains(got, "hunter2") || !strings.Contains(got, "want KEY=VALUE") {
-		t.Errorf("%q", got)
-	}
-	if got := settings(o); strings.Contains(got[0].Value, "hunter2") {
-		t.Errorf("%+v", got)
-	}
-}
-
 func TestAccess(t *testing.T) {
 	_, _, nobody := testPanel(t, nil)
 	_, _, acme := testPanel(t, admins{"acme"})

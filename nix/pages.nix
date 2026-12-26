@@ -45,12 +45,19 @@ stdenvNoCC.mkDerivation {
   ];
 
   # The pages show ASCII only, so woff2 fonts are cut down to that. Others may
-  # not be changed. The licences have to travel with the binary.
+  # not be changed. Their licences, and those of the panel's packages, have to
+  # travel with the binary.
   buildPhase = ''
     ln -s ${panelModules}/node_modules panel/web/
     esbuild panel/web/panel.jsx --bundle --minify --jsx=automatic --outdir=bundled \
       --define:process.env.NODE_ENV='"production"' --alias:cy=${cy-design-system}/packages/cy/components/bundle.js
     cp panel/web/panel.html bundled/
+    mkdir -p $out/panel-licenses
+    for license in ${panelModules}/node_modules/{,@*/}*/LICENSE*; do
+      package=''${license%/*}
+      package=''${package#*/node_modules/}
+      cp "$license" "$out/panel-licenses/''${package//\//-}.txt"
+    done
     cd pages/web
     ln -s ${nodeModules}/node_modules .
   ''
