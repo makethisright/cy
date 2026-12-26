@@ -203,7 +203,7 @@ func image(ctx context.Context, st box.Store, name string, w conf.Workload, disk
 		log.Printf("reseeding %s: %s", name, why)
 		next := &box.Record{Name: name, Image: w.Image, Pinned: pinned, MachineID: b.MachineID, Kept: b.Kept, FillFrom: box.Prev}
 		if err := st.Reseed(ctx, next, int64(diskMB)<<20, func() error { return saveImage(st.NextRecord(name), next) }); err != nil {
-			if pinned == "" {
+			if pinned == "" || ctx.Err() != nil {
 				return nil, err
 			}
 			if rerr := st.Recover(name); rerr != nil {
