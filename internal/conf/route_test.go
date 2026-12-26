@@ -58,7 +58,7 @@ func TestRouteFileErrors(t *testing.T) {
 		{"x.service", "[Service]\nUnit=x@.service\n", "a template needs an instance"},
 		{"x.service", "[Service]\nUnit=../x.service\n", "want a .service unit"},
 		{"x.service", "[Service]\nUnit=-x.service\n", "want a .service unit"},
-		{"x.service", "[Service]\nUnit=" + strings.Repeat("x", 248) + ".service\n", "want a .service unit"},
+		{"x.service", "[Service]\nUnit=" + strings.Repeat("x", 246) + ".service\n", "want a .service unit"},
 		{"x.service", "[Service]\nUnit=x.service\nUnit=x.service\n", "given twice"},
 		{"x.service", "[Service]\nUnit=cradle-service@y.service\n", "cradle writes that unit"},
 		{"x.service", "[Service]\nKind=wireguard\nUnit=x.service\n", "want direct"},

@@ -61,8 +61,9 @@ var (
 	unitName = regexp.MustCompile(`^[A-Za-z0-9:_.\\][A-Za-z0-9:_.\\-]*(@[A-Za-z0-9:_.\\-]+)?\.service$`)
 )
 
-// maxUnitName is the length up to which systemd accepts a unit's name.
-const maxUnitName = 255
+// maxUnitName leaves room for the .d of the unit's drop-in directory in a file
+// name of 255 bytes.
+const maxUnitName = 253
 
 // DefaultRoute is what a Route= for everything else has as its name.
 const DefaultRoute = "default"
