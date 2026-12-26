@@ -69,7 +69,8 @@ const secretPrefix = "secret:"
 func (o Object) Secrets() []string {
 	var out []string
 	for _, s := range o.Settings {
-		if name, ok := strings.CutPrefix(s.Value, secretPrefix); ok && o.Kind == KindService {
+		// Unit=secret:x.service is a unit.
+		if name, ok := strings.CutPrefix(s.Value, secretPrefix); ok && o.Kind == KindService && ValidName(name) {
 			out = append(out, FullName(name, TenantOf(o.Name)))
 		}
 	}

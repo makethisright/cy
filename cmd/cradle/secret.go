@@ -107,7 +107,7 @@ func readSecret(args []string) ([]byte, error) {
 		}
 		defer f.Close()
 		in = f
-	case interactive():
+	case term.IsTerminal(int(os.Stdin.Fd())):
 		fmt.Fprint(os.Stderr, "Value: ")
 		defer fmt.Fprintln(os.Stderr)
 		value, err := term.ReadPassword(int(os.Stdin.Fd()))

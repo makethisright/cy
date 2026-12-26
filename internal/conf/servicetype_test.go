@@ -81,6 +81,13 @@ func TestSecret(t *testing.T) {
 	}
 }
 
+func TestSecrets(t *testing.T) {
+	o := Object{Kind: KindService, Name: "api.acme", Settings: []Setting{{"Unit", "secret:x.service"}, {"Key", "secret:key"}, {"File", "/etc/key"}}}
+	if got := o.Secrets(); !slices.Equal(got, []string{"key.acme"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
 func TestUnreachable(t *testing.T) {
 	for _, c := range []struct {
 		host   string

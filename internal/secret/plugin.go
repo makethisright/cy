@@ -103,8 +103,12 @@ func (p *Plugin) List(tenant string) ([]api.Secret, error) {
 // Set stores value as secret name, and restarts the running services that use
 // it.
 func (p *Plugin) Set(name string, value []byte) error {
+	_, tenant, ok := conf.SplitName(name)
+	if !ok {
+		return fmt.Errorf("invalid name %q", name)
+	}
 	return p.objects.View(func(st *core.State) error {
-		if err := st.HasTenant(conf.TenantOf(name)); err != nil {
+		if err := st.HasTenant(tenant); err != nil {
 			return err
 		}
 		if err := p.store.Set(name, value); err != nil {
