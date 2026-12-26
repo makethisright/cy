@@ -12,6 +12,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 
 - Traffic flows from left to right. A dashed red line marks a missing route or an unserved port. A thick line is a `default` route, and an orange line is a public port.
 - Select a node or line to see its settings and highlight everything upstream and downstream of it.
+- A running box shows its load, memory and disk use, on the graph and in its details. The box measures them itself, every **10 seconds**. They turn orange at **70%** and red at **90%**. For the load, 100% is one process for each CPU.
 - **List** shows the same information as text. Phones open in **List** view by default.
 - **Routes** lists the exposed ports with their URLs, and all routes of networks and services. The details of a box also show the routes of its network.
 - The page refreshes the graph every **5 seconds** while visible. Dragged nodes reset their position on reload.

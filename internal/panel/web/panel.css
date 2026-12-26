@@ -24,7 +24,8 @@ a { color: var(--info-text); }
 
 #panel .cy-table :is(td, th) { vertical-align: top; }
 #panel :is(.problems, .details) .cy-table :is(td, th) { padding-top: var(--space-2); padding-bottom: var(--space-2); }
-#panel .details .cy-table :is(td, th):first-child { white-space: nowrap; overflow-wrap: normal; }
+/* The short column keeps its words whole, and the other one wraps. */
+#panel .details__section--settings .cy-table :is(td, th):first-child, #panel .details__section--units .cy-table :is(td, th):last-child { white-space: nowrap; overflow-wrap: normal; }
 
 .problems { flex: none; max-height: 28vh; overflow: auto; padding: var(--space-3) var(--space-6); border-bottom: var(--stroke-hair) solid var(--hairline); }
 .problems summary { color: var(--alert-text); cursor: pointer; }
