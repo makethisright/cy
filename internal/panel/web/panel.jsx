@@ -634,7 +634,7 @@ function Routes() {
           <Table
             label="Exposed ports" columns={[{ key: "url", label: "URL", width: "45%" }, { key: "box", label: "Box" }, { key: "port", label: "Port" }, { key: "endpoint", label: "Endpoint" }]}
             rows={ports.map(({ edge, n }) => ({
-              url: <>{n.url ? <code><a href={n.url} target="_blank" rel="noreferrer">{n.url}</a></code> : "not served"} {n.public ? <Badge tone="caution">Public</Badge> : null}{n.url ? null : <Problem texts={edge.problems} />}</>,
+              url: <>{n.url ? <code><a href={n.url} target="_blank" rel="noreferrer">{n.url}</a></code> : "not served"} {n.public ? <Badge tone="caution">Public</Badge> : null}{n.url ? null : <Problem texts={edge.problems?.filter((text) => text.startsWith(`Port ${n.name} `))} />}</>,
               box: <Link id={edge.to}>{name(edge.to)}</Link>, port: <code>{n.name} :{n.port}</code>, endpoint: <Link id={edge.from}>{name(edge.from)}</Link>,
             }))}
           />
