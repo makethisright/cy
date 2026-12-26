@@ -167,8 +167,9 @@ func CanReload(before, after *conf.Config, tenant string) bool {
 
 // ReloadRouter is the plan that gives tenant's running router the routes in
 // c, and a leg in each running network that has its first route or lost its
-// last. Open connections stay open, also those of routes that are gone. The
-// mapping map keeps its elements, which the resolver won't add again.
+// last. Open connections stay open, also those of routes that are gone, but not
+// those of a network that lost its last. The mapping map keeps its elements,
+// which the resolver won't add again.
 func ReloadRouter(c *conf.Config, tenant string) Plan {
 	var p Plan
 	ns, services := RouterNetns(tenant), linked(c, tenant)

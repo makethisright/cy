@@ -35,7 +35,7 @@ Autostart=yes
 
 - `set` changes the settings whose flags are given. An empty value removes a setting. A repeatable flag replaces the whole list.
 - A change that is invalid, or that makes another object invalid, is refused and saves nothing. For example, a network that has a box can't be removed.
-- `attach` and `detach` change the routes of a network or a service. Running boxes and open connections continue, except when an exit is added to or removed from the tenant's router. See [Routes](networking-and-services.md#routes).
+- `attach` and `detach` change the routes of a network or a service. Running boxes and open connections continue, except when an exit is added to or removed from the tenant's router, or a network loses its last route. See [Routes](networking-and-services.md#routes).
 - A running box gets its new settings when it restarts. The command lists the boxes that need `cradle restart`.
 
 ## Tenants and Naming

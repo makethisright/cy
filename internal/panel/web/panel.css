@@ -33,7 +33,7 @@ a { color: var(--info-text); }
 .split main { flex: 1; min-width: 0; overflow: auto; }
 .graph > div { height: 100%; }
 .details { box-sizing: border-box; flex: none; width: 400px; overflow: auto; padding: var(--space-4); border-left: var(--stroke-hair) solid var(--hairline); }
-.details:focus { outline: none; }
+:is(main, .details):focus { outline: none; }
 .details .cy-panel__body > * + * { margin-top: var(--space-4); }
 .details .cy-panel__title { text-transform: none; overflow-wrap: anywhere; }
 .details h3.cy-mark { margin-bottom: var(--space-1); }
@@ -55,7 +55,7 @@ a { color: var(--info-text); }
 .react-flow__handle.handle { width: 12px; height: 12px; border: var(--stroke-hair) solid var(--line-strong); background: var(--bg); }
 .react-flow__handle.handle:hover, .react-flow__handle.connectingfrom { border-color: var(--focus); background: var(--accent); }
 .react-flow__handle.drop { z-index: 1; inset: 0; width: auto; height: auto; transform: none; border: var(--stroke-rule) solid transparent; }
-.react-flow__handle.drop.connectingto { border-color: var(--focus); }
+.react-flow__handle.drop.connectingto.valid { border-color: var(--focus); }
 .react-flow__connection-path { stroke: var(--focus); stroke-width: 2; }
 .react-flow__edge { cursor: pointer; }
 .react-flow__edge-text { font: 400 11px var(--font-mono); fill: var(--ink); }

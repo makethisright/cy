@@ -66,7 +66,7 @@ If step 4 or 5 fails, the change stays saved. The command prints the error and t
 
 | Change | What the daemon does |
 | :--- | :--- |
-| Routes, including the first and the last route of a network, and services without `Exit=` | `systemctl reload cradle-router@<tenant>`. Connections stay open. |
+| Routes, including the first and the last route of a network, and services without `Exit=` | `systemctl reload cradle-router@<tenant>`. Connections stay open, except those of a network that lost its last route. |
 | An exit is added or removed, or the `DNS=` or `Uplink=` of `direct` changes | `systemctl restart cradle-router@<tenant>`. Connections through the router break. |
 | `Unit=` or `Exit=` of a service, or `Type=` instead of `Unit=` | Also `systemctl restart cradle-netns@<service>`, which restarts its units. |
 | Another setting of a service with `Type=` | Only `systemctl restart cradle-service@<service>`. |

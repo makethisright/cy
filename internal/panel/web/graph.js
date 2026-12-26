@@ -55,19 +55,26 @@ export function routeOf({ nodes, edges }, from, name) {
   return edge ? nodes.find((node) => node.id === edge.to).name : "";
 }
 
-// effects are what changes of from's routes do besides that. The router can't
-// add or remove the way out through the host without a restart, and a box gets
-// its gateway and resolver when it starts.
+// effects are what changes of from's routes do besides that:
+//   breaks   the router restarts, because the first route to a way out through the
+//            host was added, or the last one removed
+//   cut      from is a network that loses its last route, and its link with it
+//   restart  the running boxes of a network with its first route: they get their
+//            gateway and resolver when they start
 export function effects({ nodes, edges }, from, changes) {
   const routes = edges.filter((e) => e.kind === "route");
   const used = (list) => list.reduce((n, e) => n + e.names.length, 0);
   const id = (name) => nodes.find((n) => n.kind === "service" && n.name === name)?.id;
   const added = (match) => changes.filter((c) => c.to && match(id(c.to))).length - changes.filter((c) => c.was && match(id(c.was))).length;
-  const flips = (before, more) => (before > 0) !== (before + more > 0);
   const members = edges.filter((e) => e.kind === "member" && e.to === from).map((e) => nodes.find((n) => n.id === e.from));
+  const own = used(routes.filter((e) => e.from === from)), more = added(() => true);
   return {
-    breaks: nodes.some((n) => n.direct && flips(used(routes.filter((e) => e.to === n.id)), added((to) => to === n.id))),
-    restart: flips(used(routes.filter((e) => e.from === from)), added(() => true)) ? members.filter((n) => n.status && n.status !== "stopped").map((n) => n.name) : [],
+    breaks: nodes.some((n) => {
+      const before = used(routes.filter((e) => e.to === n.id));
+      return n.direct && (before > 0) !== (before + added((to) => to === n.id) > 0);
+    }),
+    cut: members.length > 0 && own > 0 && own + more === 0,
+    restart: own === 0 && more > 0 ? members.filter((n) => n.status && n.status !== "stopped").map((n) => n.name) : [],
   };
 }
 

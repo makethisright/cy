@@ -217,7 +217,7 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
     .map((name) => ({ name, was: routeOf(graph, from, name), to: remove ? "" : service?.name ?? "" }))
     .filter((c) => c.was !== c.to);
   const boxes = boxesBehind(graph, from);
-  const { breaks, restart } = effects(graph, from, changes);
+  const { breaks, cut, restart } = effects(graph, from, changes);
   const risky = changes.some((c) => c.name === "default" && c.was);
   const save = async (event) => {
     event.preventDefault();
@@ -261,8 +261,9 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
         {changes.length ? (
           <ul>{changes.map((c) => <li key={c.name}>{c.name === "default" && !c.to ? null : <><code>{nameText(c.name)}</code>{" "}</>}{effect(c)}</li>)}</ul>
         ) : <p>{names.length ? "These routes exist already." : "Enter a name."}</p>}
-        <p>{boxes.length ? <>This applies to {boxes.length === 1 ? "box" : "boxes"} <code>{boxes.join(", ")}</code>.</> : "No box uses this yet."}{breaks ? null : " Open connections stay open."}</p>
+        <p>{boxes.length ? <>This applies to {boxes.length === 1 ? "box" : "boxes"} <code>{boxes.join(", ")}</code>.</> : "No box uses this yet."}{breaks || cut ? null : " Open connections stay open."}</p>
         {breaks ? <Notice tone="caution">This restarts the tenant's router. Open connections of all its boxes break.</Notice> : null}
+        {cut && !breaks ? <Notice tone="caution">This was the last route of the network. Open connections of its boxes break.</Notice> : null}
         {restart.length ? <Notice tone="caution"><code>{restart.join(", ")}</code> {restart.length === 1 ? "follows" : "follow"} this only after a restart.</Notice> : null}
         {risky ? <Checkbox label="Change where all other traffic goes" checked={sure} onChange={setSure} /> : null}
         {error ? <Notice tone="alert" label="Refused">{error}</Notice> : null}
@@ -443,6 +444,13 @@ function Panel() {
     return { graph, found, lit, selected: exists ? selected : null, select, name: (id) => names.get(id), run, editRoute: (from, rest) => setRoute({ graph, from, ...rest }) };
   }, [graph, search, selected]);
 
+  const main = useRef(null);
+  useEffect(() => {
+    if (!shown || !selected || shown.selected) return;
+    select(null); // it no longer exists
+    if (document.activeElement === document.body) main.current?.focus();
+  }, [shown, selected]);
+
   const all = graph ? problems(graph) : [];
   const find = (text) => {
     select(null); // so that the graph shows what the search finds
@@ -478,7 +486,7 @@ function Panel() {
         <View.Provider value={shown}>
           <Problems all={all} />
           <div className="split">
-            <main className={view === "graph" ? "graph" : undefined}>
+            <main className={view === "graph" ? "graph" : undefined} ref={main} tabIndex={-1}>
               <div role="tabpanel" aria-label={view === "graph" ? "Graph" : "List"}>
                 {graph.nodes.length === 0 ? <p className="empty">This tenant has no networks, services or boxes yet.</p>
                   : view === "graph" ? <Flow key={graph.tenant} /> : <List />}
