@@ -2,7 +2,7 @@
 
 Status: **implemented**. See [Admin Panel](../admin-panel.md) for usage.
 
-A page on the root domain shows a tenant's endpoints, boxes, networks, services, and routes as a graph. It shows broken objects and missing routes, and lets an admin change routes, manage boxes, prefab services and secrets, and start, stop, or restart boxes and services.
+A page on the root domain shows a tenant's endpoints, boxes, networks, services, and routes as a graph. It shows broken objects and missing routes, and lets an admin change routes, manage boxes, prefab services, secrets and credentials, and start, stop, or restart boxes and services.
 
 ## Goals
 

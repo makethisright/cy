@@ -655,7 +655,7 @@ function Slots({ node }) {
           rows={node.credentials.map((slot) => ({
             name: <><code>{slot.name}</code><div>{from[slot.from] ?? "Not set"}</div>{slot.about ? <div className="words">{slot.about}</div> : null}</>,
             actions: !canChange(node) ? null : slot.from === "box" ? <CredentialActions name={slot.name} box={node.name} />
-              : <Button size="xs" aria-label={`Set ${slot.name} for ${node.name}`} onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}>{slot.from ? "Override" : "Set"}</Button>,
+              : <Button size="xs" aria-label={`${slot.from ? "Override" : "Set"} ${slot.name} for ${node.name}`} onClick={() => open(CredentialDialog, { name: slot.name, box: node.name, gone: true })}>{slot.from ? "Override" : "Set"}</Button>,
           }))}
         />
       ) : <p>{node.credentials ? "The image of this box declares none." : "Unknown. The box shows which ones its image declares after its first start."}</p>}

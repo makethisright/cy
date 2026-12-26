@@ -1,6 +1,6 @@
 # Admin Panel
 
-The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, routes, prefab services and secrets, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
+The admin panel shows a tenant's endpoints, boxes, networks, services, routes, and problems as a graph. You can manage boxes, routes, prefab services, secrets and credentials, and start, stop, or restart boxes and services. For other tasks, use `cradle`.
 
 The panel is served at `https://<root domain>/__cradle/panel` on the daemon's [`--pages`](proxy-and-auth.md#daemon-and-cli) endpoint. The NixOS module sets `--pages` to the endpoint of `proxy.domain`.
 

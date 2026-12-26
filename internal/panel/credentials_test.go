@@ -64,10 +64,10 @@ func TestCredentials(t *testing.T) {
 		t.Error(s)
 	}
 
-	// An image without credentials is different from a box without a disk.
+	// Those of a box without a disk are unknown, and left out.
 	must(objs.Apply(core.Change{Put: []conf.Object{{Kind: conf.KindBox, Name: "new", Settings: []conf.Setting{{Key: "Image", Value: "i"}, {Key: "Network", Value: "dev"}}}}}))
 	for _, n := range graphOf(t, h, "default").Nodes {
-		if want := map[string][]api.CredentialSlot{"box:web": {{Name: "key", About: "<i>a key</i>"}, {Name: "other"}}}[n.ID]; !slices.Equal(n.Credentials, want) {
+		if want := map[string][]api.CredentialSlot{"box:web": {{Name: "key", About: "<i>a key</i>"}, {Name: "other"}}}[n.ID]; !slices.Equal(n.Credentials, want) || (n.Credentials == nil) != (want == nil) {
 			t.Errorf("%s: %v", n.ID, n.Credentials)
 		}
 	}

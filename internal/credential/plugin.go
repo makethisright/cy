@@ -171,8 +171,10 @@ func (p *Plugin) Slots(box string) ([]api.CredentialSlot, error) {
 // It fails if there is one already, unless replace is set.
 func (p *Plugin) Set(tenant, box, name string, value []byte, replace bool) error {
 	return p.change(tenant, box, func(sc Scope) error {
-		if _, err := p.store.Get(sc, name); err == nil && !replace {
-			return fmt.Errorf("%s already has credential %s", sc, name)
+		if !replace {
+			if _, err := p.store.Get(sc, name); err == nil {
+				return fmt.Errorf("%s already has credential %s", sc, name)
+			}
 		}
 		return p.store.Set(sc, name, value)
 	})
