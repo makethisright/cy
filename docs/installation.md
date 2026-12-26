@@ -128,15 +128,15 @@ CI (`.github/workflows/go.yml`) runs `gofmt`, `go vet`, `go test`, and `staticch
 - `cradle-init` initramfs under QEMU (TCG) with the flake kernel (busybox in all three modes and a NixOS disk).
 - Exec agent protocol over a pipe.
 - The daemon's units, live route changes and a reboot, in a systemd 259 container without VMs.
-- On a NixOS host with KVM and ZFS, with an Alpine image in `command` mode: seeding a box, `cradle exec`, the `direct` service and DNS, exposed ports with tokens and browser login, access requests from a VM, exporting and importing a box, restarting the daemon under running boxes, `cradle rm --purge`, a local CA, and access to the socket as a member of the `cradle` group.
+- On a NixOS host with KVM and ZFS, with an Alpine image in `command` mode: seeding a box, `cradle exec`, the `direct` service and DNS, exposed ports with tokens and browser login, access requests from a VM, exporting and importing a box, restarting the daemon under running boxes, `cradle rm --purge`, a local CA, access to the socket as a member of the `cradle` group, a box with a volume, a clean stop, and `cradle kill`.
 
 ### Not Tested Yet
 
 - Reseeding a box and [copying a disk by hand](boxes-and-runtimes.md#copying-a-disk-by-hand) on a real ZFS host.
 - `cradle` and `cyac` running on one host. The NixOS configuration of both together has been evaluated.
 - Routes to services other than `direct` with VMs. They were tested under systemd with real WireGuard, but with network namespaces in place of the boxes.
-- Agent-driven stop under Cloud Hypervisor. `go test` runs it with a fake VM.
-- Boxes in `init` mode on ZFS, and boxes with volumes.
+- Boxes in `init` mode on ZFS, and stopping one while it boots.
+- Stopping a box while a new image is formatted, a volume is filled or a data disk grows.
 - [A proxy on another host](remote-proxy.md). `go test` runs the tunnel between two ends in one process.
 - Online disk growth in a VM.
 - `exeuntu` `/etc/fstab` compatibility with a bare ext4 `/dev/vda`.
