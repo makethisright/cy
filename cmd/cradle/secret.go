@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -60,7 +61,8 @@ tenant. Boxes never get one: what they ask for are credentials.`,
 		Use:   "set <secret> [<file>]",
 		Short: "Store a secret, and restart the services that use it",
 		Long: `Stores <file> as <secret>, or stdin without one. On a terminal, it asks for the
-value and doesn't show it. A line break at the end isn't part of the secret.`,
+value, one line, and doesn't show it. A line break at the end isn't part of the
+secret.`,
 		Args: cobra.RangeArgs(1, 2),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 			if len(args) == 1 {
@@ -91,6 +93,9 @@ value and doesn't show it. A line break at the end isn't part of the secret.`,
 	return cmd
 }
 
+// maxLine is how much of a line a terminal passes on. It drops the rest.
+const maxLine = 4095
+
 // readSecret reads the file in args, if there is one, or stdin.
 func readSecret(args []string) ([]byte, error) {
 	in := os.Stdin
@@ -105,7 +110,11 @@ func readSecret(args []string) ([]byte, error) {
 	case interactive():
 		fmt.Fprint(os.Stderr, "Value: ")
 		defer fmt.Fprintln(os.Stderr)
-		return term.ReadPassword(int(os.Stdin.Fd()))
+		value, err := term.ReadPassword(int(os.Stdin.Fd()))
+		if len(value) >= maxLine {
+			return nil, errors.New("too long for a terminal, which cuts it off: give a file")
+		}
+		return value, err
 	}
 	return io.ReadAll(io.LimitReader(in, secret.MaxSize+3)) // with a line break, and one byte too many
 }

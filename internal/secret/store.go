@@ -92,6 +92,9 @@ func (s Store) List(tenant string) ([]Info, error) {
 			continue // .new
 		}
 		st, err := f.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed meanwhile
+		}
 		if err != nil {
 			return nil, err
 		}

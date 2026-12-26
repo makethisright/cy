@@ -188,9 +188,10 @@ type Admins interface {
 
 type Secrets interface {
 	List(tenant string) ([]api.Secret, error) // without the values
-	Add(tenant, name string, value []byte) error // fails if there is one of that name
-	Set(tenant, name string, value []byte) error
-	Remove(tenant, name string) error
+	// A name is a full one, such as nanogpt.acme.
+	Add(name string, value []byte) error // fails if there is one of that name
+	Set(name string, value []byte) error
+	Remove(name string) error
 }
 ```
 

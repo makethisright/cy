@@ -117,7 +117,7 @@ func (p *Plugin) Set(name string, value []byte) error {
 			}
 		}
 		if err := errors.Join(errs...); err != nil {
-			return fmt.Errorf("%w: %w", core.ErrNotApplied, err)
+			return fmt.Errorf("%w: a service may still use the old value until cradle service restart: %w", core.ErrNotApplied, err)
 		}
 		return nil
 	})
