@@ -55,6 +55,22 @@ export function routeOf({ nodes, edges }, from, name) {
   return edge ? nodes.find((node) => node.id === edge.to).name : "";
 }
 
+// effects are what changes of from's routes do besides that. The router can't
+// add or remove the way out through the host without a restart, and a box gets
+// its gateway and resolver when it starts.
+export function effects({ nodes, edges }, from, changes) {
+  const routes = edges.filter((e) => e.kind === "route");
+  const used = (list) => list.reduce((n, e) => n + e.names.length, 0);
+  const id = (name) => nodes.find((n) => n.kind === "service" && n.name === name)?.id;
+  const added = (match) => changes.filter((c) => c.to && match(id(c.to))).length - changes.filter((c) => c.was && match(id(c.was))).length;
+  const flips = (before, more) => (before > 0) !== (before + more > 0);
+  const members = edges.filter((e) => e.kind === "member" && e.to === from).map((e) => nodes.find((n) => n.id === e.from));
+  return {
+    breaks: nodes.some((n) => n.direct && flips(used(routes.filter((e) => e.to === n.id)), added((to) => to === n.id))),
+    restart: flips(used(routes.filter((e) => e.from === from)), added(() => true)) ? members.filter((n) => n.status && n.status !== "stopped").map((n) => n.name) : [],
+  };
+}
+
 // namesIn are the DNS names that someone typed, as a route has them.
 export const namesIn = (text) => [...new Set(text.toLowerCase().split(/[\s,]+/).map((name) => name.replace(/\.$/, "")).filter(Boolean))];
 

@@ -2,10 +2,10 @@ import "./globals.js";
 import "cy";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Controls, Handle, MarkerType, Position, ReactFlow } from "@xyflow/react";
+import { Controls, Handle, MarkerType, Position, ReactFlow, useConnection } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
 import "./panel.css";
-import { NODE, boxesBehind, connected, edgeID, matches, namesIn, place, problems, routeOf } from "./graph.js";
+import { NODE, boxesBehind, connected, edgeID, effects, matches, namesIn, place, problems, routeOf } from "./graph.js";
 
 const { Addon, Badge, Button, Checkbox, Field, Icon, Input, InputGroup, Loader, Metric, Modal, Notice, Panel: Box, Select, StatusBar, Table, Tabs } = window.Cy;
 
@@ -25,13 +25,14 @@ const describe = (node) => [node.status, node.detail].filter(Boolean).join(" / "
 
 const ENDED = "You aren't signed in for this panel any more. Reload the page to sign in.";
 
-// post does an action. An error has the status as its code.
+// post does an action. An error that the panel's handler returned has the status
+// as its code.
 async function post(path, body) {
   const answer = await fetch(PATH + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
   if (answer.ok) return;
-  const text = answer.status === 401 || answer.status === 403 ? ENDED
-    : await answer.json().then((a) => a.error, () => "The daemon didn't answer.");
-  throw Object.assign(new Error(text), { code: answer.status });
+  if (answer.status === 401 || answer.status === 403) throw new Error(ENDED);
+  const text = await answer.json().then((a) => a.error, () => null);
+  throw text === null ? new Error("The daemon didn't answer.") : Object.assign(new Error(text), { code: answer.status });
 }
 
 // useGraph asks for the graph of tenant while the page is visible, and when
@@ -99,6 +100,7 @@ function edgeLabel(edge) {
 
 function GraphNode({ data: node }) {
   const { selected, lit, select } = useContext(View);
+  const connecting = useConnection((c) => c.inProgress);
   const canRoute = node.actions?.includes("route");
   const state = [
     "node", `node--${node.kind}`, node.problems && "node--problem",
@@ -106,7 +108,7 @@ function GraphNode({ data: node }) {
   ].filter(Boolean).join(" ");
   return (
     <>
-      <Handle type="target" position={Position.Left} isConnectable={node.kind === "service"} isConnectableStart={false} />
+      <Handle type="target" position={Position.Left} isConnectable={node.kind === "service"} isConnectableStart={false} className={connecting && node.kind === "service" ? "drop" : undefined} />
       <button type="button" className={state} aria-pressed={selected === node.id} onClick={() => select(node.id)}>
         <span className="node__kind cy-mark">
           <Icon name={iconOf(node.kind)} /> {node.kind}
@@ -154,7 +156,7 @@ function Flow() {
       onNodeDragStop={(_, dragged) => setNodes((old) => old.map((n) => (n.id === dragged.id ? { ...n, moved: true } : n)))}
       onEdgeClick={(_, edge) => select(edge.id)} onPaneClick={() => select(null)}
       onConnect={({ source, target }) => editRoute(source, { to: target })} isValidConnection={({ source, target }) => source !== target}
-      connectionRadius={80} connectOnClick={false}
+      connectionRadius={40} connectOnClick={false}
       nodesFocusable={false} edgesFocusable={false} elementsSelectable={false} deleteKeyCode={null}
       fitView fitViewOptions={{ padding: "40px", maxZoom: 1 }} minZoom={0.1} maxZoom={2}
     >
@@ -214,13 +216,14 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
     .map((name) => ({ name, was: routeOf(graph, from, name), to: remove ? "" : service?.name ?? "" }))
     .filter((c) => c.was !== c.to);
   const boxes = boxesBehind(graph, from);
+  const { breaks, restart } = effects(graph, from, changes);
   const risky = changes.some((c) => c.name === "default" && c.was);
   const save = async (event) => {
     event.preventDefault();
     setBusy(true);
     try {
       await post("/routes", { from, changes });
-      saved();
+      saved(null, restart.length ? `The change is saved. Restart ${restart.join(", ")}, so that it applies there too.` : "");
     } catch (failure) {
       // The daemon refused it, or else it is saved, or the graph is an old one.
       if (failure.code !== 400) return saved(failure);
@@ -247,9 +250,9 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
       <form id="route" className="form" onSubmit={save}>
         {remove ? null : (
           <>
-            <Select label="To service" value={to} onChange={setTo} options={services.map((n) => ({ value: n.id, label: n.name, code: n.detail }))} />
+            <Select label="To service" value={to} onChange={(id) => { setTo(id); setSure(false); }} options={services.map((n) => ({ value: n.id, label: n.name, code: n.detail }))} />
             <Field
-              label="Names" value={typed} onChange={(e) => setText(e.target.value)} data-autofocus="" spellCheck={false} autoCapitalize="none"
+              label="Names" value={typed} onChange={(e) => { setText(e.target.value); setSure(false); }} data-autofocus="" spellCheck={false} autoCapitalize="none"
               hint="DNS names with spaces between them, or default for everything without a route of its own."
             />
           </>
@@ -257,7 +260,9 @@ function RouteDialog({ graph, from, to: target, remove, close, saved }) {
         {changes.length ? (
           <ul>{changes.map((c) => <li key={c.name}>{c.name === "default" && !c.to ? null : <><code>{nameText(c.name)}</code>{" "}</>}{effect(c)}</li>)}</ul>
         ) : <p>{typed && !remove ? "These routes exist already." : "Enter a name."}</p>}
-        <p>{boxes.length ? <>This applies to {boxes.length === 1 ? "box" : "boxes"} <code>{boxes.join(", ")}</code>.</> : "No box uses this yet."} Open connections stay open.</p>
+        <p>{boxes.length ? <>This applies to {boxes.length === 1 ? "box" : "boxes"} <code>{boxes.join(", ")}</code>.</> : "No box uses this yet."}{breaks ? null : " Open connections stay open."}</p>
+        {breaks ? <Notice tone="caution">This restarts the tenant's router. Open connections of all its boxes break.</Notice> : null}
+        {restart.length ? <Notice tone="caution"><code>{restart.join(", ")}</code> {restart.length === 1 ? "follows" : "follow"} this only after a restart.</Notice> : null}
         {risky ? <Checkbox label="Change where all other traffic goes" checked={sure} onChange={setSure} /> : null}
         {error ? <Notice tone="alert" label="Refused">{error}</Notice> : null}
       </form>
@@ -412,11 +417,18 @@ function Panel() {
   const { graph, at, error, reload } = useGraph(tenant);
   const [route, setRoute] = useState(null); // what the RouteDialog is for
   const [note, setNote] = useState(null); // how the last action went
+  const removed = useRef(false);
   const finish = (failure, text) => {
+    removed.current = !!route?.remove;
     setRoute(null);
     setNote(failure ? { tone: "alert", label: { 409: "Not saved", 500: "Not applied" }[failure.code] ?? "Failed", text: failure.message } : text && { tone: "info", label: "Done", text });
     reload();
   };
+  useEffect(() => {
+    if (route || !removed.current) return;
+    removed.current = false;
+    document.querySelector(".details")?.focus(); // the button that had it is gone
+  }, [route]);
   const run = (path, text) => post(path).then(() => finish(null, text), finish);
 
   const shown = useMemo(() => {

@@ -26,6 +26,7 @@ Open the printed login link once in each browser that uses the panel. The token 
 
 - These do the same as `cradle attach`, `detach`, `start`, `stop`, `restart` and `service restart`. The daemon logs each with the token or person that did it.
 - Before a route changes, the page shows which boxes that affects. Changing or removing a `default` route needs a second confirmation.
+- The page also says if a change breaks open connections, or if boxes have to restart to follow it. Those are the [same cases](networking-and-services.md#routes) as for `cradle attach`.
 - If a route has changed since you opened the dialog, nothing is saved, and you see the new graph.
 - A start, stop or restart goes on after the page has answered. The graph shows how it went.
 - The page can't expose ports.

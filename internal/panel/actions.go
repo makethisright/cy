@@ -70,6 +70,9 @@ func (p *Plugin) setRoutes(r *http.Request, by map[string]string) error {
 	}
 	err = core.UpdateRules(p.firewall, tenant, func(rules []core.Rule) (add, remove []core.Rule, err error) {
 		for _, c := range req.Changes {
+			if c.Was == c.To {
+				return nil, nil, fmt.Errorf("there is nothing to change for %s", c.Name)
+			}
 			rule := core.Rule{From: from, Name: c.Name}
 			if name, ok := conf.DNSName(c.Name); ok {
 				rule.Name = name

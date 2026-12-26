@@ -35,6 +35,7 @@ type Node struct {
 	Settings []api.Setting `json:"settings,omitempty"` // for Env only the variables' names
 	Units    []api.Setting `json:"units,omitempty"`    // of a service: each unit's name and state
 	Route    string        `json:"route,omitempty"`    // of a service: the name that a route to it has unless it says
+	Direct   bool          `json:"direct,omitempty"`   // a service that is the host's own way out
 	Actions  []string      `json:"actions,omitempty"`  // that the visitor can take
 	Problems []string      `json:"problems,omitempty"`
 }
@@ -158,7 +159,7 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 		switch {
 		case n.Settings != nil || !conf.ValidKind(n.Kind):
 		case n.Kind == conf.KindService && n.Name == conf.DirectService:
-			n.Detail = "internet"
+			n.Detail, n.Direct = "internet", true
 		default:
 			n.Problems = append(n.Problems, "It doesn't exist.")
 		}
@@ -223,7 +224,7 @@ func describeBox(n *Node, b api.Box) {
 func (g *Graph) describeService(n *Node, s *conf.Service, units []core.Unit, attached bool) {
 	switch {
 	case s.Direct:
-		n.Detail = "internet"
+		n.Detail, n.Direct = "internet", true
 	case s.Exit != "":
 		n.Detail = "exit " + s.Exit
 	case s.Type != "":
