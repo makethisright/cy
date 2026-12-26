@@ -6,7 +6,7 @@
 // has the files of the admin panel (internal/panel/web), which does have a script.
 // They go into <out>/<theme>/panel, with the theme in the stylesheet.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { createElement as h, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -153,6 +153,27 @@ ${pending}
 ${access}
 </main>`;
 
+// The panel has all its themes loaded at once, so a theme's own tokens apply
+// only under its data-brand. cy's apply everywhere, under the others'.
+const scoped = (brand, css) => css
+  .replace(/:root,\s*\[data-theme="dark"\]\s*\{/g,
+    `[data-brand="${brand}"], [data-brand="${brand}"][data-theme="dark"], [data-brand="${brand}"] [data-theme="dark"]:not([data-brand]) {`)
+  .replace(/:root\s*\{/g, `[data-brand="${brand}"] {`)
+  .replace(/\[data-theme="light"\]\s*\{/g,
+    `[data-brand="${brand}"][data-theme="light"], [data-brand="${brand}"] [data-theme="light"]:not([data-brand]) {`);
+
+// What the panel's settings show about a theme, and its logo.
+const brandTemplate = (theme) => {
+  const { name, color } = JSON.parse(read(dirname(theme.tokens.at(-1)), "tokens.json"));
+  const mode = (id) => color.themes.find((t) => t.id === id).name;
+  return html(h("template", {
+    className: "brand",
+    "data-id": theme.id, "data-name": name, "data-wordmark": theme.wordmark,
+    "data-dark": mode("dark"), "data-light": mode("light"),
+    dangerouslySetInnerHTML: { __html: logo(theme) },
+  }));
+};
+
 for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   const { login: words, unavailable } = wording[theme.id] ?? plain;
   const tokens = theme.tokens.map((file) => read(file)).join("\n");
@@ -177,12 +198,17 @@ for (const theme of Object.values(JSON.parse(read(themesFile)))) {
   };
   mkdirSync(join(out, theme.id, "panel"), { recursive: true });
   for (const [file, content] of Object.entries(pages)) writeFileSync(join(out, theme.id, `${file}.html`), content);
-  // One for each theme the panel offers. package.nix adds the others' at the
-  // marker.
-  const brand = html(h("template", { className: "brand", "data-id": theme.id, dangerouslySetInnerHTML: { __html: logo(theme) } }));
+  // One brand.html and brand.css for each theme the panel offers. package.nix
+  // adds the others' to the default theme's panel.html and panel.css.
+  const brand = brandTemplate(theme);
+  const own = theme.tokens.slice(1).map((file) => scoped(theme.id, read(file)));
+  const brandCSS = [...own, ...faces(theme)].join("\n");
   writeFileSync(join(out, theme.id, "panel", "brand.html"), brand);
-  writeFileSync(join(out, theme.id, "panel", "panel.html"),
-    read(panel, "panel.html").replace("<!-- brand -->", () => `${brand}\n<!-- themes -->`));
+  writeFileSync(join(out, theme.id, "panel", "brand.css"), brandCSS);
+  writeFileSync(join(out, theme.id, "panel", "panel.html"), read(panel, "panel.html")
+    .replace("<html ", `<html data-brand="${theme.id}" `)
+    .replace("<!-- brand -->", () => `${brand}\n<!-- themes -->`));
   copyFileSync(join(panel, "panel.js"), join(out, theme.id, "panel", "panel.js"));
-  writeFileSync(join(out, theme.id, "panel", "panel.css"), [...base, read(panel, "panel.css")].join("\n"));
+  writeFileSync(join(out, theme.id, "panel", "panel.css"),
+    [read(theme.tokens[0]), read(cy, "components/bundle.css"), read(panel, "panel.css"), brandCSS].join("\n"));
 }

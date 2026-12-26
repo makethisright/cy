@@ -24,9 +24,7 @@ const Path = "/__cradle/panel"
 // The page is built from web by nix/pages.nix. In a checkout, `nix run
 // .#pages` puts it into html.
 //
-// html/themes holds the stylesheets of the other themes, if the build has any.
-//
-//go:embed html
+//go:embed html/panel.html html/panel.js html/panel.css
 var files embed.FS
 
 // Admins authenticates requests to the admin panel.
@@ -65,9 +63,6 @@ func (p *Plugin) Routes(_, pages *http.ServeMux) {
 	for _, name := range []string{"panel.js", "panel.css"} {
 		pages.HandleFunc("GET "+Path+"/"+name, func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, name) })
 	}
-	pages.HandleFunc("GET "+Path+"/themes/{file}", func(w http.ResponseWriter, r *http.Request) {
-		serveFile(w, r, "themes/"+r.PathValue("file"))
-	})
 	pages.HandleFunc("GET "+Path+"/graph", p.admin(p.showGraph))
 	pages.HandleFunc("POST "+Path+"/routes", p.action(p.setRoutes))
 	pages.HandleFunc("POST "+Path+"/boxes", p.action(p.addBox))

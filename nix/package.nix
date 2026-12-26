@@ -69,7 +69,7 @@ buildGoModule {
     install -Dm644 -t internal/panel/html ${pages}/${theme}/panel/*
     brands=
     for other in ${toString otherThemes}; do
-      install -Dm644 ${pages}/$other/panel/panel.css internal/panel/html/themes/$other.css
+      cat ${pages}/$other/panel/brand.css >> internal/panel/html/panel.css
       brands+=$(< ${pages}/$other/panel/brand.html)
     done
     substituteInPlace internal/panel/html/panel.html --replace-fail '<!-- themes -->' "$brands"

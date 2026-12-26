@@ -222,7 +222,7 @@ in
           example = [ "cyberacme" ];
           description = ''
             Themes the admin panel's settings offer besides the default one.
-            With none, the panel has no settings.
+            With none, its settings only have dark and light mode.
           '';
         };
       };

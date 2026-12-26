@@ -20,6 +20,19 @@ a { color: var(--info-text); }
 .notice-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .empty { padding: var(--space-8) var(--space-6); }
 .cy-tablewrap { max-width: none; }
+
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: 0; padding: 0; border: 0; }
+.choices + .choices { margin-top: var(--space-3); }
+.choices legend { padding: 0 0 var(--space-2); }
+.choice { position: relative; display: grid; gap: var(--space-1); padding: var(--space-2); cursor: pointer; min-width: 0; background: var(--bg); border: var(--stroke-hair) solid var(--hairline); }
+.choice:hover { border-color: var(--line-strong); }
+.choice:has(:checked) { border-color: var(--ink); box-shadow: inset var(--stroke-heavy) 0 0 var(--accent); }
+.choice:has(:focus-visible) { outline: var(--stroke-rule) solid var(--focus); outline-offset: 2px; }
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice__swatch { position: relative; height: 32px; background: var(--bg); border: var(--stroke-hair) solid var(--hairline); }
+.choice__swatch span { position: absolute; left: 8px; bottom: 8px; width: 24px; height: 6px; background: var(--accent); border: var(--stroke-hair) solid var(--accent-edge); }
+.choice__name, .choice__hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice__hint { font-size: 12px; line-height: 16px; color: var(--ink-muted); }
 .cy-table .cy-table__code { white-space: normal; overflow-wrap: anywhere; }
 
 #panel .cy-table :is(td, th) { vertical-align: top; }
