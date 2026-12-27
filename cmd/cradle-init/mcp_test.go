@@ -48,3 +48,14 @@ func TestRelay(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestParseVsockPort(t *testing.T) {
+	if p, err := parseVsockPort("53"); err != nil || p != 53 {
+		t.Errorf("53: %d, %v", p, err)
+	}
+	for _, bad := range []string{"", "0", "-1", "abc", "4294967296"} {
+		if _, err := parseVsockPort(bad); err == nil {
+			t.Errorf("accepted invalid port %q", bad)
+		}
+	}
+}

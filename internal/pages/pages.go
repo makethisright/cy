@@ -36,6 +36,7 @@ type Page struct {
 	Retry   bool          // unavailable: reload on a timer (only after a GET)
 	Action  string        // requests: where the forms post
 	Access  any           // requests: an api.AccessPage
+	Data    any           // plugin-specific template data
 }
 
 // LoginMethod is a form with one field, or without Field, a link.

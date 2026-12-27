@@ -132,6 +132,12 @@ func (p *Plugin) Endpoints() []string {
 	return out
 }
 
+// Allowed returns the caller identity for each tenant where they hold a live
+// grant for action.
+func (p *Plugin) Allowed(r *http.Request, action string) (map[string]string, error) {
+	return p.allowed(r, action)
+}
+
 // allowed returns the caller identity for each tenant where they hold a live
 // grant for action.
 func (p *Plugin) allowed(r *http.Request, action string) (map[string]string, error) {

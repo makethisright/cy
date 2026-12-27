@@ -3,7 +3,10 @@
 // conf's business, and running them is package run's.
 package box
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Record is what seeding learned from the image, saved next to the disk
 // so later starts don't need the registry.
@@ -64,6 +67,34 @@ type Defaults struct {
 	KeepRoot bool `json:"keep_root,omitempty"`
 	// Volumes are the image's VOLUMEs, sorted.
 	Volumes []string `json:"volumes,omitempty"`
+	// Labels holds the image's cradle labels (cyac.nullvoid.space/<key>) with
+	// the namespace prefix stripped, excluding core boot/disk keys (login-user,
+	// root). Extensions read their keys from here instead of hardcoding OCI
+	// prefixes.
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// Label returns the value of cradle image label key (without the namespace
+// prefix).
+func (d Defaults) Label(key string) (string, bool) {
+	v, ok := d.Labels[key]
+	return v, ok
+}
+
+// LabelGroup returns all cradle image labels under <group>.<name>, keyed by
+// <name>. Returns nil if none match.
+func (d Defaults) LabelGroup(group string) map[string]string {
+	prefix := group + "."
+	var out map[string]string
+	for k, v := range d.Labels {
+		if name, ok := strings.CutPrefix(k, prefix); ok && name != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // Store is where a kind of workload keeps its files, and its disks as

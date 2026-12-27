@@ -33,9 +33,10 @@ var (
 )
 
 const (
-	exposeLabel     = "cyac.nullvoid.space/expose."
-	credentialLabel = "cyac.nullvoid.space/credential."
-	rootLabel       = "cyac.nullvoid.space/root"
+	labelPrefix     = "cyac.nullvoid.space/"
+	exposeLabel     = labelPrefix + "expose."
+	credentialLabel = labelPrefix + "credential."
+	rootLabel       = labelPrefix + "root"
 )
 
 var validCredential = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
@@ -70,6 +71,12 @@ func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
 		return d, fmt.Errorf("label %s=%q: want keep or replace", rootLabel, v)
 	}
 	for label, v := range c.Labels {
+		if key, ok := strings.CutPrefix(label, labelPrefix); ok && key != "" && key != "login-user" && key != "root" {
+			if d.Labels == nil {
+				d.Labels = map[string]string{}
+			}
+			d.Labels[key] = v
+		}
 		switch {
 		case strings.HasPrefix(label, exposeLabel):
 			name := strings.TrimPrefix(label, exposeLabel)

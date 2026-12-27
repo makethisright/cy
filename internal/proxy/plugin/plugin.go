@@ -98,6 +98,15 @@ func (p *Plugin) Routes(api, _ *http.ServeMux) {
 
 func (p *Plugin) Run(context.Context) error { return nil }
 
+// RegisterPage registers a page-grant action and its post-login home path on
+// the --pages endpoint. It must be called before the daemon serves requests.
+func (p *Plugin) RegisterPage(action, home string) {
+	if p.homes == nil {
+		p.homes = map[string]string{}
+	}
+	p.homes[action] = home
+}
+
 func (p *Plugin) endpoint(name string) *Endpoint {
 	i := slices.IndexFunc(p.endpoints, func(e Endpoint) bool { return e.Name == name })
 	if i < 0 {

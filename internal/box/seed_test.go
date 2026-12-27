@@ -111,6 +111,25 @@ func TestParseDefaults(t *testing.T) {
 	if want := map[string]string{"tailscale-authkey": "joins the tailnet"}; !maps.Equal(d.CredentialAbout, want) {
 		t.Errorf("about %q, want %q", d.CredentialAbout, want)
 	}
+	if want := map[string]string{"pi": "8787"}; !maps.Equal(d.LabelGroup("expose"), want) {
+		t.Errorf("expose group %v, want %v", d.LabelGroup("expose"), want)
+	}
+	if want := map[string]string{"tailscale-authkey": "joins the tailnet", "ssh-authorized-keys": ""}; !maps.Equal(d.LabelGroup("credential"), want) {
+		t.Errorf("credential group %v, want %v", d.LabelGroup("credential"), want)
+	}
+	if _, ok := d.Label("login-user"); ok {
+		t.Errorf("core label login-user leaked into Labels: %v", d.Labels)
+	}
+	// exe.dev compat applies only to login-user, never arbitrary labels.
+	compat, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{
+		Labels: map[string]string{
+			"exe.dev/login-user":  "exedev",
+			"exe.dev/expose.http": "80",
+		},
+	}})
+	if err != nil || compat.User != "exedev" || len(compat.Labels) != 0 {
+		t.Errorf("exe.dev compat: %+v, %v", compat, err)
+	}
 	for _, labels := range []map[string]string{
 		{"cyac.nullvoid.space/expose.web": "http"},
 		{"cyac.nullvoid.space/credential.": ""},
