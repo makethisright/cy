@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
@@ -27,10 +28,15 @@ const Path = "/__cradle/panel"
 //go:embed html/panel.html html/panel.js html/panel.css
 var files embed.FS
 
-// Admins authenticates requests to the admin panel.
+// Admins authenticates requests to the admin panel and lists configured proxy
+// endpoints.
 type Admins interface {
-	// Admin returns the caller identity for each tenant they have an admin grant for.
-	Admin(r *http.Request) (map[string]string, error)
+	// RegisterPage registers a page-grant action and its post-login home path.
+	RegisterPage(action, home string)
+	// Allowed returns the caller identity for each tenant they hold a live grant for action.
+	Allowed(r *http.Request, action string) (map[string]string, error)
+	// Endpoints returns the configured endpoint names in priority order.
+	Endpoints() []string
 }
 
 // Plugin is a core.Plugin.
@@ -49,6 +55,9 @@ type Plugin struct {
 // secrets is nil, the panel can't change services or secrets. If creds is nil,
 // it has no credentials.
 func New(objects core.Objects, firewall core.Firewall, services core.Services, boxes core.Boxes, admins Admins, secrets Secrets, creds Credentials, types ...conf.ServiceType) *Plugin {
+	if admins != nil {
+		admins.RegisterPage(api.Admin, Path)
+	}
 	return &Plugin{objects, firewall, services, boxes, admins, secrets, creds, types}
 }
 
@@ -94,7 +103,7 @@ func (p *Plugin) Run(context.Context) error { return nil }
 // identity per tenant.
 func (p *Plugin) admin(fn func(w http.ResponseWriter, r *http.Request, by map[string]string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		by, err := p.admins.Admin(r)
+		by, err := p.admins.Allowed(r, api.Admin)
 		switch {
 		case err != nil:
 			slog.Error("the admin panel", "error", err)

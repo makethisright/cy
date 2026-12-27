@@ -131,14 +131,20 @@ type Boxes interface {
 	// Listen takes the connections that the box makes to a vsock port. They end
 	// with the box, but not the listener.
 	Listen(box string, port uint32) (net.Listener, error)
+	// Observe calls fn whenever a box's runtime state phase changes, or is
+	// recovered at daemon startup. Calls can overlap or arrive out of order, so
+	// fn must not block, and State has the current state. Observe must be called
+	// before the daemon serves anything.
+	Observe(fn func(box string, st api.State))
 	// AddFiles has fn say which files each running box should have. If fn
 	// fails, the box keeps the files it has. It must be called before the
 	// daemon serves anything, and so must Describe.
 	AddFiles(fn func(box string) ([]File, error))
 	// SyncFiles writes the files now. Otherwise, it takes up to 5 seconds.
 	SyncFiles()
-	// Describe has fn add to the list of boxes that the API returns.
-	Describe(fn func([]api.Box) error)
+	// Describe registers a named extension on api.Box.Extensions. Returning
+	// (nil, nil) omits the key.
+	Describe(name string, fn func(st *State, b *conf.Box) (any, error))
 	Metrics(box string) (api.Metrics, error)
 	// Command prepares an exec.Cmd to run args inside a running box.
 	Command(box string, args []string, root bool, term string) (*exec.Cmd, error)

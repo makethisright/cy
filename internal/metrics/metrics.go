@@ -36,7 +36,7 @@ type Plugin struct {
 
 func New(objects core.Objects, boxes core.Boxes) *Plugin {
 	p := &Plugin{objects: objects, boxes: boxes, watches: map[string]*watch{}}
-	boxes.Describe(p.describe)
+	boxes.Describe("metrics", p.describe)
 	return p
 }
 
@@ -55,12 +55,12 @@ func (p *Plugin) Run(ctx context.Context) error {
 	}
 }
 
-func (p *Plugin) describe(boxes []api.Box) error {
-	for i := range boxes {
-		b := &boxes[i]
-		b.Metrics, b.Unresponsive = p.watched(b.Name, b.State)
+func (p *Plugin) describe(_ *core.State, b *conf.Box) (any, error) {
+	m, unresp := p.watched(b.Name, p.boxes.State(b.Name))
+	if m == nil && !unresp {
+		return nil, nil
 	}
-	return nil
+	return api.BoxMetrics{Metrics: m, Unresponsive: unresp}, nil
 }
 
 // watch is what poll knows of one run of a box.

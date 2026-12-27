@@ -3,7 +3,13 @@
 // conf's business, and running them is package run's.
 package box
 
-import "path/filepath"
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
 
 // Record is what seeding learned from the image, saved next to the disk
 // so later starts don't need the registry.
@@ -33,6 +39,35 @@ type Record struct {
 	FillFrom string `json:"fill_from,omitempty"`
 }
 
+func (r *Record) UnmarshalJSON(data []byte) error {
+	type record Record // without this method
+	return errors.Join(json.Unmarshal(data, (*record)(r)), r.readOldLabels(data))
+}
+
+// readOldLabels sets Labels from a Record or an Image that was saved before it
+// existed, with the expose and credential labels in fields of their own.
+func (d *Defaults) readOldLabels(data []byte) error {
+	var old struct {
+		Expose          map[string]int    `json:"expose"`
+		Credentials     []string          `json:"credentials"`
+		CredentialAbout map[string]string `json:"credential_about"`
+	}
+	if err := json.Unmarshal(data, &old); err != nil {
+		return err
+	}
+	labels := map[string]string{}
+	for name, port := range old.Expose {
+		labels["expose."+name] = strconv.Itoa(port)
+	}
+	for _, name := range old.Credentials {
+		labels["credential."+name] = old.CredentialAbout[name]
+	}
+	if len(labels) > 0 {
+		d.Labels = labels
+	}
+	return nil
+}
+
 // Defaults are what an image says to run and how, the same for every
 // workload seeded from it.
 type Defaults struct {
@@ -49,21 +84,40 @@ type Defaults struct {
 	// User is who `cradle exec` runs as, from the image's login-user label;
 	// empty means root.
 	User string `json:"user,omitempty"`
-	// Expose is what `cradle expose` serves by default, from the image's
-	// cyac.nullvoid.space/expose.<name>=<port> labels.
-	Expose map[string]int `json:"expose,omitempty"`
-	// Credentials are the credentials the image asks for, from its
-	// cyac.nullvoid.space/credential.<name> labels, sorted.
-	Credentials []string `json:"credentials,omitempty"`
-	// CredentialAbout is what those labels say about each credential,
-	// for `cradle credential ls <box>`; a label without a value has none.
-	CredentialAbout map[string]string `json:"credential_about,omitempty"`
 	// KeepRoot is the image's cyac.nullvoid.space/root=keep label: a disk
 	// seeded from it is never reseeded when the workload's image changes,
 	// unless the workload says Root=replace.
 	KeepRoot bool `json:"keep_root,omitempty"`
 	// Volumes are the image's VOLUMEs, sorted.
 	Volumes []string `json:"volumes,omitempty"`
+	// Labels holds the image's cradle labels (cyac.nullvoid.space/<key>) with
+	// the namespace prefix stripped, excluding core boot/disk keys (login-user,
+	// root). Extensions read their keys from here instead of hardcoding OCI
+	// prefixes.
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// Label returns the value of cradle image label key (without the namespace
+// prefix).
+func (d Defaults) Label(key string) (string, bool) {
+	v, ok := d.Labels[key]
+	return v, ok
+}
+
+// LabelGroup returns all cradle image labels under <group>.<name>, keyed by
+// <name>. Returns nil if none match.
+func (d Defaults) LabelGroup(group string) map[string]string {
+	prefix := group + "."
+	var out map[string]string
+	for k, v := range d.Labels {
+		if name, ok := strings.CutPrefix(k, prefix); ok && name != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // Store is where a kind of workload keeps its files, and its disks as

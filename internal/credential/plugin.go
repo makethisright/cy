@@ -30,7 +30,25 @@ func New(store Store, objects core.Objects, boxes core.Boxes) *Plugin {
 	p := &Plugin{store, objects, boxes}
 	objects.Observe(core.Observer{Check: p.check, Remove: p.remove})
 	boxes.AddFiles(p.files)
+	boxes.Observe(p.checkLabels)
 	return p
+}
+
+// checkLabels warns once per run of a box about the labels of its image that
+// files and Slots leave out.
+func (p *Plugin) checkLabels(box string, st api.State) {
+	if st.Phase != api.Running {
+		return
+	}
+	img := p.boxes.Image(box)
+	if img == nil {
+		return
+	}
+	for c := range img.LabelGroup("credential") {
+		if !ValidName(c) {
+			slog.Warn("ignoring an image label: not a credential name", "box", box, "label", "credential."+c)
+		}
+	}
 }
 
 func (p *Plugin) Routes(api, _ *http.ServeMux) {
@@ -119,8 +137,12 @@ func (p *Plugin) files(box string) ([]core.File, error) {
 	if img == nil {
 		return nil, nil
 	}
+	labels := img.LabelGroup("credential")
 	var out []core.File
-	for _, c := range img.Credentials {
+	for _, c := range slices.Sorted(maps.Keys(labels)) {
+		if !ValidName(c) {
+			continue
+		}
 		data, ok, err := p.store.For(conf.TenantOf(box), box, c)
 		if err != nil {
 			slog.Error("credential", "box", box, "name", c, "error", err)
@@ -149,13 +171,17 @@ func (p *Plugin) Slots(box string) ([]api.CredentialSlot, error) {
 	if img == nil {
 		return nil, nil
 	}
+	labels := img.LabelGroup("credential")
 	out := []api.CredentialSlot{}
-	for _, c := range img.Credentials {
+	for _, c := range slices.Sorted(maps.Keys(labels)) {
+		if !ValidName(c) {
+			continue
+		}
 		sc, ok, err := p.store.Which(conf.TenantOf(box), box, c)
 		if err != nil {
 			return nil, err
 		}
-		slot := api.CredentialSlot{Name: c, About: img.CredentialAbout[c]}
+		slot := api.CredentialSlot{Name: c, About: labels[c]}
 		switch {
 		case ok && sc.Box != "":
 			slot.From = "box"

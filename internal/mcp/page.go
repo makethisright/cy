@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"cmp"
+	"embed"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,6 +19,11 @@ import (
 	"github.com/makethisright/cradle/internal/pages"
 )
 
+//go:embed html/requests.html
+var pageFiles embed.FS
+
+var requestsPage = template.Must(template.ParseFS(pageFiles, "html/requests.html"))
+
 // RequestsPath is the page for approving the access that boxes request (see
 // docs/specs/access-requests.md), and <RequestsPath>/<id> the one for a single
 // request.
@@ -24,10 +31,17 @@ const RequestsPath = "/__cradle/requests"
 
 // Approvers says who may use the page, and where it is.
 type Approvers interface {
-	// Approver returns who sent r, by each tenant that they can approve for.
-	Approver(r *http.Request) (map[string]string, error)
+	// RegisterPage registers a page-grant action and its post-login home path.
+	RegisterPage(action, home string)
+	// Allowed returns who sent r, by each tenant that they have a live grant for action.
+	Allowed(r *http.Request, action string) (map[string]string, error)
 	// URL is where visitors find a path of the pages, or empty if nowhere.
 	URL(path string) string
+}
+
+type pageData struct {
+	Action string
+	Access api.AccessPage
 }
 
 // visit is a request to the page. id is 0 for the one without a request, and by
@@ -48,7 +62,7 @@ func (p *Plugin) page(fn func(http.ResponseWriter, visit)) http.HandlerFunc {
 				return
 			}
 		}
-		if v.by, err = p.approvers.Approver(r); err != nil {
+		if v.by, err = p.approvers.Allowed(r, api.Approve); err != nil {
 			pageFailed(w, err)
 			return
 		}
@@ -84,7 +98,7 @@ func (p *Plugin) writePage(w http.ResponseWriter, v visit, failed error) {
 		code, msg = http.StatusConflict, failed.Error()
 	}
 	host := (&url.URL{Host: v.Host}).Hostname()
-	pages.Write(w, code, pages.Requests, pages.Page{Action: v.URL.Path, Host: host, Error: msg, Access: access})
+	pages.Write(w, code, requestsPage, pages.Page{Host: host, Error: msg, Data: pageData{Action: v.URL.Path, Access: access}})
 }
 
 // changePage approves, denies or revokes, and goes back to the page.

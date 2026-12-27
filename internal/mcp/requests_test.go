@@ -141,7 +141,9 @@ func TestDecideUnapplied(t *testing.T) {
 // approve for.
 type approvers map[string]string
 
-func (a approvers) Approver(*http.Request) (map[string]string, error) { return a, nil }
+func (approvers) RegisterPage(string, string) {}
+
+func (a approvers) Allowed(*http.Request, string) (map[string]string, error) { return a, nil }
 
 func (approvers) URL(path string) string { return "https://x.test" + path }
 

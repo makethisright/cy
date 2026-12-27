@@ -27,13 +27,17 @@ import (
 // admins has the tenants of every visitor.
 type admins []string
 
-func (a admins) Admin(*http.Request) (map[string]string, error) {
+func (admins) RegisterPage(string, string) {}
+
+func (a admins) Allowed(*http.Request, string) (map[string]string, error) {
 	by := map[string]string{}
 	for _, t := range a {
 		by[t] = "token:1"
 	}
 	return by, nil
 }
+
+func (admins) Endpoints() []string { return nil }
 
 // testPanel has the tenants default and acme. In default, box web is in the
 // network dev, which reaches service api and, through vpn, everything else.
@@ -67,26 +71,31 @@ func testPanel(t *testing.T, who admins) (*objects.Objects, *boxes.Boxes, http.H
 		},
 	}
 	bx := &boxes.Boxes{Objects: objs, Run: rn}
-	bx.Describe(func(boxes []api.Box) error {
-		for i := range boxes {
-			if boxes[i].Name == "web" {
-				boxes[i].Unresponsive = true
-				boxes[i].Metrics = &api.Metrics{
-					Load: [3]float64{0.5, 0.25, 0.1}, MemTotal: 2 << 30, MemAvailable: 1 << 30,
-					Disks: map[string]api.Disk{"root": {Size: 50 << 30, Free: 25 << 30}},
-				}
-				boxes[i].Route = &api.Route{
-					URLs:      map[string]string{"app.web.x.test": "https://app.web.x.test/"},
-					Endpoints: map[string]string{"app.web.x.test": "local"},
-					PortNames: map[string]string{"app.web.x.test": "app"},
-				}
-			}
+	bx.Describe("metrics", func(_ *core.State, b *conf.Box) (any, error) {
+		if b.Name != "web" {
+			return nil, nil
 		}
-		return nil
+		return api.BoxMetrics{
+			Unresponsive: true,
+			Metrics: &api.Metrics{
+				Load: [3]float64{0.5, 0.25, 0.1}, MemTotal: 2 << 30, MemAvailable: 1 << 30,
+				Disks: map[string]api.Disk{"root": {Size: 50 << 30, Free: 25 << 30}},
+			},
+		}, nil
+	})
+	bx.Describe("route", func(_ *core.State, b *conf.Box) (any, error) {
+		if b.Name != "web" {
+			return nil, nil
+		}
+		return &api.Route{
+			URLs:      map[string]string{"app.web.x.test": "https://app.web.x.test/"},
+			Endpoints: map[string]string{"app.web.x.test": "local"},
+			PortNames: map[string]string{"app.web.x.test": "app"},
+		}, nil
 	})
 	secrets := secret.New(secret.Store{Dir: filepath.Join(dir, "secrets")}, objs, objs)
 	image := filepath.Join(dir, "disks", "web", "image.json")
-	if err := errors.Join(os.MkdirAll(filepath.Dir(image), 0o700), os.WriteFile(image, []byte(`{"credentials": ["key", "other"], "credential_about": {"key": "<i>a key</i>"}}`), 0o600)); err != nil {
+	if err := errors.Join(os.MkdirAll(filepath.Dir(image), 0o700), os.WriteFile(image, []byte(`{"labels": {"credential.key": "<i>a key</i>", "credential.other": ""}}`), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	creds := credential.New(credential.Store{Dir: filepath.Join(dir, "credentials")}, objs, bx)
@@ -202,7 +211,7 @@ func TestGraph(t *testing.T) {
 func TestGraphWithoutStates(t *testing.T) {
 	objs, bx, h := testPanel(t, admins{"default"})
 	objs.States = func(...string) ([]string, error) { return nil, errors.New("no bus") }
-	bx.Describe(func([]api.Box) error { return errors.New("boom") })
+	bx.Describe("fail", func(*core.State, *conf.Box) (any, error) { return nil, errors.New("boom") })
 	g := graphOf(t, h, "default")
 	if len(g.Problems) != 2 || len(g.Nodes) != 9 {
 		t.Errorf("%s", must(json.Marshal(g)))

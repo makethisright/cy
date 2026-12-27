@@ -65,7 +65,8 @@ buildGoModule {
     installShellFiles
   ];
   preBuild = ''
-    install -Dm644 -t internal/pages/html ${pages}/${theme}/*.html
+    install -Dm644 -t internal/pages/html ${pages}/${theme}/{login,unavailable,splash}.html
+    install -Dm644 -t internal/mcp/html ${pages}/${theme}/requests.html
     install -Dm644 -t internal/panel/html ${pages}/${theme}/panel/*
     brands=
     for other in ${toString otherThemes}; do

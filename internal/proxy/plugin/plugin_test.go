@@ -65,6 +65,8 @@ func newDaemon(t *testing.T, endpoints ...string) *daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.RegisterPage(api.Approve, "/__cradle/requests")
+	d.RegisterPage(api.Admin, "/__cradle/panel")
 	d.Routes(d.api, http.NewServeMux())
 	d.change(core.Change{Put: []conf.Object{{Kind: conf.KindNetwork, Name: "dev"}, testBox("a"), testBox("b")}})
 	return d
@@ -72,7 +74,7 @@ func newDaemon(t *testing.T, endpoints ...string) *daemon {
 
 func options(t *testing.T, endpoints ...string) Options {
 	t.Helper()
-	o := Options{Homes: map[string]string{api.Approve: "/__cradle/requests", api.Admin: "/__cradle/panel"}}
+	o := Options{}
 	for _, s := range endpoints {
 		e, err := ParseEndpoint(s)
 		if err != nil {
@@ -367,7 +369,9 @@ func TestExposeMerge(t *testing.T) {
 		t.Errorf("after two exposes: %+v, want %+v", got, want)
 	}
 	list, err := d.boxes.(*boxes.Boxes).List("")
-	if err != nil || len(list) == 0 || list[0].Route == nil || !slices.Equal(list[0].Route.Public, []string{"service-b.a.x.test"}) {
+	var rt api.Route
+	ok, _ := list[0].Extension("route", &rt)
+	if err != nil || len(list) == 0 || !ok || !slices.Equal(rt.Public, []string{"service-b.a.x.test"}) {
 		t.Errorf("ls: %+v, %v", list, err)
 	}
 
@@ -431,8 +435,9 @@ func TestEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := list[0].Route; r.URLs["web.a.x.internal"] != "https://web.a.x.internal:8443" || r.Endpoints["api.a.y.test"] != "public" || r.PortNames["api.a.y.test"] != "api" || r.Ports["api"] != 3000 {
-		t.Errorf("ls: %+v", r)
+	var r api.Route
+	if ok, err := list[0].Extension("route", &r); err != nil || !ok || r.URLs["web.a.x.internal"] != "https://web.a.x.internal:8443" || r.Endpoints["api.a.y.test"] != "public" || r.PortNames["api.a.y.test"] != "api" || r.Ports["api"] != 3000 {
+		t.Errorf("ls: %+v (ok=%v, err=%v)", r, ok, err)
 	}
 
 	d.must("DELETE", "/v1/boxes/a/route?port=web&endpoint=public", nil, nil)
@@ -579,8 +584,8 @@ func TestApprover(t *testing.T) {
 	admin := d.token(api.Allow{Tenant: "acme", Action: api.Admin})
 
 	src := d.Sources(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		approver, err := d.Approver(r)
-		admin, err2 := d.Admin(r)
+		approver, err := d.Allowed(r, api.Approve)
+		admin, err2 := d.Allowed(r, api.Admin)
 		fmt.Fprint(w, approver, admin, errors.Join(err, err2))
 	}))["local"]
 	of := func(t api.Token) auth.Identity { return auth.Identity{ID: token.Identity(t.Secret)} }

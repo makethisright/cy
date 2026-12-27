@@ -219,6 +219,15 @@ func percent(n, size uint64) string {
 	return fmt.Sprintf("%d%%", n*100/size)
 }
 
+// extension decodes the named extension of b into dst, and warns if it can't.
+func extension(b api.Box, name string, dst any) bool {
+	ok, err := b.Extension(name, dst)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: can't read its %s: %v\n", shortName(b.Name), name, err)
+	}
+	return ok && err == nil
+}
+
 func listRoutes(q, box string) error {
 	var boxes []api.Box
 	if err := apiClient().Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
@@ -230,16 +239,20 @@ func listRoutes(q, box string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "BOX\tPNAME\tHOST\tPORT\tACCESS\tENDPOINT")
 	for _, b := range boxes {
-		if (box != "" && b.Name != box) || b.Route == nil {
+		if box != "" && b.Name != box {
 			continue
 		}
-		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
+		var rt api.Route
+		if !extension(b, "route", &rt) {
+			continue
+		}
+		for _, h := range slices.Sorted(maps.Keys(rt.Hosts)) {
 			access := "grant"
-			if slices.Contains(b.Route.Public, h) {
+			if slices.Contains(rt.Public, h) {
 				access = "public"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
-				shortName(b.Name), b.Route.PortNames[h], b.Route.URLs[h], b.Route.Hosts[h], access, b.Route.Endpoints[h])
+				shortName(b.Name), rt.PortNames[h], rt.URLs[h], rt.Hosts[h], access, rt.Endpoints[h])
 		}
 	}
 	return w.Flush()
@@ -259,17 +272,23 @@ func listBoxes(q string, withTenant bool) error {
 		fmt.Fprint(w, "TENANT\t")
 	}
 	fmt.Fprintln(w, "NAME\tNETWORK\tSTATE\tIMAGE\tROUTES\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
-	for _, b := range boxes {
+	metrics := make([]api.BoxMetrics, len(boxes))
+	for i, b := range boxes {
 		routes := 0
-		if b.Route != nil {
-			routes = len(b.Route.Hosts)
+		var rt api.Route
+		if extension(b, "route", &rt) {
+			routes = len(rt.Hosts)
+		}
+		var bm api.BoxMetrics
+		if extension(b, "metrics", &bm) {
+			metrics[i] = bm
 		}
 		state := describe(b.State)
-		if b.Unresponsive {
+		if bm.Unresponsive {
 			state += ", unresponsive"
 		}
 		load, mem, root, data := "-", "-", "-", "-"
-		if m := b.Metrics; m != nil {
+		if m := bm.Metrics; m != nil {
 			load = fmt.Sprintf("%.2f", m.Load[0])
 			mem = percent(m.MemAvailable, m.MemTotal)
 			root = percent(m.Disks["root"].Free, m.Disks["root"].Size)
@@ -283,14 +302,14 @@ func listBoxes(q string, withTenant bool) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	for _, b := range boxes {
+	for i, b := range boxes {
 		if b.State.Error != "" {
 			fmt.Printf("\n%s: %s\n", shortName(b.Name), printable(b.State.Error))
 		}
-		if b.Unresponsive {
+		if bm := metrics[i]; bm.Unresponsive {
 			last := "not since it started"
-			if b.Metrics != nil {
-				last = "last " + time.Since(b.Metrics.At).Round(time.Second).String() + " ago"
+			if bm.Metrics != nil {
+				last = "last " + time.Since(bm.Metrics.At).Round(time.Second).String() + " ago"
 			}
 			fmt.Printf("\n%s: its agent doesn't answer (%s): hung, or too busy\n", shortName(b.Name), last)
 		}

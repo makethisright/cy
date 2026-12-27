@@ -57,7 +57,10 @@
 // the exec and console streams.
 package api
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const DefaultSocket = "/run/cradle/cradle.sock"
 
@@ -108,7 +111,13 @@ type Box struct {
 	Network string `json:"network"`
 	IP      string `json:"ip"`
 	State   State  `json:"state"`
-	Route   *Route `json:"route,omitempty"`
+	// Extensions holds plugin-provided per-box data, keyed by extension name
+	// (e.g. "route" -> Route, "metrics" -> BoxMetrics).
+	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+}
+
+// BoxMetrics is the "metrics" extension on Box.
+type BoxMetrics struct {
 	// Metrics is what the box's agent last answered: the daemon asks every
 	// running VM every 10 seconds. Nil until the first answer of a run.
 	Metrics *Metrics `json:"metrics,omitempty"`
@@ -116,6 +125,16 @@ type Box struct {
 	// 30 seconds: its guest hangs, or is too busy to answer. Nothing acts
 	// on it yet.
 	Unresponsive bool `json:"unresponsive,omitempty"`
+}
+
+// Extension decodes the named extension on b into dst. It returns (false, nil)
+// if b has no extension of that name.
+func (b Box) Extension(name string, dst any) (bool, error) {
+	raw, ok := b.Extensions[name]
+	if !ok || len(raw) == 0 {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, dst)
 }
 
 // State is what a box is doing, as its supervisor (the
@@ -209,8 +228,8 @@ type BoxPort struct {
 // Expose adds ports to the box's route, or changes them; the route's
 // other ports stay as they are (DELETE the route, with ?port=<name>, to
 // remove ports). Each named port answers at <name>.<box>.<root domain>.
-// The image's default exposes (see box.Record.Expose) join the route if it
-// doesn't have them yet.
+// The ports of the image's expose.<name> labels join the route if it doesn't
+// have them yet.
 //
 // Public opens every port in Ports to anyone. Without it, they need a grant
 // again.

@@ -34,7 +34,13 @@ func main() {
 		fatal(serveAgent())
 	}
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
-		fatal(connectMCP())
+		fatal(connectVsock(agent.MCPPort))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "vsock" {
+		if len(os.Args) != 3 {
+			fatal(errors.New("usage: init vsock <port>"))
+		}
+		fatal(connectVsockArg(os.Args[2]))
 	}
 	if len(os.Args) > 2 && os.Args[1] == "exec" {
 		fatal(execResetOOM(os.Args[2:]))

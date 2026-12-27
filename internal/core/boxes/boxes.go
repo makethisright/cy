@@ -3,6 +3,7 @@
 package boxes
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -29,7 +30,8 @@ type Boxes struct {
 	Systemctl units.Systemctl
 
 	addFiles []func(box string) ([]core.File, error)
-	describe []func([]api.Box) error
+	describe []boxExt
+	observe  []func(box string, st api.State)
 
 	syncMu sync.Mutex // serializes SyncFiles
 
@@ -55,17 +57,38 @@ func (b *Boxes) List(tenant string) ([]api.Box, error) {
 		if c.Address.IsValid() {
 			v.IP = c.Address.String()
 		}
-		out = append(out, v)
-	}
-	for _, fn := range b.describe {
-		if err := fn(out); err != nil {
-			return nil, err
+		for _, ext := range b.describe {
+			val, err := ext.fn(st, c)
+			if err != nil {
+				return nil, err
+			}
+			if val == nil {
+				continue
+			}
+			raw, err := json.Marshal(val)
+			if err != nil {
+				return nil, err
+			}
+			if v.Extensions == nil {
+				v.Extensions = map[string]json.RawMessage{}
+			}
+			v.Extensions[ext.name] = raw
 		}
+		out = append(out, v)
 	}
 	return out, nil
 }
 
-func (b *Boxes) Describe(fn func([]api.Box) error) { b.describe = append(b.describe, fn) }
+type boxExt struct {
+	name string
+	fn   func(st *core.State, b *conf.Box) (any, error)
+}
+
+func (b *Boxes) Describe(name string, fn func(st *core.State, b *conf.Box) (any, error)) {
+	b.describe = append(b.describe, boxExt{name: name, fn: fn})
+}
+
+func (b *Boxes) Observe(fn func(box string, st api.State)) { b.observe = append(b.observe, fn) }
 
 // Report takes a supervisor's word for what its box is doing.
 func (b *Boxes) Report(name string, st api.State) { b.setState(name, st, true) }
@@ -79,22 +102,30 @@ func (b *Boxes) Recovered(_, name string, st api.State) { b.setState(name, st, f
 // An Error stays while the box stops, until it starts again.
 func (b *Boxes) setState(name string, st api.State, reported bool) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.states == nil {
 		b.states = map[string]api.State{}
 	}
 	old, ok := b.states[name]
 	if ok && !reported {
+		b.mu.Unlock()
 		return
 	}
 	if st.Error == "" && (st.Phase == api.Stopping || st.Phase == api.Stopped) {
 		st.Error = old.Error
 	}
+	changed := !ok || st.Phase != old.Phase
 	if st.Phase != old.Phase {
 		delete(b.files, name) // a new run has a new /run
 		slog.Info("state", "kind", conf.KindBox, "name", name, "phase", st.Phase, "error", st.Error)
 	}
 	b.states[name] = st
+	observers := b.observe
+	b.mu.Unlock()
+	if changed {
+		for _, fn := range observers {
+			fn(name, st)
+		}
+	}
 }
 
 // State is box name's last reported state. One no supervisor has spoken for is

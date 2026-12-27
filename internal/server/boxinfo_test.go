@@ -47,7 +47,7 @@ func (r *fakeFileRuntime) RemoveFile(_ *driver.Machine, path string) error {
 func TestSyncBoxFiles(t *testing.T) {
 	rt := &fakeFileRuntime{}
 	s := startFakeBox(t, rt)
-	writeImageRecord(t, s, "a", box.Record{Name: "a", Defaults: box.Defaults{Credentials: []string{"api-key"}}})
+	writeImageRecord(t, s, "a", box.Record{Name: "a", Defaults: box.Defaults{Labels: map[string]string{"credential.api-key": ""}}})
 	sc := credential.Scope{Tenant: conf.DefaultTenant, Box: "a"}
 	setCred := func(v string) {
 		t.Helper()

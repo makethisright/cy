@@ -4,7 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 
+	"github.com/makethisright/cradle/internal/box"
 	"github.com/makethisright/cradle/internal/conf"
 )
 
@@ -51,6 +55,26 @@ func (r Ref) String() string {
 // Expose is the rule that serves port of box as name at endpoint.
 func Expose(endpoint, box, name string, port int, public bool) Rule {
 	return Rule{Ref{Kind: KindEndpoint, Name: endpoint}, name, Ref{conf.KindBox, box, port}, public}
+}
+
+// ImagePorts are the ports of img's expose.<name> labels, by name. The error
+// says which labels aren't ports; the others are still returned. img can be nil.
+func ImagePorts(img *box.Record) (map[string]int, error) {
+	if img == nil {
+		return nil, nil
+	}
+	labels := img.LabelGroup("expose")
+	ports := map[string]int{}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(labels)) {
+		port, err := strconv.Atoi(labels[name])
+		if err != nil || port < 1 || port > 65535 {
+			errs = append(errs, fmt.Errorf("the image's label expose.%s=%q is not a port", name, labels[name]))
+			continue
+		}
+		ports[name] = port
+	}
+	return ports, errors.Join(errs...)
 }
 
 // Tenant is the one that r belongs to.

@@ -47,7 +47,7 @@ func (f *fakeVM) State(name string) api.State {
 	}
 	return api.State{Phase: api.Stopped}
 }
-func (*fakeVM) Describe(func([]api.Box) error) {}
+func (*fakeVM) Describe(string, func(*core.State, *conf.Box) (any, error)) {}
 func (*fakeVM) BalloonInfo(string) (driver.BalloonInfo, error) {
 	return driver.BalloonInfo{}, driver.ErrNoBalloon
 }
@@ -72,12 +72,22 @@ func (fakeObjects) Load() (*core.State, error) {
 func TestPoll(t *testing.T) {
 	vm := &fakeVM{}
 	p := New(fakeObjects{}, vm)
-	list := func() (a, b api.Box) {
-		boxes := []api.Box{{Name: "a", State: vm.State("a")}, {Name: "b", State: vm.State("b")}}
-		if err := p.describe(boxes); err != nil {
+	list := func() (a, b api.BoxMetrics) {
+		gotA, err := p.describe(nil, &conf.Box{Name: "a"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		return boxes[0], boxes[1]
+		if gotA != nil {
+			a = gotA.(api.BoxMetrics)
+		}
+		gotB, err := p.describe(nil, &conf.Box{Name: "b"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotB != nil {
+			b = gotB.(api.BoxMetrics)
+		}
+		return a, b
 	}
 
 	p.poll()

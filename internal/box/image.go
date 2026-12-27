@@ -43,6 +43,11 @@ type Image struct {
 	LastUsed time.Time `json:"last_used"`
 }
 
+func (i *Image) UnmarshalJSON(data []byte) error {
+	type image Image // without this method
+	return errors.Join(json.Unmarshal(data, (*image)(i)), i.readOldLabels(data))
+}
+
 func (i Images) volume(id v1.Hash) string   { return i.Dataset + "/" + id.Hex }
 func (i Images) snapshot(id v1.Hash) string { return i.volume(id) + "@base" }
 func (i Images) file(id v1.Hash) string     { return filepath.Join(i.Dir, id.Hex+".json") }

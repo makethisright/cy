@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -33,16 +32,9 @@ var (
 )
 
 const (
-	exposeLabel     = "cyac.nullvoid.space/expose."
-	credentialLabel = "cyac.nullvoid.space/credential."
-	rootLabel       = "cyac.nullvoid.space/root"
+	labelPrefix = "cyac.nullvoid.space/"
+	rootLabel   = labelPrefix + "root"
 )
-
-var validCredential = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
-
-// ValidCredential reports whether an image can ask for a credential called
-// name: a file name, no dot first.
-func ValidCredential(name string) bool { return validCredential.MatchString(name) }
 
 func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
 	c := cfg.Config
@@ -70,32 +62,13 @@ func parseDefaults(cfg *v1.ConfigFile) (Defaults, error) {
 		return d, fmt.Errorf("label %s=%q: want keep or replace", rootLabel, v)
 	}
 	for label, v := range c.Labels {
-		switch {
-		case strings.HasPrefix(label, exposeLabel):
-			name := strings.TrimPrefix(label, exposeLabel)
-			port, err := strconv.Atoi(v)
-			if err != nil {
-				return d, fmt.Errorf("label %s=%q is not a port", label, v)
+		if key, ok := strings.CutPrefix(label, labelPrefix); ok && key != "" && key != "login-user" && key != "root" {
+			if d.Labels == nil {
+				d.Labels = map[string]string{}
 			}
-			if d.Expose == nil {
-				d.Expose = map[string]int{}
-			}
-			d.Expose[name] = port
-		case strings.HasPrefix(label, credentialLabel):
-			name := strings.TrimPrefix(label, credentialLabel)
-			if !ValidCredential(name) {
-				return d, fmt.Errorf("label %s: %q is not a credential name", label, name)
-			}
-			d.Credentials = append(d.Credentials, name)
-			if v != "" {
-				if d.CredentialAbout == nil {
-					d.CredentialAbout = map[string]string{}
-				}
-				d.CredentialAbout[name] = v
-			}
+			d.Labels[key] = v
 		}
 	}
-	slices.Sort(d.Credentials)
 	return d, nil
 }
 

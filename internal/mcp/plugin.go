@@ -11,12 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
 )
 
-// syncInterval is how often the plugin looks for boxes that started or stopped.
-const syncInterval = 5 * time.Second
+// retryAfter is how long after a failed sync the plugin tries again.
+const retryAfter = 5 * time.Second
 
 // Plugin is a core.Plugin.
 type Plugin struct {
@@ -27,6 +28,7 @@ type Plugin struct {
 	approvers Approvers
 
 	servers map[string]net.Listener // by box; only sync uses it
+	wake    chan struct{}           // signals sync when a box or object changes
 
 	decideMu sync.Mutex // serializes decisions on requests
 	waitMu   sync.Mutex
@@ -38,9 +40,24 @@ func New(store *Store, objects core.Objects, firewall core.Firewall, boxes core.
 	p := &Plugin{
 		store: store, objects: objects, firewall: firewall, boxes: boxes, approvers: approvers,
 		servers: map[string]net.Listener{},
+		wake:    make(chan struct{}, 1),
 	}
-	objects.Observe(core.Observer{Remove: store.forget})
+	if approvers != nil {
+		approvers.RegisterPage(api.Approve, RequestsPath)
+	}
+	objects.Observe(core.Observer{
+		Remove:  store.forget,
+		Changed: func(*core.Event) error { p.notify(); return nil },
+	})
+	boxes.Observe(func(string, api.State) { p.notify() })
 	return p
+}
+
+func (p *Plugin) notify() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (p *Plugin) Routes(api, pages *http.ServeMux) {
@@ -64,14 +81,17 @@ func (p *Plugin) Run(ctx context.Context) error {
 	if err != nil {
 		slog.Error("resuming the approvals of requests", "error", err)
 	}
-	t := time.NewTicker(syncInterval)
-	defer t.Stop()
+	defer p.closeAll()
 	for {
-		p.sync()
+		var retry <-chan time.Time
+		if !p.sync() {
+			retry = time.After(retryAfter)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-t.C:
+		case <-p.wake:
+		case <-retry:
 		}
 	}
 }

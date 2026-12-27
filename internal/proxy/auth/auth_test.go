@@ -16,7 +16,7 @@ func TestGrant(t *testing.T) {
 		{port, "default", "b", "pi", true},
 		{port, "default", "b", "web", false},
 		{port, "default", "a", "pi", false},
-		{Grant{Action: Approve, Tenant: "default"}, "default", "a", "web", false},
+		{Grant{Action: "approve", Tenant: "default"}, "default", "a", "web", false},
 	} {
 		if got := c.g.Opens(c.tenant, c.box, c.port); got != c.want {
 			t.Errorf("%+v opens %s/%s/%s: %v", c.g, c.tenant, c.box, c.port, got)

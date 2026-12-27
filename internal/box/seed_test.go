@@ -2,6 +2,7 @@ package box
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -102,24 +103,60 @@ func TestParseDefaults(t *testing.T) {
 			"org.opencontainers.image.source":                    "x",
 		},
 	}})
-	if err != nil || d.User != "ubuntu" || len(d.Expose) != 1 || d.Expose["pi"] != 8787 {
+	if err != nil || d.User != "ubuntu" {
 		t.Fatalf("got %+v, %v", d, err)
 	}
-	if want := []string{"ssh-authorized-keys", "tailscale-authkey"}; !slices.Equal(d.Credentials, want) {
-		t.Errorf("credentials %q, want %q", d.Credentials, want)
+	if want := map[string]string{"pi": "8787"}; !maps.Equal(d.LabelGroup("expose"), want) {
+		t.Errorf("expose group %v, want %v", d.LabelGroup("expose"), want)
 	}
-	if want := map[string]string{"tailscale-authkey": "joins the tailnet"}; !maps.Equal(d.CredentialAbout, want) {
-		t.Errorf("about %q, want %q", d.CredentialAbout, want)
+	if want := map[string]string{"tailscale-authkey": "joins the tailnet", "ssh-authorized-keys": ""}; !maps.Equal(d.LabelGroup("credential"), want) {
+		t.Errorf("credential group %v, want %v", d.LabelGroup("credential"), want)
 	}
-	for _, labels := range []map[string]string{
-		{"cyac.nullvoid.space/expose.web": "http"},
-		{"cyac.nullvoid.space/credential.": ""},
-		{"cyac.nullvoid.space/credential...": ""},
-		{"cyac.nullvoid.space/credential.a/b": ""},
-	} {
-		if _, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{Labels: labels}}); err == nil {
-			t.Errorf("accepted invalid labels %v", labels)
-		}
+	if _, ok := d.Label("login-user"); ok {
+		t.Errorf("core label login-user leaked into Labels: %v", d.Labels)
+	}
+	if _, ok := d.Label("org.opencontainers.image.source"); ok {
+		t.Errorf("foreign label leaked into Labels: %v", d.Labels)
+	}
+	// exe.dev compat applies only to login-user, never arbitrary labels.
+	compat, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{
+		Labels: map[string]string{
+			"exe.dev/login-user":  "exedev",
+			"exe.dev/expose.http": "80",
+		},
+	}})
+	if err != nil || compat.User != "exedev" || len(compat.Labels) != 0 {
+		t.Errorf("exe.dev compat: %+v, %v", compat, err)
+	}
+	if _, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{Labels: map[string]string{"cyac.nullvoid.space/root": "bogus"}}}); err == nil {
+		t.Errorf("accepted invalid root label")
+	}
+}
+
+// Records and images from before Labels keep their ports and credentials, also
+// once they are saved again.
+func TestOldRecord(t *testing.T) {
+	old := []byte(`{"name": "a", "image": "i", "init": ["/sbin/init"], "expose": {"web": 80}, "last_used": "2026-01-02T03:04:05Z",
+		"credentials": ["key", "token"], "credential_about": {"token": "joins the tailnet"}}`)
+	var r Record
+	var img Image
+	if err := errors.Join(json.Unmarshal(old, &r), json.Unmarshal(old, &img)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"expose.web": "80", "credential.key": "", "credential.token": "joins the tailnet"}
+	if r.Name != "a" || !slices.Equal(r.Init, []string{"/sbin/init"}) || !maps.Equal(r.Labels, want) {
+		t.Errorf("got %+v", r)
+	}
+	if img.LastUsed.IsZero() || !slices.Equal(img.Init, r.Init) || !maps.Equal(img.Labels, want) {
+		t.Errorf("image: got %+v", img)
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again Record
+	if err := json.Unmarshal(data, &again); err != nil || !maps.Equal(again.Labels, want) {
+		t.Errorf("saved again: %+v, %v", again, err)
 	}
 }
 

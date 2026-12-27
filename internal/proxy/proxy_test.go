@@ -78,7 +78,7 @@ func testServer(dial dialFunc, more ...link.Port) (*Server, *fakeSource) {
 		"cee": {Box: "c"},
 		"all": {Expires: time.Now().Add(time.Hour)},
 		"old": {Expires: time.Now().Add(-time.Hour)},
-		"yes": {Action: auth.Approve},
+		"yes": {Action: "approve"},
 	} {
 		id := idOf(tok).ID
 		if g.Action == "" { // the source keeps the others to itself

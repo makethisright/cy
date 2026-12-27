@@ -35,25 +35,26 @@ const (
 const mcpInstructions = `This box reaches only the DNS names that its network has routes for. If a connection or a DNS lookup fails, call list_access to see the routes. To reach another name, call request_access. A person approves it.`
 
 // sync serves the MCP server of every running box on a socket that only that
-// box connects to, and closes those of the others.
-func (p *Plugin) sync() {
+// box connects to, and closes those of the others. It returns false if it has to
+// be tried again.
+func (p *Plugin) sync() bool {
 	st, err := p.objects.Load()
 	if err != nil {
 		slog.Error("MCP servers", "error", err)
-		return
+		return false
 	}
-	boxes := st.Config.Boxes
+	boxes, ok := st.Config.Boxes, true
 	for name, ln := range p.servers {
 		// The socket goes with the box's run directory, so a box that
 		// restarted has none.
 		_, err := os.Lstat(ln.Addr().String())
-		if boxes[name] == nil || err != nil {
+		if boxes[name] == nil || p.boxes.State(name).Phase != api.Running || err != nil {
 			ln.Close()
 			delete(p.servers, name)
 		}
 	}
 	for name := range boxes {
-		if p.servers[name] != nil {
+		if p.servers[name] != nil || p.boxes.State(name).Phase != api.Running {
 			continue
 		}
 		ln, err := p.boxes.Listen(name, agent.MCPPort)
@@ -62,10 +63,19 @@ func (p *Plugin) sync() {
 		}
 		if err != nil {
 			slog.Error("MCP server", "box", name, "error", err)
+			ok = false
 			continue
 		}
 		p.servers[name] = ln
 		go p.serveMCP(name, ln)
+	}
+	return ok
+}
+
+func (p *Plugin) closeAll() {
+	for name, ln := range p.servers {
+		ln.Close()
+		delete(p.servers, name)
 	}
 }
 

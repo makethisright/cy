@@ -111,18 +111,6 @@ func (s *source) Pages(_ context.Context, who []auth.Identity) (net.Conn, error)
 
 type whoKey struct{}
 
-// Approver returns who sent r, a request to the pages, by each tenant that they
-// have a grant to approve for.
-func (p *Plugin) Approver(r *http.Request) (map[string]string, error) {
-	return p.allowed(r, auth.Approve)
-}
-
-// Admin returns who sent r, a request to the pages, by each tenant that they
-// have an admin grant for.
-func (p *Plugin) Admin(r *http.Request) (map[string]string, error) {
-	return p.allowed(r, auth.Admin)
-}
-
 // Endpoints returns the configured endpoint names in priority order.
 func (p *Plugin) Endpoints() []string {
 	out := make([]string, len(p.endpoints))
@@ -130,6 +118,12 @@ func (p *Plugin) Endpoints() []string {
 		out[i] = e.Name
 	}
 	return out
+}
+
+// Allowed returns the caller identity for each tenant where they hold a live
+// grant for action.
+func (p *Plugin) Allowed(r *http.Request, action string) (map[string]string, error) {
+	return p.allowed(r, action)
 }
 
 // allowed returns the caller identity for each tenant where they hold a live

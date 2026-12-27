@@ -50,12 +50,16 @@ func completeBoxPorts(cmd *cobra.Command, args []string, toComplete string) ([]s
 	}
 	var out []string
 	for _, b := range askBoxes() {
-		if b.Name != boxName(args[0]) || b.Route == nil {
+		if b.Name != boxName(args[0]) {
 			continue
 		}
-		for _, pname := range slices.Sorted(maps.Keys(b.Route.Ports)) {
+		var rt api.Route
+		if ok, err := b.Extension("route", &rt); err != nil || !ok {
+			continue
+		}
+		for _, pname := range slices.Sorted(maps.Keys(rt.Ports)) {
 			if !slices.Contains(args[1:], pname) {
-				out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", b.Route.Ports[pname])))
+				out = append(out, cobra.CompletionWithDesc(pname, fmt.Sprintf(":%d", rt.Ports[pname])))
 			}
 		}
 	}
