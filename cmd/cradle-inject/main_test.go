@@ -2,11 +2,14 @@ package main
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestHandler(t *testing.T) {
@@ -17,7 +20,7 @@ func TestHandler(t *testing.T) {
 	}))
 	defer up.Close()
 
-	h, err := handler(up.URL+"/api/v1", "authorization", "Bearer sekrit")
+	h, err := handler(up.URL+"/api/v1", "authorization", "Bearer sekrit", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +55,74 @@ func TestHandler(t *testing.T) {
 
 func TestHandlerBadUpstream(t *testing.T) {
 	for _, u := range []string{"", "nano-gpt.com", "ftp://x", "https://"} {
-		if _, err := handler(u, "Authorization", "v"); err == nil {
+		if _, err := handler(u, "Authorization", "v", ""); err == nil {
 			t.Errorf("%q: no error", u)
 		}
+	}
+}
+
+func TestHandlerDNS(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "via-dns")
+	}))
+	defer up.Close()
+	_, port, err := net.SplitHostPort(up.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, err := p.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, err := p.Question()
+			if err != nil {
+				continue
+			}
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+				ID: h.ID, Response: true, RecursionDesired: h.RecursionDesired, RecursionAvailable: true,
+			})
+			b.StartQuestions()
+			b.Question(q)
+			b.StartAnswers()
+			if q.Type == dnsmessage.TypeA && q.Name.String() == "upstream.test." {
+				b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 5},
+					dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}})
+			}
+			if msg, err := b.Finish(); err == nil {
+				pc.WriteTo(msg, from)
+			}
+		}
+	}()
+
+	h, err := handler("http://upstream.test:"+port, "Authorization", "Bearer sekrit", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(h)
+	defer proxy.Close()
+
+	resp, err := http.Get(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "via-dns" {
+		t.Fatalf("got %d %q, want 200 \"via-dns\"", resp.StatusCode, body)
 	}
 }
 

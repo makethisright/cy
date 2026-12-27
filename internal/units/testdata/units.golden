@@ -493,6 +493,7 @@ Wants=cradle-attach@prefab.service
 
 [Service]
 NetworkNamespacePath=/run/netns/cradle-svc-prefab
+Environment=CRADLE_DNS=10.44.255.0
 BindReadOnlyPaths=/run/cradle-dns/prefab.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
@@ -513,6 +514,7 @@ After=cradle-attach@mullvad.service
 
 [Service]
 NetworkNamespacePath=/run/netns/cradle-svc-nanogpt
+Environment=CRADLE_DNS=10.44.255.0
 BindReadOnlyPaths=/run/cradle-dns/nanogpt.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
@@ -527,6 +529,7 @@ Wants=cradle-attach@mullvad.service
 
 [Service]
 NetworkNamespacePath=/run/netns/cradle-svc-mullvad
+Environment=CRADLE_DNS=10.44.255.0
 BindReadOnlyPaths=/run/cradle-dns/mullvad.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
@@ -541,6 +544,7 @@ Wants=cradle-attach@mullvad.service
 
 [Service]
 NetworkNamespacePath=/run/netns/cradle-svc-mullvad
+Environment=CRADLE_DNS=10.44.255.0
 BindReadOnlyPaths=/run/cradle-dns/mullvad.resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/nscd -/run/systemd/resolve/io.systemd.Resolve
 
