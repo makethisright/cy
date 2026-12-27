@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -132,7 +133,8 @@ func (p *Plugin) allow(st *core.State, a api.Allow) ([]auth.Grant, error) {
 			return nil, fmt.Errorf("%q is only for endpoint %q, which has the pages", g.Action, p.pages.Name)
 		}
 	default:
-		return nil, fmt.Errorf("unknown action %q", g.Action)
+		actions := append([]string{auth.Open}, slices.Sorted(maps.Keys(p.homes))...)
+		return nil, fmt.Errorf("unknown action %q, want one of: %s", g.Action, strings.Join(actions, ", "))
 	}
 	var out []auth.Grant
 	for _, e := range slices.Compact(slices.Sorted(slices.Values(endpoints))) {

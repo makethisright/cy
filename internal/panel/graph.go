@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/api"
@@ -118,10 +117,12 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	urls := map[core.Rule]string{} // without To and Public
 	for _, b := range boxes {
 		var rt api.Route
-		if ok, err := b.Extension("route", &rt); err == nil && ok {
-			for host, name := range rt.PortNames {
-				urls[portOf(rt.Endpoints[host], b.Name, name)] = rt.URLs[host]
-			}
+		if _, err := b.Extension("route", &rt); err != nil {
+			slog.Error("the admin panel: the route of a box", "box", b.Name, "error", err)
+			continue
+		}
+		for host, name := range rt.PortNames {
+			urls[portOf(rt.Endpoints[host], b.Name, name)] = rt.URLs[host]
 		}
 	}
 
@@ -151,15 +152,8 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 			if i := slices.IndexFunc(boxes, func(b api.Box) bool { return b.Name == o.Name }); i >= 0 {
 				describeBox(n, boxes[i])
 			}
-			if img := p.boxes.Image(o.Name); img != nil {
-				for k, v := range img.LabelGroup("expose") {
-					if port, err := strconv.Atoi(v); err == nil && port >= 1 && port <= 65535 {
-						if n.ImagePorts == nil {
-							n.ImagePorts = map[string]int{}
-						}
-						n.ImagePorts[k] = port
-					}
-				}
+			if n.ImagePorts, err = core.ImagePorts(p.boxes.Image(o.Name)); err != nil {
+				n.Problems = append(n.Problems, err.Error())
 			}
 			n.Actions = append(n.Actions, actionEdit, actionRemove)
 			if p.creds != nil {
@@ -260,10 +254,11 @@ func describeBox(n *Node, b api.Box) {
 	n.Detail = b.IP
 	n.Status = b.State.Phase
 	var bm api.BoxMetrics
-	hasMetrics, _ := b.Extension("metrics", &bm)
-	if hasMetrics {
-		n.Metrics = bm.Metrics
+	if _, err := b.Extension("metrics", &bm); err != nil {
+		slog.Error("the admin panel: the metrics of a box", "box", b.Name, "error", err)
+		bm = api.BoxMetrics{}
 	}
+	n.Metrics = bm.Metrics
 	if b.State.Op != "" {
 		n.Status += ": " + b.State.Op
 	}
@@ -274,7 +269,7 @@ func describeBox(n *Node, b api.Box) {
 	if b.State.Error != "" {
 		n.Problems = append(n.Problems, b.State.Error)
 	}
-	if hasMetrics && bm.Unresponsive {
+	if bm.Unresponsive {
 		n.Problems = append(n.Problems, "Box doesn't respond.")
 	}
 }

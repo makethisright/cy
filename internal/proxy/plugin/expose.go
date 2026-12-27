@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/api"
@@ -51,19 +50,17 @@ func (p *Plugin) expose(r *http.Request) (any, error) {
 // changed. The other ports stay as they were.
 func (p *Plugin) exposeRules(name string, old []core.Rule, req api.Expose) ([]core.Rule, error) {
 	ports := map[string]int{}
-	if img := p.boxes.Image(name); img != nil {
-		for k, v := range img.LabelGroup("expose") {
-			if port, err := strconv.Atoi(v); err == nil && port >= 1 && port <= 65535 {
-				ports[k] = port
-			}
-		}
+	image, badLabels := core.ImagePorts(p.boxes.Image(name))
+	if badLabels != nil {
+		slog.Warn("ignoring image labels", "box", name, "error", badLabels)
 	}
+	maps.Copy(ports, image)
 	for _, r := range old {
 		ports[r.Name] = r.To.Port
 	}
 	maps.Copy(ports, req.Ports)
 	if len(ports) == 0 {
-		return nil, errors.New("no ports given, and the image exposes none")
+		return nil, errors.Join(errors.New("no ports given, and the image exposes none"), badLabels)
 	}
 	wanted, err := p.endpointsOr(req.Endpoints)
 	if err != nil {

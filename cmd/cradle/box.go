@@ -219,6 +219,15 @@ func percent(n, size uint64) string {
 	return fmt.Sprintf("%d%%", n*100/size)
 }
 
+// extension decodes the named extension of b into dst, and warns if it can't.
+func extension(b api.Box, name string, dst any) bool {
+	ok, err := b.Extension(name, dst)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: can't read its %s: %v\n", shortName(b.Name), name, err)
+	}
+	return ok && err == nil
+}
+
 func listRoutes(q, box string) error {
 	var boxes []api.Box
 	if err := apiClient().Do("GET", "/v1/boxes?"+q, nil, &boxes); err != nil {
@@ -234,7 +243,7 @@ func listRoutes(q, box string) error {
 			continue
 		}
 		var rt api.Route
-		if ok, err := b.Extension("route", &rt); err != nil || !ok {
+		if !extension(b, "route", &rt) {
 			continue
 		}
 		for _, h := range slices.Sorted(maps.Keys(rt.Hosts)) {
@@ -263,14 +272,17 @@ func listBoxes(q string, withTenant bool) error {
 		fmt.Fprint(w, "TENANT\t")
 	}
 	fmt.Fprintln(w, "NAME\tNETWORK\tSTATE\tIMAGE\tROUTES\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
-	for _, b := range boxes {
+	metrics := make([]api.BoxMetrics, len(boxes))
+	for i, b := range boxes {
 		routes := 0
 		var rt api.Route
-		if ok, err := b.Extension("route", &rt); err == nil && ok {
+		if extension(b, "route", &rt) {
 			routes = len(rt.Hosts)
 		}
 		var bm api.BoxMetrics
-		_, _ = b.Extension("metrics", &bm)
+		if extension(b, "metrics", &bm) {
+			metrics[i] = bm
+		}
 		state := describe(b.State)
 		if bm.Unresponsive {
 			state += ", unresponsive"
@@ -290,12 +302,11 @@ func listBoxes(q string, withTenant bool) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	for _, b := range boxes {
+	for i, b := range boxes {
 		if b.State.Error != "" {
 			fmt.Printf("\n%s: %s\n", shortName(b.Name), printable(b.State.Error))
 		}
-		var bm api.BoxMetrics
-		if ok, err := b.Extension("metrics", &bm); err == nil && ok && bm.Unresponsive {
+		if bm := metrics[i]; bm.Unresponsive {
 			last := "not since it started"
 			if bm.Metrics != nil {
 				last = "last " + time.Since(bm.Metrics.At).Round(time.Second).String() + " ago"

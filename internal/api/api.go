@@ -228,8 +228,8 @@ type BoxPort struct {
 // Expose adds ports to the box's route, or changes them; the route's
 // other ports stay as they are (DELETE the route, with ?port=<name>, to
 // remove ports). Each named port answers at <name>.<box>.<root domain>.
-// The image's default exposes (see box.Record.Expose) join the route if it
-// doesn't have them yet.
+// The ports of the image's expose.<name> labels join the route if it doesn't
+// have them yet.
 //
 // Public opens every port in Ports to anyone. Without it, they need a grant
 // again.

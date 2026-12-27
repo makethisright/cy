@@ -4,7 +4,10 @@
 package box
 
 import (
+	"encoding/json"
+	"maps"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -34,6 +37,35 @@ type Record struct {
 	// on its root moves to the data disk instead of being lost; the next
 	// FillVolumes clears it.
 	FillFrom string `json:"fill_from,omitempty"`
+}
+
+// UnmarshalJSON also reads records from before Labels, which had the expose and
+// credential labels in fields of their own.
+func (r *Record) UnmarshalJSON(data []byte) error {
+	type record Record // without this method
+	if err := json.Unmarshal(data, (*record)(r)); err != nil {
+		return err
+	}
+	var old struct {
+		Expose          map[string]int    `json:"expose"`
+		Credentials     []string          `json:"credentials"`
+		CredentialAbout map[string]string `json:"credential_about"`
+	}
+	if err := json.Unmarshal(data, &old); err != nil {
+		return err
+	}
+	labels := map[string]string{}
+	for name, port := range old.Expose {
+		labels["expose."+name] = strconv.Itoa(port)
+	}
+	for _, name := range old.Credentials {
+		labels["credential."+name] = old.CredentialAbout[name]
+	}
+	if len(labels) > 0 {
+		maps.Copy(labels, r.Labels)
+		r.Labels = labels
+	}
+	return nil
 }
 
 // Defaults are what an image says to run and how, the same for every

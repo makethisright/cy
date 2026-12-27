@@ -118,7 +118,8 @@ type Boxes interface {
 	// Listen takes the connections that the box makes to a vsock port.
 	Listen(box string, port uint32) (net.Listener, error)
 	// Observe calls fn whenever a box's runtime state phase changes, or is
-	// recovered at daemon startup.
+	// recovered at daemon startup. Calls can overlap or arrive out of order, so
+	// fn must not block, and State has the current state.
 	Observe(fn func(box string, st api.State))
 	// AddFiles has fn say which files each running box should have. SyncFiles
 	// writes them now, rather than within 5 seconds.
@@ -231,9 +232,9 @@ A plugin that stores something has a database or files of its own, which it crea
 Prototyping an expansive feature should not require editing shared core types, image parsers, guest PID 1, or proxy auth enums. Five selective hookpoints keep plugins self-contained without turning the core into a generic framework:
 
 1. **Box extensions (`api.Box.Extensions` + `Boxes.Describe`)**: Core fields (`Name`, `Image`, `Network`, `IP`, `State`) stay on `api.Box`. Plugin-owned per-box data goes in `Extensions map[string]json.RawMessage`, populated by `Boxes.Describe(name, fn)` which receives the already-loaded `*core.State` and `*conf.Box`. Consumers unmarshal `Extensions[name]` into their own concrete types.
-2. **Core-owned image label namespace (`box.Defaults.Labels`)**: `internal/box` owns the OCI label prefix (`cyac.nullvoid.space/`, plus `exe.dev/login-user` compatibility for `login-user` alone as a core quirk). Core parses its own boot/disk labels (`login-user`, `root`) and exposes all other `cyac.nullvoid.space/<key>` labels on `box.Defaults.Labels` with the prefix already stripped, alongside `LabelGroup(group)` for `<group>.<name>` labels (such as `expose.*` and `credential.*`). Plugins never hardcode OCI prefixes or invent their own namespaces.
-3. **Box lifecycle events (`Boxes.Observe`)**: Mirroring `Objects.Observe`, `Boxes.Observe(fn)` fires when a box's runtime state phase changes or is recovered on daemon startup, so plugins react to VM starts and stops immediately without polling sockets on disk.
-4. **Generic guest vsock bridge (`cradle-init vsock <port>`)**: `cradle-init` is pushed fresh in the initramfs on every boot, so keeping it as one static binary is slimmer than splitting PID 1 and an agent into two Go runtimes. Exposing `cradle-init vsock <port>` (with `cradle-init mcp` kept as an alias for port 53) lets any host-side vsock plugin talk to guests via `Boxes.Listen` without modifying `cmd/cradle-init` or `internal/agent`.
+2. **Core-owned image label namespace (`box.Defaults.Labels`)**: `internal/box` owns the OCI label prefix (`cyac.nullvoid.space/`, plus `exe.dev/login-user` compatibility for `login-user` alone as a core quirk). Core parses its own boot/disk labels (`login-user`, `root`) and exposes all other `cyac.nullvoid.space/<key>` labels on `box.Defaults.Labels` with the prefix already stripped, alongside `LabelGroup(group)` for `<group>.<name>` labels (such as `expose.*` and `credential.*`). Plugins never hardcode OCI prefixes or invent their own namespaces. A plugin checks the values of its labels itself, and reports the ones it ignores. Records saved before `Labels` existed are converted when they are read.
+3. **Box lifecycle events (`Boxes.Observe`)**: Mirroring `Objects.Observe`, `Boxes.Observe(fn)` fires when a box's runtime state phase changes or is recovered on daemon startup, so plugins react to VM starts and stops immediately without polling sockets on disk. An event is only a signal: the plugin reads `Boxes.State`, and tries again by itself if its reaction fails.
+4. **Generic guest vsock bridge (`cradle-init vsock <port>`)**: `cradle-init` is pushed fresh in the initramfs on every boot. It stays one static binary for now: splitting PID 1 from the agent adds a second binary, and nobody has measured whether it would save anything. Exposing `cradle-init vsock <port>` (with `cradle-init mcp` kept as an alias for port 53) lets any host-side vsock plugin talk to guests via `Boxes.Listen` without modifying `cmd/cradle-init` or `internal/agent`.
 5. **Registered page roles (`RegisterPage` / `Allowed`) and generic `pages.Write`**: Page-serving plugins register their grant action and post-login home path with `proxy/plugin` (`RegisterPage(action, home)`) and check grants via `Allowed(r, action)` instead of hardcoding plugin actions (`approve`, `admin`) in `proxy/auth` or `Homes` in `cmd/cradle/daemon.go`. `internal/pages` provides generic `pages.Write` with `Page.Data any`, while each plugin embeds its own HTML template (such as `internal/mcp/html/requests.html`) so `cradle-proxy` does not embed daemon plugin templates.
 
 ### Service types
@@ -310,7 +311,7 @@ type Approvers interface {
 
 Without `Approvers`, there is no page and no link to one, and `cradle request approve` still works.
 
-Boxes connect to it over vsock, through `Boxes.Listen`.
+Boxes connect to it over vsock, through `Boxes.Listen`. It opens and closes the listeners when `Boxes.Observe` or `Changed` says that something changed, and tries again after 5 seconds if that fails.
 
 A model that decides on requests isn't part of this version. [The access requests spec](access-requests.md#a-decision-model-later) says where it fits.
 
@@ -321,9 +322,9 @@ A later split into a service cuts between the MCP server and the calls to `Firew
 | Plugin | Uses |
 | :--- | :--- |
 | `proxy` | `Firewall.Rules` for the exposed ports, `Boxes.Dial`, `Boxes.AddFiles` for the URLs in `box.json`, and `Boxes.Describe`. It observes changes to delete the grants of ports that are removed and of boxes that are purged, with the tokens that have no other grant, and to refuse the removal of a tenant that has tokens or grants. A port counts as removed if no rule has its endpoint, box and name after the change, so it keeps its grants if only its number changes. |
-| `credential` | `Boxes.Image` and `Boxes.AddFiles`. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
+| `credential` | `Boxes.Image` and `Boxes.AddFiles`, and `Boxes.Observe` to warn about invalid labels when a box starts. It observes changes to delete the credentials of boxes that are purged, and to refuse the removal of a tenant that has some. |
 | `secret` | Uses `Services.RestartService` when updating a secret. Observes changes to reject services referencing missing secrets and to block removing tenants that still have secrets. `conf` resolves `secret:<name>` to the file path. |
-| `panel` | Uses `Objects.Load`, `Boxes.List`, and `Services.ServiceUnits` to build the graph; `Firewall.Set` for routes; `Objects.Apply` for boxes and prefab services; and `Boxes.Start`, `Stop`, `Restart`, and `Services.RestartService` for unit actions. `panel.Admins` authenticates visitors, and `panel.Secrets` manages secrets (without it, the panel can't change services or secrets). `panel.Credentials` manages the credentials of boxes. `cmd/cradle` passes the service types. |
+| `panel` | Uses `Objects.Load`, `Boxes.List`, and `Services.ServiceUnits` to build the graph; `Firewall.Set` for routes; `Objects.Apply` for boxes and prefab services; and `Boxes.Start`, `Stop`, `Restart`, and `Services.RestartService` for unit actions. `panel.Admins` registers the page, authenticates visitors and lists the endpoints, and `panel.Secrets` manages secrets (without it, the panel can't change services or secrets). `panel.Credentials` manages the credentials of boxes. `cmd/cradle` passes the service types. |
 | `metrics` | `Objects.Load` for the boxes' memory settings, `Boxes.Metrics`, `Boxes.Describe`, and the balloon. |
 | `export` | `Objects` for the box with its rules, `Boxes.Export` and `Boxes.Import`, and a list of `export.Part` for what other plugins have. The chain fills the list. So far, only `credential` is a part. |
 

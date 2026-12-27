@@ -132,8 +132,9 @@ type Boxes interface {
 	// with the box, but not the listener.
 	Listen(box string, port uint32) (net.Listener, error)
 	// Observe calls fn whenever a box's runtime state phase changes, or is
-	// recovered at daemon startup. It must be called before the daemon serves
-	// anything.
+	// recovered at daemon startup. Calls can overlap or arrive out of order, so
+	// fn must not block, and State has the current state. Observe must be called
+	// before the daemon serves anything.
 	Observe(fn func(box string, st api.State))
 	// AddFiles has fn say which files each running box should have. If fn
 	// fails, the box keeps the files it has. It must be called before the

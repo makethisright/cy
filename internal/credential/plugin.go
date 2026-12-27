@@ -30,7 +30,25 @@ func New(store Store, objects core.Objects, boxes core.Boxes) *Plugin {
 	p := &Plugin{store, objects, boxes}
 	objects.Observe(core.Observer{Check: p.check, Remove: p.remove})
 	boxes.AddFiles(p.files)
+	boxes.Observe(p.checkLabels)
 	return p
+}
+
+// checkLabels warns once per run of a box about the labels of its image that
+// files and Slots leave out.
+func (p *Plugin) checkLabels(box string, st api.State) {
+	if st.Phase != api.Running {
+		return
+	}
+	img := p.boxes.Image(box)
+	if img == nil {
+		return
+	}
+	for c := range img.LabelGroup("credential") {
+		if !ValidName(c) {
+			slog.Warn("ignoring an image label: not a credential name", "box", box, "label", "credential."+c)
+		}
+	}
 }
 
 func (p *Plugin) Routes(api, _ *http.ServeMux) {

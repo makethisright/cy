@@ -132,6 +132,28 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+// Records from before Labels keep their ports and credentials, also once they
+// are saved again.
+func TestOldRecord(t *testing.T) {
+	var r Record
+	if err := json.Unmarshal([]byte(`{"name": "a", "image": "i", "init": ["/sbin/init"], "expose": {"web": 80},
+		"credentials": ["key", "token"], "credential_about": {"token": "joins the tailnet"}}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"expose.web": "80", "credential.key": "", "credential.token": "joins the tailnet"}
+	if r.Name != "a" || !slices.Equal(r.Init, []string{"/sbin/init"}) || !maps.Equal(r.Labels, want) {
+		t.Errorf("got %+v", r)
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again Record
+	if err := json.Unmarshal(data, &again); err != nil || !maps.Equal(again.Labels, want) {
+		t.Errorf("saved again: %+v, %v", again, err)
+	}
+}
+
 func TestTreeSize(t *testing.T) {
 	dir := t.TempDir()
 	if got, err := treeSize(dir); err != nil || got != 1<<30 {

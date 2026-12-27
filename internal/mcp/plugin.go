@@ -9,11 +9,15 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/httpapi"
 )
+
+// retryAfter is how long after a failed sync the plugin tries again.
+const retryAfter = 5 * time.Second
 
 // Plugin is a core.Plugin.
 type Plugin struct {
@@ -79,11 +83,15 @@ func (p *Plugin) Run(ctx context.Context) error {
 	}
 	defer p.closeAll()
 	for {
-		p.sync()
+		var retry <-chan time.Time
+		if !p.sync() {
+			retry = time.After(retryAfter)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-p.wake:
+		case <-retry:
 		}
 	}
 }

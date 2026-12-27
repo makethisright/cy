@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
+	"github.com/makethisright/cradle/internal/core/boxes"
 	"github.com/makethisright/cradle/internal/driver"
 )
 
@@ -24,6 +26,7 @@ type listenRuntime struct {
 	driver.Runtime
 	dir string
 	up  map[string]bool
+	err error // what Listen fails with
 }
 
 func (r *listenRuntime) Running(m *driver.Machine) bool { return r.up[m.Name] }
@@ -31,6 +34,9 @@ func (r *listenRuntime) path(box string, port uint32) string {
 	return filepath.Join(r.dir, fmt.Sprintf("%s_%d", box, port))
 }
 func (r *listenRuntime) Listen(m *driver.Machine, port uint32) (net.Listener, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
 	return net.Listen("unix", r.path(m.Name, port))
 }
 func (r *listenRuntime) WriteFile(*driver.Machine, string, os.FileMode, os.FileMode, []byte) error {
@@ -169,9 +175,19 @@ func TestSync(t *testing.T) {
 	if d.sync(); answers("a") || d.servers["a"] != nil || d.servers["b"] != kept {
 		t.Errorf("servers %v", d.servers)
 	}
-	rt.up["a"] = true
-	if d.sync(); !answers("a") {
+	rt.up["a"], rt.err = true, errors.New("boom")
+	if d.sync() || d.servers["a"] != nil {
+		t.Error("a failed listen isn't tried again")
+	}
+	rt.err = nil
+	if !d.sync() || !answers("a") {
 		t.Error("a restarted box has no server")
+	}
+	// Its VM still runs while it stops.
+	bx := d.boxes.(*boxes.Boxes)
+	bx.Report("a", api.State{Phase: api.Stopping})
+	if !d.sync() || answers("a") || d.servers["a"] != nil {
+		t.Error("a stopping box has a server")
 	}
 	d.change(core.Change{Remove: []conf.Key{{Kind: conf.KindBox, Name: "b"}}})
 	if d.sync(); answers("b") {

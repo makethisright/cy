@@ -219,8 +219,12 @@ The panel defines interfaces for the three other plugins it uses, like `mcp` doe
 package panel
 
 type Admins interface {
-	// Admin returns who sent r, by each tenant that they have the grant for.
-	Admin(r *http.Request) (map[string]string, error)
+	// RegisterPage registers a page-grant action and its post-login home path.
+	RegisterPage(action, home string)
+	// Allowed returns who sent r, by each tenant that they have a live grant for action.
+	Allowed(r *http.Request, action string) (map[string]string, error)
+	// Endpoints returns the configured endpoint names in priority order.
+	Endpoints() []string
 }
 
 type Secrets interface {
