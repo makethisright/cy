@@ -216,6 +216,11 @@ func handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if path == agent.InternalCAPath {
+		if err := agent.InstallCA("/", data); err != nil {
+			logf("install internal CA: %v", err)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -271,6 +276,11 @@ func handleRemoveFile(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if path == agent.InternalCAPath {
+		if err := agent.InstallCA("/", nil); err != nil {
+			logf("remove internal CA: %v", err)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

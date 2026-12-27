@@ -219,15 +219,26 @@ func (p *Plan) forwarding(ns string) {
 func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Service) string {
 	const port53 = "meta l4proto { tcp, udp } th dport 53 accept"
 	var clients, chains, unmapped, forward, output, uplinks strings.Builder
-	var clientIfs []string
+	var clientIfs, netIfs []string
+
+	var exposePorts string
+	if len(c.ExposePorts) > 0 {
+		exposePorts = portSet(c.ExposePorts)
+	}
 
 	// Boxes may use no other resolver. It fails at once, not by timeout.
 	const otherDNS = "\t\ttcp dport { 53, 853 } reject with tcp reset\n\t\tudp dport { 53, 853 } reject\n"
 
-	client := func(ifname string, from netip.Prefix, resolver netip.Addr, routes []conf.Route, beforeFallback string) {
+	client := func(ifname string, from netip.Prefix, resolver netip.Addr, routes []conf.Route, beforeFallback string, isNet bool) {
 		clientIfs = append(clientIfs, strconv.Quote(ifname))
+		if isNet {
+			netIfs = append(netIfs, strconv.Quote(ifname))
+		}
 		fmt.Fprintf(&clients, "\t\tiifname %q ip saddr %s goto from-%s\n", ifname, from, ifname)
 		fmt.Fprintf(&chains, "\tchain from-%s {\n\t\tip daddr %s %s\n", ifname, resolver, port53)
+		if isNet && exposePorts != "" {
+			fmt.Fprintf(&chains, "\t\tip daddr %s tcp dport %s accept\n", resolver, exposePorts)
+		}
 		fallback := "drop"
 		for _, r := range routes {
 			verdict := "accept"
@@ -243,11 +254,11 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		fmt.Fprintf(&chains, "\t\tip daddr { 10.44.0.0/16, %s } drop\n%s\t\t%s\n\t}\n", conf.VIPRange, beforeFallback, fallback)
 	}
 	for _, n := range networks {
-		client(fmt.Sprintf("n%d", n.Index), n.Prefix(), n.Router(), n.Routes, otherDNS)
+		client(fmt.Sprintf("n%d", n.Index), n.Prefix(), n.Router(), n.Routes, otherDNS, true)
 	}
 	for _, s := range services {
 		if l := linkOf(s); !s.Direct {
-			client(l.ifname, netip.PrefixFrom(l.far.Addr(), 32), l.router.Addr(), s.Routes, "")
+			client(l.ifname, netip.PrefixFrom(l.far.Addr(), 32), l.router.Addr(), s.Routes, "", false)
 		}
 	}
 
@@ -263,6 +274,11 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		}
 	}
 	fmt.Fprintf(&forward, "\t\tip daddr %s drop\n", private)
+	if exposePorts != "" {
+		for _, n := range networks {
+			fmt.Fprintf(&output, "\t\toifname %q ip daddr %s meta l4proto tcp accept\n", fmt.Sprintf("n%d", n.Index), n.Prefix())
+		}
+	}
 	for _, s := range services {
 		if !s.IsExit() {
 			continue
@@ -276,9 +292,12 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 		}
 	}
 
-	var input string
+	var input strings.Builder
 	if len(clientIfs) > 0 {
-		input = fmt.Sprintf("\t\tiifname { %s } %s\n", strings.Join(clientIfs, ", "), port53)
+		fmt.Fprintf(&input, "\t\tiifname { %s } %s\n", strings.Join(clientIfs, ", "), port53)
+	}
+	if exposePorts != "" && len(netIfs) > 0 {
+		fmt.Fprintf(&input, "\t\tiifname { %s } tcp dport %s accept\n", strings.Join(netIfs, ", "), exposePorts)
 	}
 	return fmt.Sprintf(`table inet %s {
 	map %s {
@@ -318,7 +337,15 @@ func routerTable(c *conf.Config, networks []*conf.Network, services []*conf.Serv
 %s	}
 }
 `, MappingTable, MappingMap, chains.String(), clients.String(), MappingMap,
-		unmapped.String(), input, forward.String(), output.String(), uplinks.String())
+		unmapped.String(), input.String(), forward.String(), output.String(), uplinks.String())
+}
+
+func portSet(ports []int) string {
+	s := make([]string, len(ports))
+	for i, p := range ports {
+		s[i] = strconv.Itoa(p)
+	}
+	return "{ " + strings.Join(s, ", ") + " }"
 }
 
 // shorten cuts a name to what fits in an nftables comment.

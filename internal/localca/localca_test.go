@@ -75,3 +75,35 @@ func TestLocalCA(t *testing.T) {
 		t.Errorf("recovering from a lone key: %v", err)
 	}
 }
+
+func TestLoadOrRecreate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "internal-ca")
+	ca, err := LoadOrRecreate(dir, "boxes.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := LoadOrRecreate(dir, "boxes.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Fingerprint() != ca.Fingerprint() {
+		t.Error("LoadOrRecreate regenerated CA when domains were unchanged")
+	}
+	recreated, err := LoadOrRecreate(dir, "boxes.example.com", "alt.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recreated.Fingerprint() == ca.Fingerprint() {
+		t.Error("LoadOrRecreate did not regenerate CA when a new domain was added")
+	}
+	recreated.HostPolicy = func(context.Context, string) error { return nil }
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(recreated.PEM())
+	c, err := recreated.GetCertificate(&tls.ClientHelloInfo{ServerName: "app.web.alt.internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Leaf.Verify(x509.VerifyOptions{DNSName: "app.web.alt.internal", Roots: roots}); err != nil {
+		t.Errorf("verify new domain: %v", err)
+	}
+}

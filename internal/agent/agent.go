@@ -49,6 +49,9 @@ type Config struct {
 	// disk (/dev/vdb), each from the directory VolumeDir names, shortest
 	// path first.
 	Volumes []string `json:"volumes,omitempty"`
+	// CACert is the PEM-encoded internal CA certificate installed into the
+	// box's trust store at boot so exposition domains are reachable with TLS.
+	CACert string `json:"ca_cert,omitempty"`
 }
 
 // VolumeOK reports whether path can be a volume: a clean absolute path
@@ -124,7 +127,17 @@ func WriteNetConfig(dir string, c Config) error {
 			return err
 		}
 	}
-	return ReplaceFile(root, "etc/systemd/network/10-cyac.network", c.Network)
+	if err := ReplaceFile(root, "etc/systemd/network/10-cyac.network", c.Network); err != nil {
+		return err
+	}
+	if c.CACert != "" {
+		if err := root.MkdirAll("run/cyac", 0o755); err == nil {
+			_ = ReplaceFile(root, "run/cyac/ca.crt", c.CACert)
+		}
+		// Best-effort: minimal or read-only images may not have a writable CA bundle.
+		_ = InstallCA(dir, []byte(c.CACert))
+	}
+	return nil
 }
 
 // ReplaceFile replaces name in root, without following a symlink there.

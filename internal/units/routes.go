@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/conf"
@@ -21,6 +22,9 @@ func addRoutes(files map[string]string, c *conf.Config, cradle string) {
 		files[Name("map", tenant)] = mapper(tenant, cradle)
 		files[Name("egress", tenant)] = egress(tenant, cradle)
 		files[Name("dns", tenant)] = resolver(tenant, cradle)
+		if hasInternalProxy(c) {
+			files[Name("internal", tenant)] = internalProxy(c, tenant, cradle)
+		}
 	}
 	for name, s := range c.Services {
 		if s.Direct {
@@ -84,12 +88,20 @@ func names(kind string, names []string) []string {
 	return out
 }
 
+func hasInternalProxy(c *conf.Config) bool {
+	return len(c.ExposePorts) > 0 && c.InternalCADir != ""
+}
+
 // router starts the services that routes lead to: the routes to them went
 // with the old router if it was stopped, while the services kept running.
 func router(c *conf.Config, tenant, cradle string) string {
 	u := header("cradle router of tenant " + tenant)
 	u.set("PartOf", Target)
-	u.set("Wants", strings.Join([]string{Name("map", tenant), Name("egress", tenant), Name("dns", tenant)}, " "))
+	wants := []string{Name("map", tenant), Name("egress", tenant), Name("dns", tenant)}
+	if hasInternalProxy(c) {
+		wants = append(wants, Name("internal", tenant))
+	}
+	u.set("Wants", strings.Join(wants, " "))
 	u.set("Wants", strings.Join(names(conf.KindAttach, c.Attached(c.RoutesIn(tenant))), " "))
 	return oneshot(u, cradle, conf.KindRouter, tenant)
 }
@@ -139,6 +151,27 @@ func resolver(tenant, cradle string) string {
 	// systemd connects to the helpers, which the resolver may not.
 	u.set("OpenFile", socket("map", tenant)+":mapping")
 	u.set("OpenFile", socket("egress", tenant)+":egress")
+	return u.b.String()
+}
+
+func internalProxy(c *conf.Config, tenant, cradle string) string {
+	u := header("cradle internal TLS proxy for tenant " + tenant)
+	args := []string{cradle, "internal-proxy", tenant, "--ca-cert", "%d/ca.crt", "--ca-key", "%d/ca.key"}
+	hasHTTP := false
+	for _, p := range c.ExposePorts {
+		if p == 80 {
+			hasHTTP = true
+			continue
+		}
+		args = append(args, "--port", strconv.Itoa(p))
+	}
+	if !hasHTTP {
+		args = append(args, "--http-port", "0")
+	}
+	daemon(u, tenant, strings.Join(args, " "), "CAP_NET_BIND_SERVICE", "AF_INET AF_INET6 AF_UNIX")
+	u.set("NetworkNamespacePath", render.NetnsPath(render.RouterNetns(tenant)))
+	u.set("LoadCredential", "ca.crt:"+strings.ReplaceAll(filepath.Join(c.InternalCADir, "ca.crt"), "%", "%%"))
+	u.set("LoadCredential", "ca.key:"+strings.ReplaceAll(filepath.Join(c.InternalCADir, "ca.key"), "%", "%%"))
 	return u.b.String()
 }
 

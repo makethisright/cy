@@ -217,7 +217,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 `cradle-dns@<tenant>` runs `cradle dns <tenant>` unprivileged (`DynamicUser=yes`) in the router's network namespace, and serves port **53** over UDP and TCP on every leg. It has two helpers with `CAP_NET_ADMIN`: `cradle-map@<tenant>` sets the real address behind a virtual IP, and `cradle-egress@<tenant>` runs the [egress audit](#egress-audit).
 
 - The daemon writes a zone file per tenant to `/run/cradle-dns/<tenant>.json`, which `cradle dns` rereads at most once per second.
-- Answers depend on the client's source address. A client resolves the names it has routes for, and a box also `<name>.cyac.internal` for the boxes on its own network. Unknown sources are refused.
+- Answers depend on the client's source address. A client resolves the names it has routes for, and a box also `<name>.cyac.internal` and exposed port hostnames (`<port>.<box>.<domain>`) for the boxes on its own network. Exposed port hostnames resolve to the network's router, where `cradle-internal@<tenant>` terminates TLS with the internal CA and forwards to the box without requiring proxy tokens. Unknown sources are refused.
 - Other names go to the resolver of the client's `default` exit, through that exit. Without a `default`, they are refused.
 - An exit's resolver is its `DNS=` (defaults to **1.1.1.1** and **1.0.0.1**).
 - A box's `/etc/resolv.conf` contains only `nameserver <DNS>`. `Domains=cyac.internal` is written to `/etc/systemd/network/10-cyac.network`, so bare `<name>` works only if `systemd-networkd`/`systemd-resolved` handle DNS.

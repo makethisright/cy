@@ -17,6 +17,7 @@ import (
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
 	"github.com/makethisright/cradle/internal/dns"
+	"github.com/makethisright/cradle/internal/internalproxy"
 	"github.com/makethisright/cradle/internal/render"
 	"github.com/makethisright/cradle/internal/run"
 	"github.com/makethisright/cradle/internal/state"
@@ -27,9 +28,12 @@ import (
 type Objects struct {
 	State     *state.Store
 	Run       *run.Runner // to see what runs, and destroy disks
-	Units     string      // where the units go: units.Dir
-	Zones     string      // where the resolvers' zones go: dns.Dir
-	Cradle    string      // the binary that the units run
+	Units         string                   // where the units go: units.Dir
+	Zones         string                   // where the resolvers' zones go: dns.Dir
+	InternalDir   string                   // where internal proxy tables go: internalproxy.Dir
+	InternalCADir string                   // where internal CA cert/key live
+	Endpoints     []internalproxy.Endpoint // configured endpoints, for internal exposition reachability
+	Cradle        string                   // the binary that the units run
 	Systemctl units.Systemctl
 	States    func(units ...string) ([]string, error) // units.States
 
@@ -45,7 +49,35 @@ type Objects struct {
 	behind map[string][]*conf.Config
 }
 
-func (o *Objects) Load() (*core.State, error) { return o.State.Load() }
+func (o *Objects) enrich(st *core.State) {
+	if st == nil || st.Config == nil || len(o.Endpoints) == 0 {
+		return
+	}
+	st.Config.ExposePorts = internalproxy.FirewallPorts(o.Endpoints)
+	st.Config.InternalCADir = o.InternalCADir
+}
+
+func (o *Objects) writeDNSAndInternal(st *core.State) error {
+	exposed := internalproxy.ExposedByNetwork(st.Config, st.Exposed(""), o.Endpoints)
+	if err := dns.WriteWithExposures(st.Config, o.Zones, exposed); err != nil {
+		return err
+	}
+	if o.InternalDir != "" && len(o.Endpoints) > 0 {
+		if err := internalproxy.Write(st.Config, st.Exposed(""), o.Endpoints, o.InternalDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o *Objects) Load() (*core.State, error) {
+	st, err := o.State.Load()
+	if err != nil {
+		return nil, err
+	}
+	o.enrich(st)
+	return st, nil
+}
 
 func (o *Objects) Observe(ob core.Observer) { o.observers = append(o.observers, ob) }
 
@@ -151,6 +183,7 @@ func (o *Objects) Sync() error {
 	if err != nil {
 		return err
 	}
+	o.enrich(st)
 	for _, p := range st.Problems {
 		slog.Warn("can't be used", "object", conf.Label(p.Kind, p.Name), "error", p.Err)
 	}
@@ -158,7 +191,7 @@ func (o *Objects) Sync() error {
 	if err := o.writeUnits(st); err != nil {
 		return err
 	}
-	if err := dns.Write(st.Config, o.Zones); err != nil {
+	if err := o.writeDNSAndInternal(st); err != nil {
 		return err
 	}
 	if err := o.changed(&core.Event{Before: st, After: st}); err != nil { // boxes may have a new address
@@ -206,6 +239,8 @@ func (o *Objects) writeUnits(st *core.State) error {
 }
 
 func (o *Objects) apply(ev *core.Event) error {
+	o.enrich(ev.Before)
+	o.enrich(ev.After)
 	after := ev.After.Config
 	// Every router and service is behind until its update below succeeds.
 	behind := map[string][]*conf.Config{}
@@ -224,7 +259,7 @@ func (o *Objects) apply(ev *core.Event) error {
 	if err := o.writeUnits(ev.After); err != nil {
 		return err
 	}
-	if err := dns.Write(after, o.Zones); err != nil {
+	if err := o.writeDNSAndInternal(ev.After); err != nil {
 		return err
 	}
 	var errs []error

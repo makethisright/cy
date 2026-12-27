@@ -175,6 +175,14 @@ type Config struct {
 
 	// VIPs is the virtual IP of each route for a name, leased.
 	VIPs map[Route]netip.Addr
+
+	// ExposePorts is the sorted TCP ports that the internal TLS proxy listens on
+	// in each tenant's router (80 for HTTP redirect, plus each endpoint's HTTPS
+	// port), or empty when no endpoints are configured.
+	ExposePorts []int `json:",omitempty"`
+	// InternalCADir is the host directory holding ca.crt and ca.key for the
+	// internal TLS proxy, or empty when no endpoints are configured.
+	InternalCADir string `json:",omitempty"`
 }
 
 // Problem is an object that can't be used, and why. An object is also a

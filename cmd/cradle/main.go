@@ -36,6 +36,8 @@ import (
 	"github.com/makethisright/cradle/internal/driver"
 	"github.com/makethisright/cradle/internal/egress"
 	"github.com/makethisright/cradle/internal/helper"
+	"github.com/makethisright/cradle/internal/internalproxy"
+	"github.com/makethisright/cradle/internal/localca"
 	"github.com/makethisright/cradle/internal/mapping"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
 	"github.com/makethisright/cradle/internal/run"
@@ -143,7 +145,7 @@ endpoint's ports, grants and connections to boxes on
 		Short:   "Serve a tenant's resolver; run by cradle-dns@.service",
 		Args:    cobra.ExactArgs(1),
 		RunE:    func(_ *cobra.Command, args []string) error { return serveDNS(args[0]) },
-	}, {
+	}, internalProxyCmd(), {
 		Use:     "map <tenant> <socket>",
 		GroupID: "host",
 		Short:   "Set where virtual IPs lead, for the tenant's resolver; run by cradle-map@.service",
@@ -280,6 +282,59 @@ func serveDNS(tenant string) error {
 		return helper.ErrLost // systemd restarts it with a new connection
 	}
 	return nil
+}
+
+func internalProxyCmd() *cobra.Command {
+	var caCert, caKey, dir string
+	var ports []int
+	var httpPort int
+	cmd := &cobra.Command{
+		Use:     "internal-proxy <tenant>",
+		GroupID: "host",
+		Short:   "Serve exposed ports over TLS inside a tenant's router; run by cradle-internal@.service",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			return serveInternalProxy(args[0], caCert, caKey, dir, ports, httpPort)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&caCert, "ca-cert", "", "internal CA certificate (PEM)")
+	f.StringVar(&caKey, "ca-key", "", "internal CA private key (PEM)")
+	f.IntSliceVar(&ports, "port", []int{443}, "HTTPS port to listen on (repeatable)")
+	f.IntVar(&httpPort, "http-port", 80, "HTTP port for HTTPS redirects (0 to disable)")
+	f.StringVar(&dir, "dir", internalproxy.Dir, "directory with per-tenant routing tables")
+	_ = cmd.MarkFlagRequired("ca-cert")
+	_ = cmd.MarkFlagRequired("ca-key")
+	return cmd
+}
+
+// serveInternalProxy is cradle-internal@<tenant>.service: it serves exposed
+// box ports over TLS inside the tenant's router netns.
+func serveInternalProxy(tenant, caCert, caKey, dir string, httpsPorts []int, httpPort int) error {
+	if !conf.ValidName(tenant) {
+		return errors.New("usage: cradle internal-proxy <tenant>")
+	}
+	ca, err := localca.Load(caCert, caKey)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	s := &internalproxy.Server{
+		File: internalproxy.Path(dir, tenant),
+		CA:   ca,
+	}
+	var readyErr error
+	err = s.Serve(ctx, httpsPorts, httpPort, func() {
+		if rerr := ready(); rerr != nil {
+			readyErr = rerr
+			stop()
+		}
+	})
+	if readyErr != nil {
+		return readyErr
+	}
+	return err
 }
 
 // passed is the connection to a helper that systemd passed under name (see
