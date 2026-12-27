@@ -2,6 +2,7 @@ package box
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -132,17 +133,22 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
-// Records from before Labels keep their ports and credentials, also once they
-// are saved again.
+// Records and images from before Labels keep their ports and credentials, also
+// once they are saved again.
 func TestOldRecord(t *testing.T) {
+	old := []byte(`{"name": "a", "image": "i", "init": ["/sbin/init"], "expose": {"web": 80}, "last_used": "2026-01-02T03:04:05Z",
+		"credentials": ["key", "token"], "credential_about": {"token": "joins the tailnet"}}`)
 	var r Record
-	if err := json.Unmarshal([]byte(`{"name": "a", "image": "i", "init": ["/sbin/init"], "expose": {"web": 80},
-		"credentials": ["key", "token"], "credential_about": {"token": "joins the tailnet"}}`), &r); err != nil {
+	var img Image
+	if err := errors.Join(json.Unmarshal(old, &r), json.Unmarshal(old, &img)); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{"expose.web": "80", "credential.key": "", "credential.token": "joins the tailnet"}
 	if r.Name != "a" || !slices.Equal(r.Init, []string{"/sbin/init"}) || !maps.Equal(r.Labels, want) {
 		t.Errorf("got %+v", r)
+	}
+	if img.LastUsed.IsZero() || !slices.Equal(img.Init, r.Init) || !maps.Equal(img.Labels, want) {
+		t.Errorf("image: got %+v", img)
 	}
 	data, err := json.Marshal(r)
 	if err != nil {

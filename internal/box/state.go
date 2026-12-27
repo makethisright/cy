@@ -5,7 +5,7 @@ package box
 
 import (
 	"encoding/json"
-	"maps"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,13 +39,14 @@ type Record struct {
 	FillFrom string `json:"fill_from,omitempty"`
 }
 
-// UnmarshalJSON also reads records from before Labels, which had the expose and
-// credential labels in fields of their own.
 func (r *Record) UnmarshalJSON(data []byte) error {
 	type record Record // without this method
-	if err := json.Unmarshal(data, (*record)(r)); err != nil {
-		return err
-	}
+	return errors.Join(json.Unmarshal(data, (*record)(r)), r.readOldLabels(data))
+}
+
+// readOldLabels sets Labels from a Record or an Image that was saved before it
+// existed, with the expose and credential labels in fields of their own.
+func (d *Defaults) readOldLabels(data []byte) error {
 	var old struct {
 		Expose          map[string]int    `json:"expose"`
 		Credentials     []string          `json:"credentials"`
@@ -62,8 +63,7 @@ func (r *Record) UnmarshalJSON(data []byte) error {
 		labels["credential."+name] = old.CredentialAbout[name]
 	}
 	if len(labels) > 0 {
-		maps.Copy(labels, r.Labels)
-		r.Labels = labels
+		d.Labels = labels
 	}
 	return nil
 }
