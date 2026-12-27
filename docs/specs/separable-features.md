@@ -112,17 +112,21 @@ type Boxes interface {
 	Stop(box string, wait bool) error
 	Restart(box string, wait bool) error
 	// Image has the defaults of the image that the box's disk was made from,
-	// such as its ports and the credentials it asks for.
+	// including prefix-stripped image labels (box.Defaults.Labels).
 	Image(box string) *box.Record
 	Dial(box string, port uint16) (net.Conn, error)
 	// Listen takes the connections that the box makes to a vsock port.
 	Listen(box string, port uint32) (net.Listener, error)
+	// Observe calls fn whenever a box's runtime state phase changes, or is
+	// recovered at daemon startup.
+	Observe(fn func(box string, st api.State))
 	// AddFiles has fn say which files each running box should have. SyncFiles
 	// writes them now, rather than within 5 seconds.
 	AddFiles(fn func(box string) ([]File, error))
 	SyncFiles()
-	// Describe has fn add to what `cradle list` shows for the boxes.
-	Describe(fn func([]api.Box) error)
+	// Describe registers a named extension on api.Box.Extensions. Returning
+	// (nil, nil) omits the key.
+	Describe(name string, fn func(st *State, b *conf.Box) (any, error))
 	Metrics(box string) (api.Metrics, error)
 	BalloonInfo(box string) (driver.BalloonInfo, error)
 	ResizeBalloon(box string, bytes uint64) error
@@ -222,6 +226,16 @@ To remove a plugin, delete its package, its command file, and its lines in the c
 
 A plugin that stores something has a database or files of its own, which it creates itself. The core never reads them.
 
+### Extension hookpoints
+
+Prototyping an expansive feature should not require editing shared core types, image parsers, guest PID 1, or proxy auth enums. Five selective hookpoints keep plugins self-contained without turning the core into a generic framework:
+
+1. **Box extensions (`api.Box.Extensions` + `Boxes.Describe`)**: Core fields (`Name`, `Image`, `Network`, `IP`, `State`) stay on `api.Box`. Plugin-owned per-box data goes in `Extensions map[string]json.RawMessage`, populated by `Boxes.Describe(name, fn)` which receives the already-loaded `*core.State` and `*conf.Box`. Consumers unmarshal `Extensions[name]` into their own concrete types.
+2. **Core-owned image label namespace (`box.Defaults.Labels`)**: `internal/box` owns the OCI label prefix (`cyac.nullvoid.space/`, plus `exe.dev/login-user` compatibility for `login-user` alone as a core quirk). Core parses its own boot/disk labels (`login-user`, `root`) and exposes all other `cyac.nullvoid.space/<key>` labels on `box.Defaults.Labels` with the prefix already stripped, alongside `LabelGroup(group)` for `<group>.<name>` labels (such as `expose.*` and `credential.*`). Plugins never hardcode OCI prefixes or invent their own namespaces.
+3. **Box lifecycle events (`Boxes.Observe`)**: Mirroring `Objects.Observe`, `Boxes.Observe(fn)` fires when a box's runtime state phase changes or is recovered on daemon startup, so plugins react to VM starts and stops immediately without polling sockets on disk.
+4. **Generic guest vsock bridge (`cradle-init vsock <port>`)**: `cradle-init` is pushed fresh in the initramfs on every boot, so keeping it as one static binary is slimmer than splitting PID 1 and an agent into two Go runtimes. Exposing `cradle-init vsock <port>` (with `cradle-init mcp` kept as an alias for port 53) lets any host-side vsock plugin talk to guests via `Boxes.Listen` without modifying `cmd/cradle-init` or `internal/agent`.
+5. **Registered page roles (`RegisterPage` / `Allowed`) and generic `pages.Write`**: Page-serving plugins register their grant action and post-login home path with `proxy/plugin` (`RegisterPage(action, home)`) and check grants via `Allowed(r, action)` instead of hardcoding plugin actions (`approve`, `admin`) in `proxy/auth` or `Homes` in `cmd/cradle/daemon.go`. `internal/pages` provides generic `pages.Write` with `Page.Data any`, while each plugin embeds its own HTML template (such as `internal/mcp/html/requests.html`) so `cradle-proxy` does not embed daemon plugin templates.
+
 ### Service types
 
 A service type is a prefab for services, such as `inject`. It isn't a `Plugin`, because it has nothing to do at runtime: it only turns settings into a process.
@@ -285,8 +299,10 @@ The plugin doesn't know how its page is served, or how visitors sign in:
 package mcp
 
 type Approvers interface {
-	// Approver returns who sent r, by each tenant that they can approve for.
-	Approver(r *http.Request) (map[string]string, error)
+	// RegisterPage registers a page-grant action and its post-login home path.
+	RegisterPage(action, home string)
+	// Allowed returns who sent r, by each tenant that they have a live grant for action.
+	Allowed(r *http.Request, action string) (map[string]string, error)
 	// URL is where visitors find a path of the plugins' pages.
 	URL(path string) string
 }
