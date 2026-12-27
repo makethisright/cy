@@ -188,8 +188,10 @@ func dropin(c *conf.Config, s *conf.Service) string {
 	u.set("After", Name("dns", conf.TenantOf(s.Name)))
 	u.set("Wants", Name(conf.KindAttach, s.Name))
 	u.after("Wants", names(conf.KindAttach, c.Attached(s.Routes))...)
+	router, _ := s.Link()
 	u.section("Service")
 	u.set("NetworkNamespacePath", render.NetnsPath(render.ServiceNetns(s.Name)))
+	u.set("Environment", "CRADLE_DNS="+router.Addr().String())
 	u.set("BindReadOnlyPaths", dns.ResolvConf(dns.Dir, s.Name)+":/etc/resolv.conf")
 	// glibc would ask these over their sockets, past the service's routes.
 	u.set("InaccessiblePaths", "-/run/nscd -/run/systemd/resolve/io.systemd.Resolve")
