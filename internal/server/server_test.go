@@ -226,8 +226,7 @@ func TestCredentialSlots(t *testing.T) {
 		t.Error("listed the slots of a box that was never seeded")
 	}
 	writeImageRecord(t, s, "a", box.Record{Name: "a", Defaults: box.Defaults{
-		Credentials:     []string{"key", "ssh", "token"},
-		CredentialAbout: map[string]string{"token": "joins the tailnet"},
+		Labels: map[string]string{"credential.key": "", "credential.ssh": "", "credential.token": "joins the tailnet"},
 	}})
 	credentials(s).Set(credential.Scope{Tenant: "default"}, "key", []byte("all"))
 	credentials(s).Set(credential.Scope{Tenant: "default", Box: "a"}, "ssh", []byte("a"))

@@ -230,16 +230,20 @@ func listRoutes(q, box string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "BOX\tPNAME\tHOST\tPORT\tACCESS\tENDPOINT")
 	for _, b := range boxes {
-		if (box != "" && b.Name != box) || b.Route == nil {
+		if box != "" && b.Name != box {
 			continue
 		}
-		for _, h := range slices.Sorted(maps.Keys(b.Route.Hosts)) {
+		var rt api.Route
+		if ok, err := b.Extension("route", &rt); err != nil || !ok {
+			continue
+		}
+		for _, h := range slices.Sorted(maps.Keys(rt.Hosts)) {
 			access := "grant"
-			if slices.Contains(b.Route.Public, h) {
+			if slices.Contains(rt.Public, h) {
 				access = "public"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
-				shortName(b.Name), b.Route.PortNames[h], b.Route.URLs[h], b.Route.Hosts[h], access, b.Route.Endpoints[h])
+				shortName(b.Name), rt.PortNames[h], rt.URLs[h], rt.Hosts[h], access, rt.Endpoints[h])
 		}
 	}
 	return w.Flush()
@@ -261,15 +265,18 @@ func listBoxes(q string, withTenant bool) error {
 	fmt.Fprintln(w, "NAME\tNETWORK\tSTATE\tIMAGE\tROUTES\tLOAD\tMEM AVAIL\tROOT FREE\tDATA FREE")
 	for _, b := range boxes {
 		routes := 0
-		if b.Route != nil {
-			routes = len(b.Route.Hosts)
+		var rt api.Route
+		if ok, err := b.Extension("route", &rt); err == nil && ok {
+			routes = len(rt.Hosts)
 		}
+		var bm api.BoxMetrics
+		_, _ = b.Extension("metrics", &bm)
 		state := describe(b.State)
-		if b.Unresponsive {
+		if bm.Unresponsive {
 			state += ", unresponsive"
 		}
 		load, mem, root, data := "-", "-", "-", "-"
-		if m := b.Metrics; m != nil {
+		if m := bm.Metrics; m != nil {
 			load = fmt.Sprintf("%.2f", m.Load[0])
 			mem = percent(m.MemAvailable, m.MemTotal)
 			root = percent(m.Disks["root"].Free, m.Disks["root"].Size)
@@ -287,10 +294,11 @@ func listBoxes(q string, withTenant bool) error {
 		if b.State.Error != "" {
 			fmt.Printf("\n%s: %s\n", shortName(b.Name), printable(b.State.Error))
 		}
-		if b.Unresponsive {
+		var bm api.BoxMetrics
+		if ok, err := b.Extension("metrics", &bm); err == nil && ok && bm.Unresponsive {
 			last := "not since it started"
-			if b.Metrics != nil {
-				last = "last " + time.Since(b.Metrics.At).Round(time.Second).String() + " ago"
+			if bm.Metrics != nil {
+				last = "last " + time.Since(bm.Metrics.At).Round(time.Second).String() + " ago"
 			}
 			fmt.Printf("\n%s: its agent doesn't answer (%s): hung, or too busy\n", shortName(b.Name), last)
 		}

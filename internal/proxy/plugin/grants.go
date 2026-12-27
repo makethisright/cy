@@ -120,7 +120,7 @@ func (p *Plugin) allow(st *core.State, a api.Allow) ([]auth.Grant, error) {
 		if endpoints, err = p.endpointsOr(a.Endpoints); err != nil {
 			return nil, err
 		}
-	case g.Action == auth.Approve || g.Action == auth.Admin || p.homes[g.Action] != "":
+	case p.homes[g.Action] != "":
 		if g.Box != "" || g.Port != "" {
 			return nil, fmt.Errorf("%q is for a tenant, not for a box or port", g.Action)
 		}

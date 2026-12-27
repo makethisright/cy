@@ -141,11 +141,9 @@ type Boxes interface {
 	AddFiles(fn func(box string) ([]File, error))
 	// SyncFiles writes the files now. Otherwise, it takes up to 5 seconds.
 	SyncFiles()
-	// Describe has fn add to the list of boxes that the API returns.
-	Describe(fn func([]api.Box) error)
-	// DescribeExt registers a named extension on api.Box.Extensions. Returning
+	// Describe registers a named extension on api.Box.Extensions. Returning
 	// (nil, nil) omits the key.
-	DescribeExt(name string, fn func(st *State, b *conf.Box) (any, error))
+	Describe(name string, fn func(st *State, b *conf.Box) (any, error))
 	Metrics(box string) (api.Metrics, error)
 	// Command prepares an exec.Cmd to run args inside a running box.
 	Command(box string, args []string, root bool, term string) (*exec.Cmd, error)

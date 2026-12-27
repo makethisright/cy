@@ -25,20 +25,35 @@ func TestDaemonParts(t *testing.T) {
 }
 
 // Plugins import the core, but the core no plugin, and no plugin another one.
-// The same is true for service types.
+// The same is true for service types, and cradle-proxy imports nothing of core.
 func TestImports(t *testing.T) {
-	const internal = "github.com/makethisright/cradle/internal/"
+	const mod = "github.com/makethisright/cradle/"
+	const internal = mod + "internal/"
 	plugins := []string{"credential", "export", "mcp", "metrics", "panel", "proxy/plugin", "secret", "servicetype/inject"}
-	for _, pkg := range append([]string{"core/...", "server"}, plugins...) {
-		out, err := exec.Command("go", "list", "-deps", internal+pkg).Output()
+	depsOf := func(pkg string) []string {
+		t.Helper()
+		out, err := exec.Command("go", "list", "-deps", pkg).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		deps := strings.Fields(string(out))
+		return strings.Fields(string(out))
+	}
+	for _, pkg := range append([]string{"core/...", "server"}, plugins...) {
+		deps := depsOf(internal + pkg)
 		for _, p := range plugins {
 			if p != pkg && slices.Contains(deps, internal+p) {
 				t.Errorf("%s imports %s", pkg, p)
 			}
+		}
+	}
+	for _, dep := range depsOf(mod + "cmd/cradle-proxy") {
+		if strings.HasPrefix(dep, internal+"core") || dep == internal+"server" || dep == internal+"state" || dep == internal+"mcp" || dep == internal+"panel" {
+			t.Errorf("cmd/cradle-proxy imports %s", dep)
+		}
+	}
+	for _, dep := range depsOf(internal + "servicetype/inject") {
+		if strings.HasPrefix(dep, internal) && dep != internal+"servicetype/inject" && dep != internal+"conf" && dep != internal+"agent" && dep != internal+"api" {
+			t.Errorf("servicetype/inject imports %s", dep)
 		}
 	}
 }

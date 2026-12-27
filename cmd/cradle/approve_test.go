@@ -74,7 +74,7 @@ func TestApproveInBrowser(t *testing.T) {
 	}
 	bx, fw := &boxes.Boxes{Objects: objs, Run: rn}, &firewall.Firewall{Objects: objs}
 	px := must(proxyplugin.New(proxyplugin.Options{
-		Endpoints: []proxyplugin.Endpoint{{Name: "local", Site: site}}, Pages: "local", Homes: map[string]string{api.Approve: mcp.RequestsPath, api.Admin: panel.Path},
+		Endpoints: []proxyplugin.Endpoint{{Name: "local", Site: site}}, Pages: "local",
 	}, objs, fw, bx, must(grants.Open(filepath.Join(dir, "tokens.db")))))
 	requests := mcp.New(must(mcp.OpenStore(filepath.Join(dir, "requests.db"))), objs, fw, bx, px)
 	must(objs.Apply(core.Change{Put: []conf.Object{

@@ -5,7 +5,7 @@
 //	<dir>/<tenant>/box/<box>/<name>  one box, over the tenant's
 //
 // A box gets them at /run/cyac/credentials/<name> once its image asks
-// for them (see box.Defaults.Credentials).
+// for them via credential.<name> image labels.
 package credential
 
 import (
@@ -14,11 +14,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"time"
-
-	"github.com/makethisright/cradle/internal/box"
 )
+
+var validName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+
+// ValidName reports whether name is a valid credential name: a file name, no
+// leading dot.
+func ValidName(name string) bool { return validName.MatchString(name) }
 
 // MaxSize is the largest credential: they are keys and tokens, not data.
 const MaxSize = 64 << 10
@@ -47,7 +52,7 @@ func (s Store) path(sc Scope, name string) string {
 }
 
 func (s Store) checkedPath(sc Scope, name string) (string, error) {
-	if !box.ValidCredential(name) || filepath.Ext(name) == ".new" { // see Set
+	if !ValidName(name) || filepath.Ext(name) == ".new" { // see Set
 		return "", fmt.Errorf("invalid credential name %q", name)
 	}
 	return s.path(sc, name), nil
@@ -148,7 +153,7 @@ func (s Store) For(tenant, box, name string) (data []byte, ok bool, err error) {
 // Which returns whose credential name boxName gets: its own if it has one,
 // else its tenant's. ok is false if neither has it.
 func (s Store) Which(tenant, boxName, name string) (sc Scope, ok bool, err error) {
-	if !box.ValidCredential(name) {
+	if !ValidName(name) {
 		return Scope{}, false, fmt.Errorf("invalid credential name %q", name)
 	}
 	for _, sc := range []Scope{{tenant, boxName}, {Tenant: tenant}} {

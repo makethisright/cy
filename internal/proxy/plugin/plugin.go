@@ -44,8 +44,6 @@ type Options struct {
 	// Pages is the endpoint that has the plugins' pages on its root domain, or
 	// empty for none.
 	Pages string
-	// Homes maps page-grant actions to their post-login redirect path.
-	Homes map[string]string
 }
 
 // Plugin is a core.Plugin. Rules and grants for endpoints that it doesn't have
@@ -62,7 +60,7 @@ type Plugin struct {
 }
 
 func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Boxes, grants *grants.Store) (*Plugin, error) {
-	p := &Plugin{endpoints: o.Endpoints, homes: o.Homes, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
+	p := &Plugin{endpoints: o.Endpoints, homes: map[string]string{}, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
 	var sites []link.Site
 	for i, e := range p.endpoints {
 		if p.endpoint(e.Name) != &p.endpoints[i] {
@@ -80,7 +78,7 @@ func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Box
 	}
 	objects.Observe(core.Observer{Check: p.check, Remove: p.remove, Changed: p.changed})
 	boxes.AddFiles(p.files)
-	boxes.Describe(p.describe)
+	boxes.Describe("route", p.describe)
 	return p, nil
 }
 
@@ -227,29 +225,21 @@ func (p *Plugin) changed(*core.Event) error {
 	return nil
 }
 
-// describe adds the exposed ports to the list of boxes.
-func (p *Plugin) describe(boxes []api.Box) error {
-	all, _, err := p.firewall.Rules("")
-	if err != nil {
-		return err
+// describe adds the exposed ports to a box's "route" extension.
+func (p *Plugin) describe(st *core.State, b *conf.Box) (any, error) {
+	rules := st.Exposed(b.Name)
+	if len(rules) == 0 {
+		return nil, nil
 	}
-	for i := range boxes {
-		b := &boxes[i]
-		rules := core.Exposed(all, b.Name)
-		if len(rules) == 0 {
-			continue
-		}
-		v := &api.Route{Hosts: map[string]int{}, URLs: map[string]string{}, Endpoints: map[string]string{}, Ports: map[string]int{}, PortNames: map[string]string{}}
-		for _, r := range rules {
-			v.Ports[r.Name] = r.To.Port
-		}
-		p.each(rules, func(e Endpoint, r core.Rule, h string) {
-			v.Hosts[h], v.URLs[h], v.Endpoints[h], v.PortNames[h] = r.To.Port, e.URL(h, ""), e.Name, r.Name
-			if r.Public {
-				v.Public = append(v.Public, h)
-			}
-		})
-		b.Route = v
+	v := &api.Route{Hosts: map[string]int{}, URLs: map[string]string{}, Endpoints: map[string]string{}, Ports: map[string]int{}, PortNames: map[string]string{}}
+	for _, r := range rules {
+		v.Ports[r.Name] = r.To.Port
 	}
-	return nil
+	p.each(rules, func(e Endpoint, r core.Rule, h string) {
+		v.Hosts[h], v.URLs[h], v.Endpoints[h], v.PortNames[h] = r.To.Port, e.URL(h, ""), e.Name, r.Name
+		if r.Public {
+			v.Public = append(v.Public, h)
+		}
+	})
+	return v, nil
 }

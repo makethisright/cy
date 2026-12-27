@@ -102,14 +102,8 @@ func TestParseDefaults(t *testing.T) {
 			"org.opencontainers.image.source":                    "x",
 		},
 	}})
-	if err != nil || d.User != "ubuntu" || len(d.Expose) != 1 || d.Expose["pi"] != 8787 {
+	if err != nil || d.User != "ubuntu" {
 		t.Fatalf("got %+v, %v", d, err)
-	}
-	if want := []string{"ssh-authorized-keys", "tailscale-authkey"}; !slices.Equal(d.Credentials, want) {
-		t.Errorf("credentials %q, want %q", d.Credentials, want)
-	}
-	if want := map[string]string{"tailscale-authkey": "joins the tailnet"}; !maps.Equal(d.CredentialAbout, want) {
-		t.Errorf("about %q, want %q", d.CredentialAbout, want)
 	}
 	if want := map[string]string{"pi": "8787"}; !maps.Equal(d.LabelGroup("expose"), want) {
 		t.Errorf("expose group %v, want %v", d.LabelGroup("expose"), want)
@@ -119,6 +113,9 @@ func TestParseDefaults(t *testing.T) {
 	}
 	if _, ok := d.Label("login-user"); ok {
 		t.Errorf("core label login-user leaked into Labels: %v", d.Labels)
+	}
+	if _, ok := d.Label("org.opencontainers.image.source"); ok {
+		t.Errorf("foreign label leaked into Labels: %v", d.Labels)
 	}
 	// exe.dev compat applies only to login-user, never arbitrary labels.
 	compat, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{
@@ -130,15 +127,8 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil || compat.User != "exedev" || len(compat.Labels) != 0 {
 		t.Errorf("exe.dev compat: %+v, %v", compat, err)
 	}
-	for _, labels := range []map[string]string{
-		{"cyac.nullvoid.space/expose.web": "http"},
-		{"cyac.nullvoid.space/credential.": ""},
-		{"cyac.nullvoid.space/credential...": ""},
-		{"cyac.nullvoid.space/credential.a/b": ""},
-	} {
-		if _, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{Labels: labels}}); err == nil {
-			t.Errorf("accepted invalid labels %v", labels)
-		}
+	if _, err := parseDefaults(&v1.ConfigFile{Config: v1.Config{Labels: map[string]string{"cyac.nullvoid.space/root": "bogus"}}}); err == nil {
+		t.Errorf("accepted invalid root label")
 	}
 }
 

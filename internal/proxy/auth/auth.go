@@ -50,12 +50,9 @@ type Identity struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
-// The actions of a Grant.
-const (
-	Open    = "open"    // open exposed ports
-	Approve = "approve" // approve the access requests of the tenant's boxes
-	Admin   = "admin"   // use the tenant's admin panel
-)
+// Open is the built-in grant action for opening exposed ports. Other actions
+// are registered by page-serving plugins.
+const Open = "open"
 
 // Grant lets an identity do something at an endpoint: for every box of the
 // tenant, or for one box (Box), or for one named port of it (Box and Port).

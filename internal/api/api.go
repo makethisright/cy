@@ -111,7 +111,13 @@ type Box struct {
 	Network string `json:"network"`
 	IP      string `json:"ip"`
 	State   State  `json:"state"`
-	Route   *Route `json:"route,omitempty"`
+	// Extensions holds plugin-provided per-box data, keyed by extension name
+	// (e.g. "route" -> Route, "metrics" -> BoxMetrics).
+	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+}
+
+// BoxMetrics is the "metrics" extension on Box.
+type BoxMetrics struct {
 	// Metrics is what the box's agent last answered: the daemon asks every
 	// running VM every 10 seconds. Nil until the first answer of a run.
 	Metrics *Metrics `json:"metrics,omitempty"`
@@ -119,8 +125,6 @@ type Box struct {
 	// 30 seconds: its guest hangs, or is too busy to answer. Nothing acts
 	// on it yet.
 	Unresponsive bool `json:"unresponsive,omitempty"`
-	// Extensions holds plugin-provided per-box data, keyed by extension name.
-	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
 }
 
 // Extension decodes the named extension on b into dst. It returns (false, nil)

@@ -12,7 +12,7 @@ import (
 // The pages are built from web by nix/pages.nix. In a checkout, `nix run
 // .#pages` puts them into html.
 //
-//go:embed html/login.html html/unavailable.html html/requests.html
+//go:embed html/login.html html/unavailable.html
 var files embed.FS
 
 // Splash is what the bare root domain shows.
@@ -23,7 +23,6 @@ var Splash []byte
 var (
 	Login       = template.Must(template.ParseFS(files, "html/login.html"))
 	Unavailable = template.Must(template.ParseFS(files, "html/unavailable.html"))
-	Requests    = template.Must(template.ParseFS(files, "html/requests.html"))
 )
 
 // Page is what the pages show.
@@ -31,11 +30,9 @@ type Page struct {
 	Code    int // the status code and its text, which the decoration shows
 	Status  string
 	Host    string        // the host the page is about
-	Error   string        // login, requests: why the last try failed
+	Error   string        // login, plugin pages: why the last try failed
 	Methods []LoginMethod // login: the ways to sign in
 	Retry   bool          // unavailable: reload on a timer (only after a GET)
-	Action  string        // requests: where the forms post
-	Access  any           // requests: an api.AccessPage
 	Data    any           // plugin-specific template data
 }
 

@@ -29,10 +29,9 @@ type Boxes struct {
 	Run       *run.Runner
 	Systemctl units.Systemctl
 
-	addFiles    []func(box string) ([]core.File, error)
-	describe    []func([]api.Box) error
-	describeExt []boxExt
-	observe     []func(box string, st api.State)
+	addFiles []func(box string) ([]core.File, error)
+	describe []boxExt
+	observe  []func(box string, st api.State)
 
 	syncMu sync.Mutex // serializes SyncFiles
 
@@ -58,7 +57,7 @@ func (b *Boxes) List(tenant string) ([]api.Box, error) {
 		if c.Address.IsValid() {
 			v.IP = c.Address.String()
 		}
-		for _, ext := range b.describeExt {
+		for _, ext := range b.describe {
 			val, err := ext.fn(st, c)
 			if err != nil {
 				return nil, err
@@ -77,11 +76,6 @@ func (b *Boxes) List(tenant string) ([]api.Box, error) {
 		}
 		out = append(out, v)
 	}
-	for _, fn := range b.describe {
-		if err := fn(out); err != nil {
-			return nil, err
-		}
-	}
 	return out, nil
 }
 
@@ -90,10 +84,8 @@ type boxExt struct {
 	fn   func(st *core.State, b *conf.Box) (any, error)
 }
 
-func (b *Boxes) Describe(fn func([]api.Box) error) { b.describe = append(b.describe, fn) }
-
-func (b *Boxes) DescribeExt(name string, fn func(st *core.State, b *conf.Box) (any, error)) {
-	b.describeExt = append(b.describeExt, boxExt{name: name, fn: fn})
+func (b *Boxes) Describe(name string, fn func(st *core.State, b *conf.Box) (any, error)) {
+	b.describe = append(b.describe, boxExt{name: name, fn: fn})
 }
 
 func (b *Boxes) Observe(fn func(box string, st api.State)) { b.observe = append(b.observe, fn) }

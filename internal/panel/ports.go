@@ -22,8 +22,8 @@ type portRequest struct {
 }
 
 func (p *Plugin) endpoints() []string {
-	if ep, ok := p.admins.(interface{ Endpoints() []string }); ok {
-		return ep.Endpoints()
+	if p.admins != nil {
+		return p.admins.Endpoints()
 	}
 	return nil
 }

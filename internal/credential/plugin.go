@@ -119,8 +119,12 @@ func (p *Plugin) files(box string) ([]core.File, error) {
 	if img == nil {
 		return nil, nil
 	}
+	labels := img.LabelGroup("credential")
 	var out []core.File
-	for _, c := range img.Credentials {
+	for _, c := range slices.Sorted(maps.Keys(labels)) {
+		if !ValidName(c) {
+			continue
+		}
 		data, ok, err := p.store.For(conf.TenantOf(box), box, c)
 		if err != nil {
 			slog.Error("credential", "box", box, "name", c, "error", err)
@@ -149,13 +153,17 @@ func (p *Plugin) Slots(box string) ([]api.CredentialSlot, error) {
 	if img == nil {
 		return nil, nil
 	}
+	labels := img.LabelGroup("credential")
 	out := []api.CredentialSlot{}
-	for _, c := range img.Credentials {
+	for _, c := range slices.Sorted(maps.Keys(labels)) {
+		if !ValidName(c) {
+			continue
+		}
 		sc, ok, err := p.store.Which(conf.TenantOf(box), box, c)
 		if err != nil {
 			return nil, err
 		}
-		slot := api.CredentialSlot{Name: c, About: img.CredentialAbout[c]}
+		slot := api.CredentialSlot{Name: c, About: labels[c]}
 		switch {
 		case ok && sc.Box != "":
 			slot.From = "box"

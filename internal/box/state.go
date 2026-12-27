@@ -52,15 +52,6 @@ type Defaults struct {
 	// User is who `cradle exec` runs as, from the image's login-user label;
 	// empty means root.
 	User string `json:"user,omitempty"`
-	// Expose is what `cradle expose` serves by default, from the image's
-	// cyac.nullvoid.space/expose.<name>=<port> labels.
-	Expose map[string]int `json:"expose,omitempty"`
-	// Credentials are the credentials the image asks for, from its
-	// cyac.nullvoid.space/credential.<name> labels, sorted.
-	Credentials []string `json:"credentials,omitempty"`
-	// CredentialAbout is what those labels say about each credential,
-	// for `cradle credential ls <box>`; a label without a value has none.
-	CredentialAbout map[string]string `json:"credential_about,omitempty"`
 	// KeepRoot is the image's cyac.nullvoid.space/root=keep label: a disk
 	// seeded from it is never reseeded when the workload's image changes,
 	// unless the workload says Root=replace.

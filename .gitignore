@@ -1,5 +1,6 @@
 result
 result-*
 /internal/pages/html/
+/internal/mcp/html/
 /internal/panel/html/
 /internal/panel/web/node_modules/

@@ -27,7 +27,6 @@ import (
 	"github.com/makethisright/cradle/internal/mcp"
 	"github.com/makethisright/cradle/internal/metrics"
 	"github.com/makethisright/cradle/internal/panel"
-	"github.com/makethisright/cradle/internal/proxy/auth"
 	"github.com/makethisright/cradle/internal/proxy/grants"
 	"github.com/makethisright/cradle/internal/proxy/link"
 	proxyplugin "github.com/makethisright/cradle/internal/proxy/plugin"
@@ -214,7 +213,6 @@ type proxyIn struct {
 func newProxy(in proxyIn) (*proxyplugin.Plugin, error) {
 	return proxyplugin.New(proxyplugin.Options{
 		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages,
-		Homes: map[string]string{auth.Approve: mcp.RequestsPath, auth.Admin: panel.Path},
 	}, in.Objects, in.Firewall, in.Boxes, in.Grants)
 }
 

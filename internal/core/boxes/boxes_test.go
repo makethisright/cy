@@ -50,7 +50,7 @@ func TestObserve(t *testing.T) {
 	}
 }
 
-func TestDescribeExt(t *testing.T) {
+func TestDescribe(t *testing.T) {
 	dir := t.TempDir()
 	st, err := state.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
@@ -72,13 +72,13 @@ func TestDescribeExt(t *testing.T) {
 	type ext struct {
 		Net string `json:"net"`
 	}
-	bx.DescribeExt("custom", func(s *core.State, b *conf.Box) (any, error) {
+	bx.Describe("custom", func(s *core.State, b *conf.Box) (any, error) {
 		if s == nil {
 			t.Error("state is nil")
 		}
 		return ext{Net: b.Network}, nil
 	})
-	bx.DescribeExt("empty", func(*core.State, *conf.Box) (any, error) { return nil, nil })
+	bx.Describe("empty", func(*core.State, *conf.Box) (any, error) { return nil, nil })
 
 	list, err := bx.List("")
 	if err != nil || len(list) != 1 {

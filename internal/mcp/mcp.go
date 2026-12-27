@@ -47,7 +47,7 @@ func (p *Plugin) sync() {
 		// The socket goes with the box's run directory, so a box that
 		// restarted has none.
 		_, err := os.Lstat(ln.Addr().String())
-		if boxes[name] == nil || err != nil {
+		if boxes[name] == nil || p.boxes.State(name).Phase != api.Running || err != nil {
 			ln.Close()
 			delete(p.servers, name)
 		}
@@ -66,6 +66,13 @@ func (p *Plugin) sync() {
 		}
 		p.servers[name] = ln
 		go p.serveMCP(name, ln)
+	}
+}
+
+func (p *Plugin) closeAll() {
+	for name, ln := range p.servers {
+		ln.Close()
+		delete(p.servers, name)
 	}
 }
 

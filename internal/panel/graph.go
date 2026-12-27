@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/makethisright/cradle/internal/api"
@@ -116,9 +117,10 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 	}
 	urls := map[core.Rule]string{} // without To and Public
 	for _, b := range boxes {
-		if b.Route != nil {
-			for host, name := range b.Route.PortNames {
-				urls[portOf(b.Route.Endpoints[host], b.Name, name)] = b.Route.URLs[host]
+		var rt api.Route
+		if ok, err := b.Extension("route", &rt); err == nil && ok {
+			for host, name := range rt.PortNames {
+				urls[portOf(rt.Endpoints[host], b.Name, name)] = rt.URLs[host]
 			}
 		}
 	}
@@ -149,8 +151,15 @@ func (p *Plugin) graph(tenant string) (*Graph, error) {
 			if i := slices.IndexFunc(boxes, func(b api.Box) bool { return b.Name == o.Name }); i >= 0 {
 				describeBox(n, boxes[i])
 			}
-			if img := p.boxes.Image(o.Name); img != nil && len(img.Expose) > 0 {
-				n.ImagePorts = img.Expose
+			if img := p.boxes.Image(o.Name); img != nil {
+				for k, v := range img.LabelGroup("expose") {
+					if port, err := strconv.Atoi(v); err == nil && port >= 1 && port <= 65535 {
+						if n.ImagePorts == nil {
+							n.ImagePorts = map[string]int{}
+						}
+						n.ImagePorts[k] = port
+					}
+				}
 			}
 			n.Actions = append(n.Actions, actionEdit, actionRemove)
 			if p.creds != nil {
@@ -250,7 +259,11 @@ func describeNetwork(n *Node, c *conf.Network) {
 func describeBox(n *Node, b api.Box) {
 	n.Detail = b.IP
 	n.Status = b.State.Phase
-	n.Metrics = b.Metrics
+	var bm api.BoxMetrics
+	hasMetrics, _ := b.Extension("metrics", &bm)
+	if hasMetrics {
+		n.Metrics = bm.Metrics
+	}
 	if b.State.Op != "" {
 		n.Status += ": " + b.State.Op
 	}
@@ -261,7 +274,7 @@ func describeBox(n *Node, b api.Box) {
 	if b.State.Error != "" {
 		n.Problems = append(n.Problems, b.State.Error)
 	}
-	if b.Unresponsive {
+	if hasMetrics && bm.Unresponsive {
 		n.Problems = append(n.Problems, "Box doesn't respond.")
 	}
 }
