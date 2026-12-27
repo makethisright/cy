@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/makethisright/cradle/internal/agent"
 	"github.com/makethisright/cradle/internal/api"
 	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/core"
@@ -20,7 +21,11 @@ func (p *Plugin) files(box string) ([]core.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []core.File{{Path: "/run/cyac/box.json", Mode: 0o644, DirMode: 0o755, Data: append(data, '\n')}}, nil
+	files := []core.File{{Path: "/run/cyac/box.json", Mode: 0o644, DirMode: 0o755, Data: append(data, '\n')}}
+	if len(p.caPEM) > 0 {
+		files = append(files, core.File{Path: agent.InternalCAPath, Mode: 0o644, DirMode: 0o755, Data: p.caPEM})
+	}
+	return files, nil
 }
 
 func (p *Plugin) boxInfo(name string, rules []core.Rule) api.BoxInfo {

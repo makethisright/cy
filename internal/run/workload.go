@@ -58,6 +58,9 @@ func (r *Runner) box(ctx context.Context, c *conf.Config, b *conf.Box, sup *supe
 		// The router's resolver listens on the router's address.
 		m.Addr.Gateway, m.Init.DNS = n.Router(), n.Router().String()
 	}
+	if ca, err := os.ReadFile(filepath.Join(r.State, "internal-ca", "ca.crt")); err == nil {
+		m.Init.CACert = string(ca)
+	}
 	m.Init.Network = render.Networkd(c, b)
 	m.Tap = render.Port(b)
 	m.MAC = render.MAC(b.Address) // the bridge only passes this one

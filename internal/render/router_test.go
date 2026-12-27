@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/makethisright/cradle/internal/conf"
 )
 
 // No route to an exit may stand without an unreachable one behind it.
@@ -22,4 +24,26 @@ func TestExitTablesFailClosed(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRouterExposePorts(t *testing.T) {
+	c := &conf.Config{
+		Networks: map[string]*conf.Network{
+			"dev": {Name: "dev", Index: 1, Routes: []conf.Route{{Service: "direct"}}},
+		},
+		Services: map[string]*conf.Service{
+			"direct": {Name: "direct", Index: 0, Direct: true},
+		},
+		ExposePorts: []int{80, 443, 8443},
+	}
+	nft := routerTable(c, routed(c, conf.DefaultTenant), linked(c, conf.DefaultTenant))
+	for _, want := range []string{
+		`ip daddr 10.44.1.1 tcp dport { 80, 443, 8443 } accept`,
+		`iifname { "n1" } tcp dport { 80, 443, 8443 } accept`,
+		`oifname "n1" ip daddr 10.44.1.0/24 meta l4proto tcp accept`,
+	} {
+		if !strings.Contains(nft, want) {
+			t.Errorf("routerTable missing %q:\n%s", want, nft)
+		}
+	}
 }

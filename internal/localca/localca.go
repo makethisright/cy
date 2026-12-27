@@ -81,13 +81,41 @@ func LoadOrCreate(dir string, domains ...string) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	covers := ca.cert.PermittedDNSDomains
-	for _, d := range domains {
-		if len(covers) > 0 && !slices.Contains(covers, d) {
-			return nil, fmt.Errorf("local CA: %s only covers %s, not %s; delete %s to make a new one", certFile, strings.Join(covers, ", "), d, dir)
-		}
+	if !coversAll(ca, domains) {
+		return nil, fmt.Errorf("local CA: %s only covers %s, not %s; delete %s to make a new one",
+			certFile, strings.Join(ca.cert.PermittedDNSDomains, ", "), strings.Join(domains, ", "), dir)
 	}
 	return ca, nil
+}
+
+// LoadOrRecreate is like LoadOrCreate, except that a CA whose name constraints
+// don't cover all of domains is replaced with a new one. Used for the internal
+// CA that cradle syncs into boxes automatically.
+func LoadOrRecreate(dir string, domains ...string) (*CA, error) {
+	if len(domains) == 0 {
+		return nil, errors.New("local CA: no domains")
+	}
+	certFile, keyFile := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")
+	if ca, err := Load(certFile, keyFile); err == nil && coversAll(ca, domains) {
+		return ca, nil
+	}
+	if err := create(dir, certFile, keyFile, domains); err != nil {
+		return nil, fmt.Errorf("local CA: %w", err)
+	}
+	return Load(certFile, keyFile)
+}
+
+func coversAll(ca *CA, domains []string) bool {
+	covers := ca.cert.PermittedDNSDomains
+	if len(covers) == 0 {
+		return true
+	}
+	for _, d := range domains {
+		if !slices.Contains(covers, d) {
+			return false
+		}
+	}
+	return true
 }
 
 func create(dir, certFile, keyFile string, domains []string) error {

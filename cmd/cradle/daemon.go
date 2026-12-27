@@ -24,6 +24,8 @@ import (
 	"github.com/makethisright/cradle/internal/credential"
 	"github.com/makethisright/cradle/internal/dns"
 	"github.com/makethisright/cradle/internal/export"
+	"github.com/makethisright/cradle/internal/internalproxy"
+	"github.com/makethisright/cradle/internal/localca"
 	"github.com/makethisright/cradle/internal/mcp"
 	"github.com/makethisright/cradle/internal/metrics"
 	"github.com/makethisright/cradle/internal/panel"
@@ -77,7 +79,7 @@ func daemonPlugins() []fx.Option {
 		),
 		plugin(metrics.New),
 		fx.Options(
-			fx.Provide(openGrants, newProxy, func(p *proxyplugin.Plugin) (mcp.Approvers, panel.Admins) { return p, p }),
+			fx.Provide(openGrants, openInternalCA, newProxy, func(p *proxyplugin.Plugin) (mcp.Approvers, panel.Admins) { return p, p }),
 			plugin(func(p *proxyplugin.Plugin) *proxyplugin.Plugin { return p }),
 			fx.Invoke(serveLinks),
 		),
@@ -160,6 +162,22 @@ func openState() (*state.Store, error) {
 
 func openGrants() (*grants.Store, error) { return grants.Open(filepath.Join(stateDir, "tokens.db")) }
 
+func openInternalCA(o daemonOptions) (*localca.CA, error) {
+	if len(o.Endpoints) == 0 {
+		return nil, nil
+	}
+	domains := make([]string, len(o.Endpoints))
+	for i, e := range o.Endpoints {
+		domains[i] = e.Domain
+	}
+	ca, err := localca.LoadOrRecreate(filepath.Join(stateDir, "internal-ca"), domains...)
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("internal CA ready", "sha256", ca.Fingerprint(), "domains", domains)
+	return ca, nil
+}
+
 func openRequests() (*mcp.Store, error) {
 	return mcp.OpenStore(filepath.Join(stateDir, "requests.db"))
 }
@@ -172,13 +190,23 @@ func newRunner(o daemonOptions) (*run.Runner, error) {
 	return &run.Runner{Dir: run.Dir, State: stateDir, Dataset: o.Dataset, Runtime: rt}, nil
 }
 
-func newObjects(st *state.Store, rn *run.Runner) (*objects.Objects, error) {
+func newObjects(o daemonOptions, st *state.Store, rn *run.Runner) (*objects.Objects, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
+	var endpoints []internalproxy.Endpoint
+	var caDir string
+	if len(o.Endpoints) > 0 {
+		caDir = filepath.Join(stateDir, "internal-ca")
+		for _, e := range o.Endpoints {
+			endpoints = append(endpoints, internalproxy.Endpoint{Name: e.Name, Domain: e.Domain, HTTPSPort: e.HTTPSPort})
+		}
+	}
 	return &objects.Objects{
-		State: st, Run: rn, Units: units.Dir, Zones: dns.Dir, Systemctl: units.Real, States: units.States,
+		State: st, Run: rn, Units: units.Dir, Zones: dns.Dir,
+		InternalDir: internalproxy.Dir, InternalCADir: caDir, Endpoints: endpoints,
+		Systemctl: units.Real, States: units.States,
 		// Not self: the Nix package wraps cradle, for its PATH.
 		Cradle: filepath.Join(filepath.Dir(self), "cradle"),
 	}, nil
@@ -204,17 +232,23 @@ func newServer(in serverIn) *server.Server {
 type proxyIn struct {
 	fx.In
 
-	Options  daemonOptions
-	Objects  core.Objects
-	Firewall core.Firewall
-	Boxes    core.Boxes
-	Grants   *grants.Store
+	Options    daemonOptions
+	Objects    core.Objects
+	Firewall   core.Firewall
+	Boxes      core.Boxes
+	Grants     *grants.Store
+	InternalCA *localca.CA
 }
 
 func newProxy(in proxyIn) (*proxyplugin.Plugin, error) {
+	var caPEM []byte
+	if in.InternalCA != nil {
+		caPEM = in.InternalCA.PEM()
+	}
 	return proxyplugin.New(proxyplugin.Options{
 		Endpoints: in.Options.Endpoints, Pages: in.Options.Pages,
-		Homes: map[string]string{auth.Approve: mcp.RequestsPath, auth.Admin: panel.Path},
+		Homes:         map[string]string{auth.Approve: mcp.RequestsPath, auth.Admin: panel.Path},
+		InternalCAPEM: caPEM,
 	}, in.Objects, in.Firewall, in.Boxes, in.Grants)
 }
 

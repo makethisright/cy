@@ -109,3 +109,35 @@ func TestSync(t *testing.T) {
 		t.Errorf("dir contains %v, want %v", left, want)
 	}
 }
+
+func TestGenerateInternalProxyUnit(t *testing.T) {
+	c := &conf.Config{
+		Networks: map[string]*conf.Network{
+			"dev": {Name: "dev", Index: 1, Routes: []conf.Route{{Service: "direct"}}},
+		},
+		Services: map[string]*conf.Service{
+			"direct": {Name: "direct", Index: 0, Direct: true},
+		},
+		ExposePorts:   []int{80, 443, 8443},
+		InternalCADir: "/var/lib/cradle/internal-ca",
+	}
+	out := Generate(c, nil, "/usr/bin/cradle")
+	unit, ok := out.Files["cradle-internal@default.service"]
+	if !ok {
+		t.Fatal("missing cradle-internal@default.service")
+	}
+	for _, want := range []string{
+		"ExecStart=/usr/bin/cradle internal-proxy default --ca-cert %d/ca.crt --ca-key %d/ca.key --port 443 --port 8443",
+		"NetworkNamespacePath=/run/netns/cradle-rt-default",
+		"LoadCredential=ca.crt:/var/lib/cradle/internal-ca/ca.crt",
+		"LoadCredential=ca.key:/var/lib/cradle/internal-ca/ca.key",
+		"PartOf=cradle-router@default.service",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("cradle-internal unit missing %q:\n%s", want, unit)
+		}
+	}
+	if router := out.Files["cradle-router@default.service"]; !strings.Contains(router, "cradle-internal@default.service") {
+		t.Errorf("router unit does not want cradle-internal@default.service:\n%s", router)
+	}
+}

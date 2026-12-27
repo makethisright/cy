@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -20,6 +21,13 @@ import (
 // service sees the names it routes, and a network also its own boxes. A
 // sealed network has no link to the router, and no resolver.
 func RouterZone(c *conf.Config, tenant string) Zone {
+	return RouterZoneWithExposures(c, tenant, nil)
+}
+
+// RouterZoneWithExposures is RouterZone plus exposed box hostnames per network,
+// which resolve to the network's router address (where the internal TLS proxy
+// listens).
+func RouterZoneWithExposures(c *conf.Config, tenant string, exposed map[string][]string) Zone {
 	z := Zone{Exits: map[string]Exit{}}
 	client := func(from netip.Prefix, routes []conf.Route) Client {
 		cl := Client{From: from, Names: map[string]netip.Addr{}, Mapped: map[string]Mapped{}}
@@ -46,6 +54,12 @@ func RouterZone(c *conf.Config, tenant string) Zone {
 		for box, b := range c.Boxes {
 			if b.Network == name {
 				cl.Names[conf.NameOf(box)+"."+zone] = b.Address
+			}
+		}
+		for _, host := range exposed[name] {
+			fqdn := strings.ToLower(strings.TrimSuffix(host, ".")) + "."
+			if _, exists := cl.Names[fqdn]; !exists {
+				cl.Names[fqdn] = n.Router()
 			}
 		}
 		z.Clients = append(z.Clients, cl)

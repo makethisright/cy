@@ -84,11 +84,17 @@ func Path(dir, tenant string) string { return filepath.Join(dir, tenant+".json")
 
 // Write puts every router's zone file in dir.
 func Write(c *conf.Config, dir string) error {
+	return WriteWithExposures(c, dir, nil)
+}
+
+// WriteWithExposures puts every router's zone file in dir, including exposed
+// hostnames (keyed by network full name) that resolve to each network's router.
+func WriteWithExposures(c *conf.Config, dir string, exposed map[string][]string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	for _, tenant := range c.RouterTenants() {
-		data, err := json.Marshal(RouterZone(c, tenant))
+		data, err := json.Marshal(RouterZoneWithExposures(c, tenant, exposed))
 		if err != nil {
 			return err
 		}

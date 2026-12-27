@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/makethisright/cradle/internal/conf"
 	"github.com/makethisright/cradle/internal/render"
 )
 
@@ -203,5 +204,34 @@ func TestMappedFailures(t *testing.T) {
 	ask(r)
 	if len(r.mapped) != 2 || len(r.asked) != 1 {
 		t.Errorf("mapped %v, asked %v", r.mapped, r.asked)
+	}
+}
+
+func TestRouterZoneWithExposures(t *testing.T) {
+	c := &conf.Config{
+		Networks: map[string]*conf.Network{
+			"dev":   {Name: "dev", Index: 1, Routes: []conf.Route{{Service: "direct"}}},
+			"other": {Name: "other", Index: 2, Routes: []conf.Route{{Service: "direct"}}},
+		},
+		Services: map[string]*conf.Service{
+			"direct": {Name: "direct", Index: 0, Direct: true},
+		},
+		Boxes: map[string]*conf.Box{
+			"web": {Name: "web", Network: "dev", Address: netip.MustParseAddr("10.44.1.3")},
+		},
+	}
+	z := RouterZoneWithExposures(c, conf.DefaultTenant, map[string][]string{
+		"dev": {"app.web.boxes.example.com"},
+	})
+	if len(z.Clients) != 2 {
+		t.Fatalf("got %d clients, want 2", len(z.Clients))
+	}
+	// dev resolves app.web.boxes.example.com. to its router (.1).
+	if got := z.Clients[0].Names["app.web.boxes.example.com."]; got != netip.MustParseAddr("10.44.1.1") {
+		t.Errorf("dev exposed host = %v, want 10.44.1.1", got)
+	}
+	// other does NOT resolve dev's exposed host.
+	if _, ok := z.Clients[1].Names["app.web.boxes.example.com."]; ok {
+		t.Error("other network should not resolve dev's exposed host")
 	}
 }

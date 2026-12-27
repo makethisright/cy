@@ -46,6 +46,9 @@ type Options struct {
 	Pages string
 	// Homes maps page-grant actions to their post-login redirect path.
 	Homes map[string]string
+	// InternalCAPEM is the PEM-encoded internal CA certificate synced into
+	// running boxes so they trust exposition domains internally.
+	InternalCAPEM []byte
 }
 
 // Plugin is a core.Plugin. Rules and grants for endpoints that it doesn't have
@@ -54,6 +57,7 @@ type Plugin struct {
 	endpoints []Endpoint
 	pages     *Endpoint // nil: there are none
 	homes     map[string]string
+	caPEM     []byte
 
 	objects  core.Objects
 	firewall core.Firewall
@@ -62,7 +66,7 @@ type Plugin struct {
 }
 
 func New(o Options, objects core.Objects, firewall core.Firewall, boxes core.Boxes, grants *grants.Store) (*Plugin, error) {
-	p := &Plugin{endpoints: o.Endpoints, homes: o.Homes, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
+	p := &Plugin{endpoints: o.Endpoints, homes: o.Homes, caPEM: o.InternalCAPEM, objects: objects, firewall: firewall, boxes: boxes, grants: grants}
 	var sites []link.Site
 	for i, e := range p.endpoints {
 		if p.endpoint(e.Name) != &p.endpoints[i] {

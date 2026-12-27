@@ -146,6 +146,8 @@ The daemon syncs `/run/cyac/box.json` inside each running box on start, within *
 
 The file contains no tokens. `ports` is empty until ports are exposed.
 
+On routed networks, every exposed host in `box.json` (and those of other boxes on the same network) is also reachable internally over HTTPS without proxy tokens: `cradle-dns` resolves it to the network's router, where `cradle-internal@<tenant>` terminates TLS with a host-managed internal CA (name-constrained to the endpoint domains) and forwards to the box. The daemon installs that CA into each box's system trust store at boot and syncs it to `/run/cyac/ca.crt`.
+
 ### Credentials
 
 Images request credentials via labels named `cyac.nullvoid.space/credential.<name>` (for example, `exeuntu` requests `ssh-authorized-keys` and `tailscale-authkey`). Maximum size per credential is **64 KiB**.
